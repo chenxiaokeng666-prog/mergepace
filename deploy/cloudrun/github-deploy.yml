@@ -230,7 +230,7 @@ jobs:
           project=$(gcloud config get-value project 2>/dev/null)
           image="$REGION-docker.pkg.dev/$project/mergepace/mergepace:$SHA"
           gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
-          # Cloud Run runs amd64 only; an ARM runner (the Mac mini) cross-compiles.
+          # Cloud Run runs amd64 only; an ARM runner cross-compiles.
           docker build --platform linux/amd64 --build-arg "VERSION=$SHA" -t "$image" src
           docker push "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"

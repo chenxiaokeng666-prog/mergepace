@@ -35,7 +35,7 @@ name: stress
 
 on:
   schedule:
-    - cron: '17 8 * * *' # nightly, 03:17 in Toronto in winter (04:17 in summer)
+    - cron: '17 8 * * *' # nightly at 08:17 UTC
   workflow_dispatch:
     inputs:
       count:
@@ -73,8 +73,8 @@ jobs:
           all='["web-1","web-2","web-3","web-4","sim-1","sim-2","rest"]'
           case "$PART" in
             '')
-              # Tonight's part: days since 1970 in Toronto, mod 7.
-              day=$(( $(TZ=America/Toronto date -d "$(TZ=America/Toronto date +%F) 12:00" +%s) / 86400 ))
+              # Tonight's part: days since 1970 (UTC), mod 7.
+              day=$(( $(date -u +%s) / 86400 ))
               parts=$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); print(json.dumps([p[int(sys.argv[2]) % len(p)]]))' "$all" "$day") ;;
             all) parts=$all ;;
             web-1|web-2|web-3|web-4|sim-1|sim-2|rest) parts="[\"$PART\"]" ;;
