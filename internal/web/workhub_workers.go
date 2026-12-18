@@ -1,0 +1,197 @@
+package web
+
+import (
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	agentpkg "github.com/mergepace/mergepace/internal/agent"
+)
+
+// workerLine is one waiting worker on the repository's Agents tab.
+type workerLine struct {
+	By    string
+	Role  string
+	Users string // who its agents run as, in plain words; "" when it didn't say
+	// Agent: its agent isn't ready, in plain words ("" when it is); Run,
+	// the one command to run on its machine, and InContainer, the same in
+	// the worker's container ("" when Mergepace doesn't know the agent).
+	Agent, Run, InContainer string
+	// Update: the worker is too old for this server (it was told so and
+	// stopped); UpdateLine is the line to update it on its machine ("" when
+	// this server can't make one).
+	Update     bool
+	UpdateLine string
+}
+
+// agentLine fills l's Agent, Run and InContainer for a wait whose agent
+// isn't ready.
+func agentLine(l *workerLine, w *waiter) {
+	if w.ready() {
+		return
+	}
+	l.Agent = "Agent not signed in: it gets no work until it is."
+	if w.agentState == agentNotInstalled {
+		l.Agent = "Agent not installed: it gets no work until it is."
+	}
+	a, ok := agentpkg.For(w.agentName)
+	if !ok {
+		return
+	}
+	l.Run = a.Setup().SignIn
+	if w.agentState == agentNotInstalled {
+		l.Run = a.Setup().Install
+	}
+	l.InContainer = "docker exec -it mergepace-worker " + l.Run
+}
+
+// waitingWorkers lists the workers waiting for repo now, each with who its
+// agents run as (what its last wait said, ?agents=). At most 20, in a
+// steady order.
+func (s *Server) waitingWorkers(repo string) []workerLine {
+	if repo == "" {
+		return nil
+	}
+	now := s.Now()
+	h := &s.hub
+	h.mu.Lock()
+	var out []workerLine
+	for _, w := range h.perRepo[strings.ToLower(repo)] {
+		if w.ended && !w.lingering(now) {
+			continue
+		}
+		l := workerLine{By: "this server", Role: w.key.Role}
+		// Display only, under the hub's lock: memory (its wait checked
+		// the key), never the database.
+		if t, ok := s.Issued.Held(w.key.Nonce); ok && t.By != "" {
+			l.By = t.By
+		}
+		switch h.agentsOf(w.key.Nonce) {
+		case agentsSeparate:
+			l.Users = "Its agents run as separate users."
+		case agentsSame:
+			l.Users = "Its agents run as the worker's own user."
+		}
+		agentLine(&l, w)
+		out = append(out, l)
+	}
+	for _, o := range h.outdatedIn(strings.ToLower(repo), now) {
+		out = append(out, workerLine{By: cmpOr(o.by, "this server"), Role: o.role, Update: true, UpdateLine: o.line})
+	}
+	h.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].By != out[j].By {
+			return out[i].By < out[j].By
+		}
+		return out[i].Role < out[j].Role
+	})
+	if len(out) > 20 {
+		out = out[:20]
+	}
+	return out
+}
+
+// Worker versions (trust design, section 9): a worker sends its version in
+// every wait (?version=v1.4.2). One older than the server's previous minor
+// release gets "upgrade" with the line to update it, instead of a start.
+// A version that isn't vMAJOR.MINOR.PATCH, on either side (a dev build,
+// "unknown"), is never answered upgrade: the check only nudges updates.
+
+var releaseVersion = regexp.MustCompile(`^v(\d{1,6})\.(\d{1,6})\.(\d{1,6})$`)
+
+// parseRelease reads vMAJOR.MINOR.PATCH.
+func parseRelease(v string) (major, minor int, ok bool) {
+	m := releaseVersion.FindStringSubmatch(strings.TrimSpace(v))
+	if m == nil {
+		return 0, 0, false
+	}
+	major, _ = strconv.Atoi(m[1])
+	minor, _ = strconv.Atoi(m[2])
+	return major, minor, true
+}
+
+// workerTooOld reports whether a worker at worker is older than the oldest
+// version a server at server supports: the server's minor release and the
+// one before it. Anything that isn't a release version is not too old.
+func workerTooOld(worker, server string) bool {
+	wmaj, wmin, ok := parseRelease(worker)
+	if !ok {
+		return false
+	}
+	smaj, smin, ok := parseRelease(server)
+	if !ok {
+		return false
+	}
+	if wmaj != smaj {
+		return wmaj < smaj
+	}
+	return wmin < smin-1
+}
+
+// outdatedMax bounds the workers remembered as outdated; outdatedFor is
+// how long the Agents screen keeps showing one that stopped.
+const (
+	outdatedMax = 1000
+	outdatedFor = 24 * time.Hour
+)
+
+// outdatedWorker is a worker told to update, shown on the Agents screen.
+type outdatedWorker struct {
+	repos    []string // lower-case
+	by, role string
+	line     string
+	at       time.Time
+}
+
+// noteOutdated remembers key's worker as outdated (h.mu held).
+func (h *workHub) noteOutdated(nonce string, o outdatedWorker, now time.Time) {
+	if h.outdated == nil {
+		h.outdated = map[string]outdatedWorker{}
+	}
+	if _, ok := h.outdated[nonce]; !ok && len(h.outdated) >= outdatedMax {
+		oldest, first := "", true
+		for k, v := range h.outdated {
+			if now.Sub(v.at) > outdatedFor {
+				delete(h.outdated, k)
+			} else if first || v.at.Before(h.outdated[oldest].at) {
+				oldest, first = k, false
+			}
+		}
+		if len(h.outdated) >= outdatedMax {
+			delete(h.outdated, oldest)
+		}
+	}
+	h.outdated[nonce] = o
+}
+
+// updateLine is the one line that updates a worker's machine: the install
+// line without a setup code, which installs the newest mergepace.
+func (s *Server) updateLine(r *http.Request) string {
+	line, err := s.installLine(r, "", false)
+	if err != nil {
+		return ""
+	}
+	return line
+}
+
+// outdatedIn lists the workers of repo told to update, newest first
+// (display only; h.mu held by the caller).
+func (h *workHub) outdatedIn(repo string, now time.Time) []outdatedWorker {
+	var out []outdatedWorker
+	for _, o := range h.outdated {
+		if now.Sub(o.at) > outdatedFor {
+			continue
+		}
+		for _, r := range o.repos {
+			if r == repo {
+				out = append(out, o)
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].at.After(out[j].at) })
+	return out
+}

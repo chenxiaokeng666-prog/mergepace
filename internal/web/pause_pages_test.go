@@ -1,0 +1,312 @@
+package web
+
+import (
+	"github.com/mergepace/mergepace/internal/settings"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Settings saved by the pages never drop or add a pause; clearing keeps it.
+func TestPauseKeptBySettings(t *testing.T) {
+	t.Parallel()
+
+	app, _, _ := launcherServer(t)
+	if _, err := app.setPause("acme/app", "octo", time.Time{}, mayPause); err != nil {
+		t.Fatal(err)
+	}
+	st := app.Settings.For("acme/app")
+	st.Paused = nil
+	if err := app.Settings.Set(st); err != nil {
+		t.Fatal(err)
+	}
+	if app.Settings.For("acme/app").Paused == nil {
+		t.Fatal("Set dropped the pause")
+	}
+	if err := app.Settings.ResetKeeping("acme/app", time.Now(), func(settings.Settings) (settings.Settings, bool) { return settings.Settings{}, false }); err != nil {
+		t.Fatal(err)
+	}
+	if app.Settings.For("acme/app").Paused == nil {
+		t.Fatal("clearing settings resumed")
+	}
+	other := settings.From("acme/other", app.Settings.Base)
+	other.Paused = &settings.Pause{By: "x", Since: time.Now()}
+	if err := app.Settings.Set(other); err != nil {
+		t.Fatal(err)
+	}
+	if app.Settings.For("acme/other").Paused != nil {
+		t.Fatal("Set added a pause")
+	}
+}
+
+// On the pages: write access may pause, only admins resume; the banner
+// shows on every tab; keys can't use the page addresses.
+func TestPauseEverythingPages(t *testing.T) {
+	t.Parallel()
+
+	srv, app, h, c := signedInMergeSite(t)
+	set := func(perm string) {
+		h.mu.Lock()
+		h.octo = perm
+		h.mu.Unlock()
+		app.permMu.Lock()
+		app.perms = nil
+		app.permMu.Unlock()
+	}
+	post := func(path, bearer string, v url.Values) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/r/acme/app/"+path, strings.NewReader(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", srv.URL)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	page := func(path string) string {
+		t.Helper()
+		if path == "" {
+			path = "/today"
+		}
+		_, b := get(t, c, srv.URL+"/r/acme/app"+path)
+		return b
+	}
+
+	set("read")
+	if b := page(""); strings.Contains(b, `class="secondary">Pause everything</button>`) {
+		t.Fatal("read access is offered the pause")
+	}
+	if code := post("pause", "", url.Values{}); code != http.StatusForbidden {
+		t.Fatalf("read access paused: %d", code)
+	}
+	if code := post("pause", "tok", url.Values{}); code != http.StatusForbidden {
+		t.Fatalf("a key on the page address: %d", code)
+	}
+	set("write")
+	if b := page(""); !strings.Contains(b, `class="secondary">Pause everything</button>`) {
+		t.Fatal("write access isn't offered the pause")
+	} else if strings.Contains(b, `<details class="pause-form"`) || !strings.Contains(b, `<option value="">I resume it</option>`) {
+		t.Fatal("the pause isn't one button with its \"Until\" list shown")
+	}
+	if code := post("pause", "", url.Values{"until": {"1h"}}); code != http.StatusSeeOther {
+		t.Fatalf("write access pausing: %d", code)
+	}
+	p := app.Settings.For("acme/app").Paused
+	if p == nil || p.By != "octo" || p.Until.IsZero() {
+		t.Fatalf("saved pause %+v", p)
+	}
+	for _, tab := range []string{"", "/rules", "/team", "/setup"} {
+		b := page(tab)
+		if tab == "" {
+			// Today's paused card: who, until, what stops.
+			if !strings.Contains(b, "octo paused everything") || !strings.Contains(b, "no merging, no new starts, no work handed out") || !strings.Contains(b, "Running agents stop at their next step.") {
+				t.Fatalf("no paused card on Today")
+			}
+		} else if !strings.Contains(b, "Paused by octo since") || !strings.Contains(b, "Nothing merges or starts.") {
+			t.Fatalf("no banner on %q", tab)
+		}
+	}
+	if b := page(""); strings.Contains(b, "Resume now") || !strings.Contains(b, "Only an admin") {
+		t.Fatal("write access is offered Resume")
+	}
+	if code := post("resume", "", nil); code != http.StatusForbidden {
+		t.Fatalf("write access resumed: %d", code)
+	}
+	if code := post("pause", "", url.Values{"until": {""}}); code != http.StatusForbidden {
+		t.Fatalf("write access changed until: %d", code)
+	}
+	set("admin")
+	if b := page(""); !strings.Contains(b, ">Resume now</button>") || !strings.Contains(b, "Looser:") {
+		t.Fatal("an admin isn't offered Resume")
+	}
+	if code := post("pause", "", url.Values{"until": {""}}); code != http.StatusSeeOther || !app.Settings.For("acme/app").Paused.Until.IsZero() {
+		t.Fatalf("admin changing until: %d", code)
+	}
+	if code := post("resume", "", nil); code != http.StatusSeeOther || app.Settings.For("acme/app").Paused != nil {
+		t.Fatalf("admin resuming: %d", code)
+	}
+	if b := page("/rules"); strings.Contains(b, "Paused by") {
+		t.Fatal("banner after resuming")
+	}
+	evs := pauseEvents(app)
+	if len(evs) != 3 || evs[2].Agent != "octo" {
+		t.Fatalf("events %+v", evs)
+	}
+	if got := eventText(evs[0]); !strings.Contains(got, "octo paused everything until") {
+		t.Fatalf("activity text %q", got)
+	}
+}
+
+// #1785: a person held for too many refused changes is told so, with when
+// to try again, on pause and resume; a failed lookup still says GitHub
+// couldn't be asked. Both are refused.
+func TestPausePagesRefusedTooOften(t *testing.T) {
+	t.Parallel()
+
+	srv, app, h, c := signedInMergeSite(t)
+	setPerm := func(p string) { h.mu.Lock(); h.octo = p; h.mu.Unlock() }
+	setPerm("admin")
+	for _, path := range []string{"pause", "resume"} {
+		// The message is worked out from the same refusal time the hold
+		// records: a minute boundary between two reads of the clock must
+		// not make the expected minute differ from the page's.
+		refusedAt := holdForRefusals(app, "octo", 1)
+		want := (&refusedTooOften{login: "octo", until: refusedAt.Add(refusedWindow)}).Msg()
+		st, b := postPage(t, c, srv.URL, "/r/acme/app/"+path, url.Values{})
+		if st != http.StatusServiceUnavailable || strings.TrimSpace(b) != want {
+			t.Fatalf("%s while held: %d %q, want %q", path, st, b, want)
+		}
+		forgetPerms(app)
+		setPerm("outage")
+		st, b = postPage(t, c, srv.URL, "/r/acme/app/"+path, url.Values{})
+		if st != http.StatusServiceUnavailable || strings.TrimSpace(b) != accessCheckFailed {
+			t.Fatalf("%s during the outage: %d %q", path, st, b)
+		}
+		setPerm("admin")
+	}
+	if p := app.Settings.For("acme/app").Paused; p != nil {
+		t.Fatalf("a refused press paused: %+v", p)
+	}
+}
+
+// With script (#2983): Pause, Change and Resume answer with the header's
+// pause block only, whatever happened (200, so htmx swaps it in); a
+// refusal is said inside the block and changes nothing. Without script
+// the same posts redirect, as the test above shows.
+func TestPausePagesAnswerTheBlockOnly(t *testing.T) {
+	t.Parallel()
+
+	srv, app, h, c := signedInMergeSite(t)
+	set := func(perm string) {
+		h.mu.Lock()
+		h.octo = perm
+		h.mu.Unlock()
+		app.permMu.Lock()
+		app.perms = nil
+		app.permMu.Unlock()
+	}
+	post := func(path, from string, v url.Values) (int, string, http.Header) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/r/acme/app/"+path, strings.NewReader(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", srv.URL)
+		req.Header.Set("HX-Request", "true")
+		req.Header.Set("HX-Current-URL", srv.URL+"/r/acme/app"+from)
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), resp.Header
+	}
+	onlyBlock := func(code int, body string, hdr http.Header) {
+		t.Helper()
+		if code != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
+			t.Fatalf("answer %d, cache %q: %s", code, hdr.Get("Cache-Control"), body)
+		}
+		if !strings.HasPrefix(body, `<div id="pause-block">`) || strings.Contains(body, "<html") || strings.Contains(body, `class="tabs"`) {
+			t.Fatalf("not the pause block alone: %s", body)
+		}
+	}
+
+	set("read")
+	code, body, hdr := post("pause", "", url.Values{})
+	onlyBlock(code, body, hdr)
+	if !strings.Contains(body, "Only people with write access to acme/app can pause it") || app.Settings.For("acme/app").Paused != nil {
+		t.Fatalf("read access: %s", body)
+	}
+
+	set("write")
+	code, body, hdr = post("pause", "", url.Values{"until": {"1h"}})
+	onlyBlock(code, body, hdr)
+	if !strings.Contains(body, "octo paused everything") || strings.Contains(body, "error-card") || app.Settings.For("acme/app").Paused == nil {
+		t.Fatalf("pausing: %s", body)
+	}
+	if strings.Contains(body, "Resume now") || !strings.Contains(body, "Only an admin") {
+		t.Fatalf("write access offered Resume: %s", body)
+	}
+	code, body, hdr = post("resume", "", nil)
+	onlyBlock(code, body, hdr)
+	if !strings.Contains(body, "Only the repository&#39;s admins can resume acme/app") || !strings.Contains(body, "octo paused everything") || app.Settings.For("acme/app").Paused == nil {
+		t.Fatalf("write access resuming: %s", body)
+	}
+
+	set("admin")
+	code, body, hdr = post("pause", "", url.Values{"until": {"nonsense"}})
+	onlyBlock(code, body, hdr)
+	if !strings.Contains(body, "Pick when the pause ends") || strings.Contains(body, "Go back") || !strings.Contains(body, "Then try again.") {
+		t.Fatalf("bad until: %s", body)
+	}
+	// Resumed from another tab: no Pause form there, just an empty block.
+	code, body, hdr = post("resume", "/rules", nil)
+	onlyBlock(code, body, hdr)
+	if app.Settings.For("acme/app").Paused != nil || strings.Contains(body, "Pause</button>") || strings.Contains(body, "Paused by") {
+		t.Fatalf("resumed from Rules: %s", body)
+	}
+	// From the Overview the Pause form comes back.
+	post("pause", "", url.Values{"until": {""}})
+	code, body, hdr = post("resume", "", nil)
+	onlyBlock(code, body, hdr)
+	if !strings.Contains(body, `class="secondary">Pause everything</button>`) {
+		t.Fatalf("resumed from the Overview: %s", body)
+	}
+}
+
+// Today's paused card says who paused, until when and what stops, and
+// Resume lists what comes back ("Looser:") before it resumes.
+func TestPausedCardAndResumeLooser(t *testing.T) {
+	t.Parallel()
+
+	app, _ := boardServer(t)
+	for _, tc := range []struct {
+		name string
+		b    pauseBanner
+		want []string
+		not  []string
+	}{
+		{"until someone resumes", pauseBanner{Repo: "acme/app", On: true, Today: true, By: "octo", Since: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC), CanResume: true, Counted: true, Ready: 3, Tasks: 5},
+			[]string{"Paused until someone resumes", "octo paused everything", "no merging, no new starts, no work handed out", "Running agents stop at their next step.",
+				"Waiting while paused: 3 pull requests could merge, 5 tasks ready.", "Looser: merging and starting agents come back: 3 pull requests can merge, and agents can start on 5 ready tasks.", "Resume now"}, nil},
+		{"until a time, nothing counted", pauseBanner{Repo: "acme/app", On: true, Today: true, By: "octo", Since: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC), Until: time.Date(2026, 11, 22, 13, 0, 0, 0, time.UTC), CanResume: true},
+			[]string{"Paused until ", "Looser: merging and starting agents come back."}, []string{"Waiting while paused", "until someone resumes"}},
+		{"not an admin", pauseBanner{Repo: "acme/app", On: true, Today: true, By: "octo", Since: time.Now()},
+			[]string{"Only an admin of this repository can resume."}, []string{"Resume now", "Looser:"}},
+	} {
+		rec := httptest.NewRecorder()
+		app.render(rec, "repo", "pauseblock", &tc.b)
+		body := rec.Body.String()
+		for _, w := range tc.want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s: lacks %q:\n%s", tc.name, w, body)
+			}
+		}
+		for _, w := range tc.not {
+			if strings.Contains(body, w) {
+				t.Errorf("%s: has %q:\n%s", tc.name, w, body)
+			}
+		}
+	}
+
+	// The form says what it stops (the fix for main too) and offers "I
+	// resume it" first.
+	rec := httptest.NewRecorder()
+	app.render(rec, "repo", "pauseblock", &pauseBanner{Repo: "acme/app", Form: true})
+	body := rec.Body.String()
+	if !strings.Contains(body, "<summary>Pause everything…</summary>") || !strings.Contains(body, "The fix for main is held too, unless a person merges it.") ||
+		strings.Index(body, `<option value="">I resume it</option>`) < 0 || strings.Index(body, `<option value="">I resume it</option>`) > strings.Index(body, `<option value="1h">`) {
+		t.Errorf("pause form:\n%s", body)
+	}
+}

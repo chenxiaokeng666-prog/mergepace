@@ -1,0 +1,189 @@
+{{define "content"}}
+{{if and .First (not .Org)}}<h1>{{if .First.Repo}}Get started{{else}}Welcome to Mergepace{{end}}</h1>
+{{else if not .Org}}<h1>All repositories</h1>{{end}}
+{{if .Error}}{{template "notice-error" .}}{{end}}
+{{if and .First .Org}}{{template "firstrun" .}}{{end}}
+{{with .How}}{{template "howitworks" .}}{{end}}
+{{if .Org}}{{template "org" .}}
+{{else if .First}}
+{{template "firstrun" .}}
+{{if .Repos}}<p class="hint"><a href="/">All repositories</a></p>{{end}}
+{{else if .Repos}}
+<ul class="rows">
+  {{range .Repos}}<li><a href="/r/{{.}}">{{.}}</a></li>{{end}}
+</ul>
+{{else}}
+{{if .NoApp}}
+<p class="lede">Type a repository {{if .Admin}}your GITHUB_TOKEN{{else}}this server{{end}} can read. Mergepace reads its pull requests and CI, and hands agents tasks that don't collide.</p>
+{{else}}
+<p class="lede">Install the Mergepace GitHub App on a repository, then open it here. Mergepace reads its pull requests and CI, and hands agents tasks that don't collide.</p>
+{{end}}
+{{end}}
+{{range .LeftOut}}<p class="hint">{{if .Org}}{{.Org}}{{else}}An organization{{end}} requires single sign-on, so its repositories aren't listed here. {{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer">Authorize on GitHub</a>{{else}}Authorize on GitHub{{end}}, then reload.</p>{{end}}
+{{if not .First}}{{/* the first run's step holds the one filled button, and nothing is typed */}}
+<form class="inline" method="get" action="/open" hx-boost="true">
+  <label for="open-repo">Open a repository</label>
+  <input id="open-repo" name="repo" placeholder="owner/name" value="{{.Repo}}" autocomplete="off" list="my-repos" required>
+  {{template "repolist" .}}
+  <button type="submit">Open</button>
+</form>
+{{end}}
+{{end}}
+
+{{define "firstrun"}}{{with .First}}
+<section id="first-run" class="card first-run" aria-labelledby="first-run-title"{{if .Poll}} hx-get="/start/part?{{if .Waiting}}waiting=1&amp;{{if .Many}}have={{.Have}}{{else}}had={{.Had}}{{end}}{{else}}repo={{.Repo}}&amp;open={{.Open}}{{end}}" hx-trigger="every {{.Poll}}s" hx-swap="outerHTML"{{end}}>
+  <h2 id="first-run-title">{{if .Repo}}Get started with {{.Repo}}{{else}}Get started{{end}}</h2>
+  {{with .Notice}}<p role="status">{{.}}</p>{{end}}
+  {{if .Done}}<p class="hint">Every step is done. Agents take tasks here and Mergepace keeps them apart.</p>{{end}}
+  <ol class="first-steps">
+  {{range .Steps}}
+    <li id="step-{{.ID}}"{{if .Now}} aria-current="step"{{end}}>
+      <h3>{{.N}}. {{.Title}} {{template "pill" .Pill}}</h3>
+      <p{{if and .Now $.First.Poll}} role="status"{{end}}>{{.Text}}</p>
+      {{with .Copy}}{{template "copyline" (dict "Block" true "Rows" 2 "ID" (printf "copy-%v" $.First.Open) "Label" "Lines to add" "Text" .)}}{{end}}
+      {{if and .Now (eq .ID "check") $.First.Task}}
+      <form class="inline" method="get" action="/start/task" target="_blank">
+        <input type="hidden" name="repo" value="{{$.First.Repo}}">
+        <label for="first-folder">Which folder may it change?</label>
+        <select id="first-folder" name="folder">
+          {{range $.First.Task.Folders}}<option value="{{.}}">{{.}}</option>{{end}}
+          <option value="">The whole repository</option>
+        </select>
+        <button type="submit" class="primary">Write a first task ↗</button>
+      </form>
+      {{end}}
+      {{if .Links}}<p class="actions">{{range .Links}}{{if .Action}}<form class="inline" method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none" hx-sync="this:drop"><button type="submit" class="{{if .Primary}}primary{{else}}secondary{{end}}">{{.Text}}</button></form> {{else}}<a class="button{{if .Primary}} primary{{end}}" href="{{.Href}}"{{if hasPrefix .Href "https://"}} rel="noopener noreferrer"{{end}}>{{.Text}}</a> {{end}}{{end}}</p>{{end}}
+      <p class="hint"><a href="{{.Guide}}">How this step works</a></p>
+    </li>
+  {{end}}
+  </ol>
+</section>
+{{end}}{{end}}
+
+{{define "org-gaps"}}{{with .}}<details class="org-gaps"><summary>{{.Title}}</summary>{{template "rows" .Rows}}</details>{{end}}{{end}}
+
+{{define "org-table"}}{{template "table" .UI}}{{end}}
+
+{{define "org"}}{{with .Org}}{{$o := .}}
+<div id="org-numbers"{{if .Refresh}} hx-get="{{.View.PartHref}}" hx-trigger="load delay:{{.Refresh}}s" hx-swap="outerHTML" data-skip-if-editing="org-find"{{end}}>
+<div class="org-head">
+  <h1>All repositories</h1>
+  {{if $.Head.NewProject}}<a class="button" href="{{$.Head.NewProject}}">New project</a>{{end}}
+</div>
+{{if .Reading}}
+<p class="lede" role="status">Reading your repositories…</p>
+</div>
+{{else if .Checking}}
+<p class="lede" role="status">Your repositories as of {{when .Updated}}. Checking you can still open each one…</p>
+<section id="repositories" aria-labelledby="repos-title">
+<h2 id="repos-title">Repositories</h2>
+{{template "rows" .Checking}}
+</section>
+</div>
+{{else}}
+<p class="lede">Numbers for the last 7 days, updated {{when .Updated}}.</p>
+{{range .Limits}}{{template "notice" ($o.Warn .)}}{{end}}
+{{template "statuscard" .StatusCard}}
+{{if .BudgetHeld}}{{template "notice" .BudgetNotice}}{{end}}
+{{with .LoadingText}}{{template "notice" ($o.Notice .)}}{{end}}
+<section id="repositories" aria-labelledby="repos-title">
+<h2 id="repos-title">Repositories</h2>
+<form id="org-find" class="org-find" role="search" method="get" action="/" hx-get="/home/part" hx-trigger="submit, input changed delay:300ms from:#find-repo, change from:#org-show" hx-target="#org-list" hx-select="#org-list" hx-swap="outerHTML" hx-sync="this:replace">
+  <p class="org-find-field"><label for="find-repo">Find a repository</label>
+  <input id="find-repo" type="search" name="q" value="{{.View.Q}}" maxlength="100" autocomplete="off"></p>
+  <div id="org-show">{{template "choices" .ShowChoices}}</div>
+  <p><button type="submit" class="secondary">Find</button></p>
+</form>
+<div id="org-list">
+{{if gt (len .Groups) 1}}<p class="hint">Groups that need you are open. Open a group to see its repositories.</p>{{end}}
+{{range .Groups}}
+{{if .Plain}}
+<section class="org-group card" aria-label="Repositories">
+  {{range .Limits}}{{template "notice" ($o.Warn .)}}{{end}}
+  {{template "org-table" .Table}}
+  {{template "org-gaps" .Gaps}}
+</section>
+{{else}}
+<details class="org-group card" aria-label="{{.Name}}"{{if .Open}} open{{end}}>
+  <summary>
+    <h3>{{if .Link}}<a href="{{.Link}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} {{template "pill" .Pill}}</h3>
+    <span class="hint">{{.Summary}}</span>
+  </summary>
+  {{range .Limits}}{{template "notice" ($o.Warn .)}}{{end}}
+  {{template "org-table" .Table}}
+  {{template "org-gaps" .Gaps}}
+</details>
+{{end}}
+{{end}}
+{{template "empty" .Empty}}
+<div class="org-pager">
+  {{with .Showing}}<p class="hint" role="status">{{.}}</p>{{end}}
+  {{with .Prev}}<a class="button" href="{{.Href}}" hx-get="{{.Get}}" hx-target="#org-list" hx-select="#org-list" hx-swap="outerHTML show:#repos-title:top">{{.Text}}</a>{{end}}
+  {{with .Next}}<a class="button" href="{{.Href}}" hx-get="{{.Get}}" hx-target="#org-list" hx-select="#org-list" hx-swap="outerHTML show:#repos-title:top">{{.Text}}</a>{{end}}
+  {{if .InstallURL}}<a class="button" href="{{.InstallURL}}" rel="noopener noreferrer">Add a repository ↗</a>{{end}}
+  {{range .Projects}}<a class="org-pager-link" href="{{.Href}}">{{.Text}}</a>{{end}}
+</div>
+</div>
+</section>
+<details id="more" class="org-group card">
+  <summary><h2>More: this week across all repositories</h2> <span class="hint">{{.MoreSummary}}</span></summary>
+<section class="tiles" aria-label="Totals">
+  <div class="tile"><span class="lbl">Agents working</span><span class="num">{{if not .Loading}}{{.Agents}}{{else if .Agents}}at least {{.Agents}}{{else}}—{{end}}</span></div>
+  <div class="tile"><span class="lbl">Merged this week</span><span class="num">{{if not .MergedLoading}}{{.Merged}}{{else if .Merged}}at least {{.Merged}}{{else}}—{{end}}</span></div>
+  {{/* the two tiles link to Needs you only when it's shown and their count is above 0 */}}
+  {{if and .Needs .NeedsYou}}<a class="tile warn" href="#needs-you">{{else}}<div class="tile{{if .Needs}} warn{{end}}">{{end}}<span class="lbl">Waiting for you</span><span class="num">{{if not .Loading}}{{.Needs}}{{else if .Needs}}at least {{.Needs}}{{else}}—{{end}}</span>{{if and .Needs .NeedsYou}}</a>{{else}}</div>{{end}}
+  {{if and .Red .NeedsYou}}<a class="tile bad" href="#needs-you">{{else}}<div class="tile{{if .Red}} bad{{end}}">{{end}}<span class="lbl">Tests failing on main</span><span class="num">{{if not .Loading}}{{.Red}}{{else if .Red}}at least {{.Red}}{{else}}—{{end}}</span>{{if and .Red .NeedsYou}}</a>{{else}}</div>{{end}}
+  {{with .Usage}}<div class="tile"><span class="lbl">Usage, last 7 days</span><span class="num">{{.Total}}</span><span class="sub">{{localTimes .Note}}</span></div>{{end}}
+</section>
+{{if .NeedsYou}}
+<section id="needs-you" aria-labelledby="needs-title">
+  <h3 id="needs-title">Needs you, in every repository</h3>
+  {{template "rows" (.NeedsRows .NeedsYou)}}
+  {{if .NeedsMore}}<details><summary class="button">Show all {{add (len .NeedsYou) (len .NeedsMore)}}</summary>
+    {{template "rows" (.NeedsRows .NeedsMore)}}
+  </details>{{end}}
+</section>
+{{end}}
+  {{template "org-stats" .Stats}}
+  {{with .Usage}}<p class="hint">Usage is counted in tokens, the units AI agents are measured in. Numbers come from your agents' own reports; runs that don't report are counted apart as "not known".{{if .Hidden}} Usage is shown to people with write access.{{end}}</p>{{end}}
+</details>
+</div>
+{{end}}
+{{end}}{{end}}
+
+{{define "org-stats"}}
+{{if .NoDatabase}}
+{{template "notice" .NoDBNotice}}
+{{else if .Failed}}
+{{template "notice" (.Notice .Failed)}}
+{{else}}
+<section class="card" aria-labelledby="todo">
+  <h3 id="todo">What to change{{with .TopCount}} <span class="hint">{{.}}</span>{{end}}</h3>
+  {{with .Nothing}}<p>{{.}}</p>{{end}}
+  {{with .TooFew}}<p>{{.}}</p>{{end}}
+  {{if .Top}}<ol class="rows">
+    {{range .Top}}<li>
+      <p>{{template "pill" .Pill}} <a href="{{.RepoLink}}">{{.Repo}}</a> {{with .Project}}<span class="hint">{{.}}</span>{{end}}</p>
+      <p><strong>{{.Sentence}}</strong></p>
+      {{if .Details}}<details><summary class="hint">Details ({{len .Details}})</summary><ul class="hint">{{range .Details}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+      {{if .Unavailable}}<p class="hint">{{notAvailable}}</p>{{else}}<p><a class="button" href="{{.Href}}"{{if .External}} rel="noopener noreferrer"{{end}} aria-label="{{.Link}}, for {{.Repo}}">{{.Link}}</a></p>{{end}}
+    </li>{{end}}
+  </ol>{{end}}
+  <p class="hint">{{template "suggest-auto" "on that repository's report"}} Each repository's report has all of its suggestions and the numbers behind them.</p>
+</section>
+<section class="card" aria-labelledby="time">
+  <h3 id="time">Where the time went, last 7 days</h3>
+  {{if .NoData}}
+  <p role="status">Wait times start counting now. The first numbers show within 15 minutes of the first pull request from an agent, and suggestions once a repository has 5.</p>
+  {{else}}
+  {{range .Lost}}{{template "notice" ($.Notice .)}}{{end}}
+  {{with .FewDays}}{{template "notice" ($.Notice .)}}{{end}}
+  {{if .SinkTitle}}<p><strong>{{.SinkTitle}}</strong> {{.SinkText}}</p>{{end}}
+  {{if .Parts}}{{template "table" .PartsTable}}{{end}}
+  <p class="hint">Waiting in all: {{.WaitTotal}}. Agents worked {{.WorkTotal}} on top of that (not counted as waiting).</p>
+  <h4>Wasted work</h4>
+  <ul>{{range .Wasted}}<li>{{.}}</li>{{end}}</ul>
+  {{end}}
+</section>
+{{end}}
+{{end}}

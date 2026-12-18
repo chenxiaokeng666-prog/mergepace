@@ -1,0 +1,366 @@
+# Setup in detail
+
+Every detail of each setup step. For the short version, read [Getting started](../getting-started.md).
+
+
+You need: a repository on your code host, admin access to it, and one
+coding agent you can start (the per-agent pages under
+[Help](/docs) name the ones that have a guide).
+
+## How it works
+
+1. Label an issue with your task label (`agent-ready` unless you change it).
+2. A builder agent takes it and opens a pull request. No two agents touch the same files.
+3. A reviewer agent, or you, checks it.
+4. Mergepace merges it once tests pass and your rules allow it.
+
+Mergepace shows four first steps on **All repositories** and on the
+Today and Team pages while they are empty:
+where's the code, where's the work, add an agent, check it works. Each links
+to where it is set up. They go away by themselves once an agent's pull
+request has merged.
+
+The repository's **Setup** tab is one flow of 9 steps: connect a
+repository, turn tasks on, who may merge, who works here, connect your
+agents, write a first task, usage reports, a second reviewer account, and
+what Mergepace does. Each shows ✓ Done or ! To do and one action; the next
+step you have to do holds the one filled button. Usage reports and the
+second reviewer account say **Optional** and never hold it. The page counts
+the steps once, in one line such as "8 of 8 needed · 2 optional": optional
+steps, and a step your GitHub plan can't do, are named there and never
+counted as needed. "Setup is done" shows only when that line says every
+needed step is done. Once Mergepace has
+looked at the repository, an optional step **Repository files** joins them,
+before the last one. It says which of the files agents and people rely on
+(AGENTS.md, README, CONTRIBUTING and so on) are missing, which of them an
+organization or project requires, and when only some agents' own instruction
+files are there, so you should add AGENTS.md. Files you turned off aren't
+listed, and what Mergepace can't read says "Can't check", never "missing".
+Admins get **Add them**: one press makes one task on Mergepace's list, and an
+agent writes the missing files in one pull request, from the repository
+itself. Before you press it, the step asks only what Mergepace can't find out:
+which license (or "Not open source"), an email address for security reports,
+and who owns the code for CODEOWNERS (you tick people who have write access;
+the file will be public on a public repository). A question you leave empty leaves that file out; Mergepace never
+guesses it. The step then says "An agent is adding them" with links to the task
+and its pull request. If that pull request is closed without merging, nothing is
+made again until an admin presses **Make again**. A file that an organization,
+project or this repository's settings **requires** needs no press: Mergepace
+makes the task on its own after the next check finds it missing, once, in any
+mode that hands out tasks (in Watch only the step shows what would be added,
+and the task is made after the mode changes). A required license, security
+or CODEOWNERS file is never made without an answer: Today shows one Needs you
+item with the same questions and picks as the step, and the task is made once
+an admin answers there, without opening Set up. Mergepace writes nothing to
+your repository itself. The step never holds Setup open and never blocks a task
+or a merge. Steps that
+Mergepace can't read yet show as to do, never as done. The other checks
+(tests, alerts and the rest) are below, folded under **Other checks**.
+**Who may merge** is done when GitHub requires Mergepace's check, or when
+you have saved who may merge on the Rules tab. Its card still shows the
+advice to make the check required. Open it any time, and Help › **Setup** goes
+straight to it.
+
+Once every step that isn't optional is done, Setup shows **✓ Setup is done**
+with **Open Today**, and **Setup leaves the tabs**:
+open it again from the account menu (the round button with your initial,
+top right) › **Set up**. If a check breaks after that, it shows in the
+Today's **Needs you**, saying what broke, with **Fix it** to open it on
+Setup (**Open Set up** when several broke), and the bell counts it. If one of the steps is to do again, the Setup tab
+comes back until it is done. On a server with no sign-in there is no
+account menu, so the tab always stays.
+
+## 1. Sign in
+
+Open Mergepace and choose **Sign in with GitHub**. The page is titled
+"Sign in or sign up": the first time, signing in creates your account. It
+uses your GitHub account, reads which repositories you can see and changes
+nothing. **How it works** (above) shows on the repository's Setup tab until
+the first steps are done. You land on the
+front page, which lists your repositories, grouped by project, with
+problems first. It opens with one answer to "Is everything OK?": "2
+repositories need you", naming the one that needs you most, or "Nothing
+needs you" when none does. While some repositories haven't answered, it says
+"At least 2 repositories need you" and "Still getting numbers…" instead of an
+exact count. Its one filled button is **Open <repository>**, for the
+repository that needs you most: it opens that repository's Setup while setup
+steps are left, and it shows only while something needs you. The **Needs you**
+lines sit under the **More: this week across your repositories** fold. With one
+repository, `/` still shows the list, with **New project** above it; it opens
+its Setup instead until setup is done. Every page's header shows where you are
+(owner › project › repository, each a link, the project left out when it holds
+only this repository). Its **Switch** menu lists your organizations, projects and
+repositories and always ends with **New project**.
+Until a repository is set up, the front page shows **Get started** with the
+next step.
+
+If your organization in Mergepace has its own sign-in (your company's,
+such as Microsoft Entra), **Sign in with your company** on the Sign in page asks for
+your organization's name in Mergepace and sends you to sign in there. The
+first time makes your Mergepace account; next time finds the same one,
+by who your company says you are (never your email). A company sign-in
+alone doesn't open repositories or your organization's pages yet: the
+Sign in page says so, and **Sign in with GitHub** opens them.
+
+If you don't see a repository you expect, it isn't connected yet. Go to
+step 2.
+
+## 2. Install the app on a repository
+
+Where's the code? Mergepace reads your repository and posts its results
+through an app you install on your code host (today, a GitHub App).
+
+1. Click the install button on **Get started**, or the one on the
+   repository's **Setup** tab.
+2. Choose the organization or account, then pick the repositories.
+3. GitHub brings you back to Mergepace. The repository you just installed
+   is picked for you, and the next step opens.
+
+## 3. Check setup
+
+Where's the work? Mergepace takes tasks from GitHub issues that carry a
+task label (`agent-ready` by default). The **Get started** step offers one
+button to turn that on. It opens a `.mergepace.yml` change on GitHub
+already filled in. Commit it on the default branch: Mergepace writes
+nothing before that, and once the change lands it creates the label itself.
+You don't type anything.
+
+**Setup** is a flow of steps, each with the button that fixes it. Do the
+step with the filled button next. If a row says no
+tests were seen, add your CI and open a pull request to try it. Mergepace
+merges nothing until tests run on pull requests.
+
+The Setup tab links to **How much agents may do** (Low, Normal or High),
+which you set on the **Team** tab. A repository you add starts on **Low** (2 agents at once, 10
+starts a day, 1 reviewer at once), so a small plan doesn't run out. If your
+plan allows more, pick Normal or High there. You
+can change it any time. Repositories Mergepace already had keep their settings.
+On a server that uses a GitHub token instead of the GitHub App, a repository
+starts on Small, and in **Watch only**, the first time a webhook or an agent
+names it, as with the App: pick **Turn on** on Today when you're ready.
+
+When you press **Require it** on Setup (Mergepace's check must pass before a
+merge), the ticked box just below that button adds the starter rules
+**Security basics + Tests with code**: no secret-looking text, risky files
+need the strong reviewer, and code without tests is sent back. It comes with
+**Require it** because that is when Mergepace's check starts to count, so it
+adds no step of its own. Untick it if you don't want them; you can add or
+remove each on the **Rules** page, under **Principles**, **Add from a pack**.
+
+If the server's settings file lists organizations (`orgs:`), whoever runs
+the server also sees **Waiting for GitHub to confirm** on Setup for each
+account it names that the app isn't installed on yet. Press **Install on
+GitHub** and install the app there: the account joins its organization, and
+the repositories the file lists for its projects join them, as soon as GitHub
+confirms. Nothing else to do; the step goes away by itself.
+
+If your code host has no merge queue, Setup also shows **Ready pull requests
+are tested together in a train**. It tells you what keeps Mergepace's merge
+train off: your CI doesn't run on pushes to `mergepace/train/**` (the row
+says what to add), or your code host wants branches up to date before
+merging (the row says what to turn off). See
+[Merge queue](../../merge-queue.md#what-a-train-needs). Nothing to do if you
+don't want trains: set `merge.train` to `off` and the row goes away.
+
+If a green status was left out only because the account that posted it also
+made commits in a pull request (your CI posts with the same account your
+agents use), Setup shows **Mergepace ignored a green status from** that
+account, naming the status. It shows only then, and goes away once the
+pair is trusted or the status isn't left out any more. Repository admins get
+**Review it**: it opens **Trusted CI statuses** on the Rules page with the
+status and account filled in. Press **Add**, read what gets looser, and press
+**Use it** to trust the pair; nothing is saved before that. Anyone else sees
+the row without the button. See
+[Trusted CI statuses](merge-rules-in-detail.md#trust-your-own-cis-status).
+
+Next: set the rules for who may merge (optional).
+
+## 4. Set merge rules
+
+Nothing to do to start. A repository that never chose rules gets the
+default, which the **Rules** page shows: failing tests block a merge, risky
+files need a person or a reviewer agent, and the rest follows the rule you
+choose. Open **Rules** when you want a different set, or read
+[How to set merge rules for a solo owner](../how-to/set-merge-rules-solo.md).
+Nothing gets looser without a confirmation that lists what changes first.
+
+Next: add an agent.
+
+## 5. Add an agent
+
+The short way, for an admin of the repository:
+
+1. On the **Setup** tab, press **Pick who works here** (step 4; it opens **Who works here** on **Team**).
+2. Press **Pick** on the answer that fits your team. Mergepace suggests one.
+3. Press **Save**.
+4. Press **Add an agent**.
+5. Paste the one line into a Claude Code scheduled task as its prompt, and add its API trigger.
+6. Paste the trigger's **Fire URL** and **Token** under the line, then press **Save**.
+7. Wait for **Connected**. Mergepace tests the agent once and shows the result there, or what to fix.
+
+### Details
+
+
+If you're an admin of the repository, open **Who works here** on **Team**
+(the **Setup** tab links to it). Mergepace suggests the answer that fits
+what is connected and shows one short list before it saves: what turns on, what it costs (agent starts a day for each role;
+usage is measured after the first week), and anything that gets looser,
+listed first as "Looser:" lines. Press **Save**, or **Change** to pick
+another answer:
+
+- **Just me**: builders take tasks. No planner and no improver start.
+- **Small team**: builders, reviewer agents, and a planner that answers
+  their questions.
+- **Full team**: Small team, plus a planner that writes tasks and an
+  improver that looks for improvements every 6 hours.
+
+Who works here sets only which agents run. It never changes your merge
+rules. Who may merge and who approves agents' pull requests is set on
+**Rules**: see [How to set merge rules for a solo owner](../how-to/set-merge-rules-solo.md).
+A repository that keeps Mergepace's defaults shows as **Just me**. When
+nobody but you can approve on GitHub, the page recommends **Small team**
+instead and says why: agents open pull requests under your account, and
+GitHub doesn't let you approve your own.
+
+Settings that match none of these show as **Custom**. If a role your
+team needs has no agent yet, **What this repository needs** shows it
+with **Add**, and after saving the page goes straight on to adding one.
+
+Then open **Team**. **Add an agent** leads with **One routine for every
+role**: one line to paste as the prompt of one Claude Code scheduled task.
+The page lists the roles that routine serves, taken from your Who works here answer
+(builder and reviewer if your settings match no answer, plus
+the planner and improver when they are on), so you never type them. Mergepace
+starts the routine when there is work and tells each run what to do. Add the
+task's API trigger, then paste its **Fire URL** and **Token** in the form
+under the line and press **Save** ([the steps](../how-to/claude-code.md)). The
+routine runs as you, so only an admin of the repository, signed in, can
+connect it; others see "Ask an admin of this repository to connect it".
+Right after you save it, Mergepace tests it once: the Team page shows
+**Testing…**, then **Connected**, or what to fix.
+
+To have Mergepace call your own service instead, fill in the **Webhook** form
+under **Add an agent** ([the steps](../../launchers/webhook.md)).
+
+Other ways (a worker on your computer, or your CI) are folded under
+**Other ways**. Each platform has its own steps; the page shows them. In
+short, for a worker:
+
+1. Choose where the agent runs (your agent tool's scheduled tasks, or a
+   command-line agent on your machine; see [docs/agents](../../agents/) for
+   per-agent steps).
+2. Copy the one line the page shows, and run it where the page says. It
+   installs Mergepace's worker and connects it to your account.
+3. The page shows **builder-1 is connected** (or the name it gives your
+   agent). Keep that name: it is how Mergepace tells agents apart.
+
+You don't copy an access key. The worker gets one when you sign in, and
+each run of your agent gets its own short-lived start key. A reviewer run
+started by your agent tool's scheduled task gets its own short-lived
+approval key from Mergepace the same way (only for the account the
+launcher runs as, and only through the connector), so its approvals count
+even when your builders use the same account.
+
+If you turn on the planner (**Rules**, "Planner agent"), routines and
+webhooks you add from then on also answer builders' questions; the
+**Team** page says so. If none of your agents can plan, **Setup** shows
+**Turn on a planner agent**. While the planner is off, **Setup** suggests
+it once a builder's question has waited more than an hour.
+
+If your server has a worker image, the **Team** page can also give a
+`docker run` line instead; see [the worker container](../../worker-container.md).
+
+Next: check that it works.
+
+## 6. Write a first task
+
+Check it works. Once the agent is connected, the page offers **Write a
+first task**. It opens GitHub's new-issue page with the task label and a
+`Paths:` line already filled in from a folder you pick. If the page says
+**Merge the Mergepace settings change first**, merge that change from
+step 3 first, then come back.
+
+A task is an issue with the task label, opened or labelled by someone
+with write access to the repository. An issue someone else opens becomes
+a task once you (or anyone with write access) add the label; a label
+added by an issue template on their issue doesn't count, and neither
+does the urgent label unless someone with write access added it.
+If one of your issue templates adds the task label, the urgent label or
+the question label, **Setup** names the template and links to it: remove
+the label from the template. (The question label from a template would
+hold every new issue back until someone answers.)
+
+Write a task so an agent can start without asking you anything:
+
+```
+Add a link to the privacy page in the footer.
+
+Paths: web/templates/footer.html, web/static/footer.css
+
+Done when: the footer shows "Privacy" and links to /privacy, and the
+page tests pass.
+```
+
+- **Paths:** the files the agent may change. Mergepace uses them so two
+  agents don't edit the same file at once. Always add this line.
+- **After: #N:** optional. The task waits until issue or pull request
+  #N is done.
+
+Submit the issue. When an agent takes it, the page opens the repository's
+**Today** by itself.
+
+More on this in [How to write a good task](../how-to/write-a-good-task.md).
+
+Next: watch it happen.
+
+## 7. Watch it go through
+
+Open the repository's **Today** tab. The first line says whether tests pass
+on main and how many agents work, with how many may take new tasks at once
+(**Change** opens where that is set). Your task moves through these states:
+
+1. **Up next**: the task is waiting for an agent.
+2. **Working now**: an agent has taken it. The agent's claim renews while
+   it works, so a silent agent loses the claim after a while.
+3. **On its way**: the agent opened a pull request. Tests run on it.
+4. **Waiting for you** or **Ready to merge**: tests have passed. The
+   rules decide who approves next. If it needs people, it shows up once, in
+   the **Needs you** block, under **Waiting for you**.
+5. **Merged**: the pull request merged and the task closed.
+
+If agents may decide which ideas get built (**Agents decide** under
+**Rules**), a task whose **Paths:** line is missing, or could change agent
+rules, `.mergepace.yml` or CI, waits under **Waiting for you** instead of
+**Up next**. Look at it, then press **Allow**, and an agent can take it.
+You need to be signed in with GitHub and have write access to the
+repository. A task whose **Paths:** line Mergepace can't read has no
+**Allow** button: correct the line on the issue.
+
+**Working now** lists every agent at work, including the reviewers and
+fixers Mergepace starts by itself. When nothing seems to happen, the
+**Next:** line under it says why and what comes next, for example "Next: a
+reviewer starts when tests pass on #12", "Next: nothing until you add a
+task", or "Waiting: No more agent starts today: 24 of 24 used. Raise “Agent starts a day” on Team › How much agents may do.", with what to do about
+it. A quiet page with a **Next:** line is waiting, not broken.
+
+A new repository starts in **Watch only** ([modes](../../modes.md)): Mergepace
+hands out nothing and no agent starts, so your task stays in **Up next**.
+The last step on **Setup**, **What Mergepace does** (**Agents take tasks**), asks you to choose:
+
+- **Let agents take tasks now** (recommended): agents get tasks and start;
+  people still merge (**Hand out work**). The card shows what Mergepace will
+  now do ("Looser:") above the button.
+- **Just watch first**: Mergepace stays in Watch only and shows what it
+  would have done. The card moves to the done list and keeps the **Let
+  agents take tasks now** button for when you're ready.
+
+Only the repository's admins can choose; anyone else sees who can. To let
+Mergepace merge what the rules allow too, pick **Full** under **What
+Mergepace does** at the top of the Rules page.
+
+If the pull request is ready and the rules allow an agent to merge it,
+Mergepace merges it itself, on the exact commit it checked. You can turn
+that off under **Rules**.
+
+Next: check the Report after a few days, and read
+[Concepts](../concepts.md) for what each state means.

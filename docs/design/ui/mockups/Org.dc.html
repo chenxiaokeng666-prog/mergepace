@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: your repositories</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+details>summary{list-style:none}details>summary::-webkit-details-marker{display:none}details>summary .chev::before{content:"▸"}details[open]>summary .chev::before{content:"▾"}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <sc-if value="{{scoped}}" hint-placeholder-val="{{ false }}"><a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="{{switchLabel}}" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">{{switchText}}
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a></sc-if>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <sc-if value="{{empty}}" hint-placeholder-val="{{ false }}">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">Welcome to Mergepace</h1>
+      <sc-if value="{{waitingOwner}}" hint-placeholder-val="{{ false }}"><div role="status" style="margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: #FDF3E1; color: #6B4600; font-size: 15px; max-width: 720px"><strong>Waiting for the organization's owner.</strong> GitHub sent them your request to install Mergepace. This page updates by itself once they accept.</div></sc-if>
+      <sc-if value="{{installed}}" hint-placeholder-val="{{ false }}"><div role="status" style="margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: #E6F2EE; color: #1F6F5C; font-size: 15px; font-weight: 600; max-width: 720px">Mergepace is installed on mergepace/mergepace. Next: the checklist.</div></sc-if>
+      <p style="margin: 8px 0 0; font-size: 16px; color: #5F5E5A; max-width: 640px">Mergepace hands your coding agents one task each, so they don't change the same files, and decides when their work can merge. Three steps to start:</p>
+      <ol style="list-style: none; margin: 24px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; max-width: 720px">
+        <li style="display: flex; gap: 14px; align-items: flex-start; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <span aria-hidden="true" style="flex: 0 0 32px; height: 32px; border-radius: 99px; background: #1F6F5C; color: #FFFFFF; font-weight: 700; display: flex; align-items: center; justify-content: center">1</span>
+          <div style="flex: 1">
+            <div style="font-size: 16px; font-weight: 600">Install Mergepace on GitHub</div>
+            <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">Pick the repositories it may work on. You can add more later.</div>
+            <sc-if value="{{notInstalled}}" hint-placeholder-val="{{ true }}"><a href="https://github.com/apps/mergepace/installations/new" class="tap" style="margin-top: 12px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Install on GitHub ↗</a></sc-if>
+            <sc-if value="{{installed}}" hint-placeholder-val="{{ false }}"><div style="margin-top: 8px; font-size: 15px; font-weight: 600; color: #1F6F5C">✓ Done</div></sc-if>
+          </div>
+        </li>
+        <li style="display: flex; gap: 14px; align-items: flex-start; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <span aria-hidden="true" style="flex: 0 0 32px; height: 32px; border-radius: 99px; background: #E6F2EE; color: #1F6F5C; font-weight: 700; display: flex; align-items: center; justify-content: center">2</span>
+          <div style="flex: 1"><div style="font-size: 16px; font-weight: 600">Finish the setup checklist</div><div style="font-size: 15px; color: #3D3C39; margin-top: 4px">Mergepace checks your repository and fixes what it can.</div>
+            <sc-if value="{{installed}}" hint-placeholder-val="{{ false }}"><a href="Setup.dc.html" class="tap" style="margin-top: 12px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Open the checklist</a></sc-if>
+            <sc-if value="{{notInstalled}}" hint-placeholder-val="{{ true }}"><div style="margin-top: 8px; font-size: 14px; color: #5F5E5A">Opens after step 1.</div></sc-if></div>
+        </li>
+        <li style="display: flex; gap: 14px; align-items: flex-start; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <span aria-hidden="true" style="flex: 0 0 32px; height: 32px; border-radius: 99px; background: #E6F2EE; color: #1F6F5C; font-weight: 700; display: flex; align-items: center; justify-content: center">3</span>
+          <div style="flex: 1"><div style="font-size: 16px; font-weight: 600">Add an agent</div><div style="font-size: 15px; color: #3D3C39; margin-top: 4px">Claude Code, Cursor, Codex, Copilot, Jules or anything with a terminal.</div>
+            <sc-if value="{{installed}}" hint-placeholder-val="{{ false }}"><a href="Connect.dc.html" class="tap" style="margin-top: 12px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Add an agent</a></sc-if></div>
+        </li>
+      </ol>
+    </sc-if>
+
+    <sc-if value="{{full}}" hint-placeholder-val="{{ true }}">
+      <sc-if value="{{scoped}}" hint-placeholder-val="{{ false }}">
+        <nav aria-label="Where you are" style="font-size: 14px; color: #5F5E5A; margin-bottom: 8px">
+          <ol style="list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0">
+            <sc-for list="{{crumbs}}" as="b" hint-placeholder-count="2"><li><a href="{{b.href}}" aria-current="{{b.current}}">{{b.text}}</a><span aria-hidden="true">{{b.sep}}</span></li></sc-for>
+          </ol>
+        </nav>
+      </sc-if>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <h1 style="margin: 0; font-size: 26px; font-weight: 700; flex: 1">{{title}}</h1>
+        <a href="https://github.com/apps/mergepace/installations/new" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">+ Add a repository ↗</a>
+      </div>
+      <sc-if value="{{scoped}}" hint-placeholder-val="{{ false }}">
+        <nav aria-label="{{tabsLabel}}" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+          <sc-for list="{{levelTabs}}" as="t" hint-placeholder-count="4"><a href="{{t.href}}" aria-current="{{t.current}}" style="{{t.style}}">{{t.text}}</a></sc-for>
+        </nav>
+      </sc-if>
+      <p style="margin: 6px 0 0; font-size: 15px; color: #5F5E5A">{{lead}} Numbers for the last 7 days, updated {{updated}}.</p>
+
+      <section aria-label="Totals" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 20px">
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Agents working</div><div style="font-size: 26px; font-weight: 700; margin-top: 4px">{{tot.agents}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Merged this week</div><div style="font-size: 26px; font-weight: 700; margin-top: 4px">{{tot.merged}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Waiting for you</div><div style="font-size: 26px; font-weight: 700; margin-top: 4px">{{tot.needs}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Tests failing on main</div><div style="font-size: 26px; font-weight: 700; margin-top: 4px">{{tot.red}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Usage, last 7 days</div><div style="font-size: 26px; font-weight: 700; margin-top: 4px">{{tot.usage}}</div><div style="font-size: 14px; color: #5F5E5A">{{tot.usageNote}}</div></div>
+      </section>
+      <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">Usage is counted in tokens, the units AI agents are measured in. Numbers come from your agents' own reports; runs that don't report are counted apart as "not known".</p>
+      <sc-if value="{{budgetHeld}}" hint-placeholder-val="{{ false }}">
+        <section aria-label="Usage budget" role="status" style="margin-top: 16px; padding: 16px 20px; border-radius: 12px; background: #FDF3E1; border: 1px solid #E8C98A">
+          <h2 style="margin: 0; font-size: 17px; color: #6B4600">Starts are on hold: the 5-hour budget for organization mergepace is used up</h2>
+          <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">About 1.5M of 1.5M tokens, including about 300k set aside for 2 runs still going. Mergepace starts work again about 14:20; runs already going finish the task they hold. 1 task is waiting in mergepace/mergepace. Repositories of other owners aren't affected.</p>
+          <a href="Connect.dc.html#budget" class="tap" style="margin-top: 10px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">See the budget</a>
+        </section>
+      </sc-if>
+
+      <sc-if value="{{noDb}}" hint-placeholder-val="{{ false }}">
+        <section aria-label="Status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FDF3E1; border: 1px solid #E8C98A">
+          <h2 style="margin: 0; font-size: 18px; color: #6B4600">Wait times and suggestions need a database</h2>
+          <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">Without one, Mergepace can't keep the numbers they're made from. Whoever runs this server sets DATABASE_URL. <a href="https://github.com/mergepace/mergepace/blob/main/docs/hosting.md">How ↗</a></p>
+        </section>
+      </sc-if>
+
+      <sc-if value="{{hasDb}}" hint-placeholder-val="{{ true }}">
+        <section aria-labelledby="todo" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+            <h2 id="todo" style="margin: 0; font-size: 18px; flex: 1">What to change</h2>
+            <span style="font-size: 14px; color: #5F5E5A">{{sugCount}}</span>
+          </div>
+          <sc-if value="{{sugNone}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 10px 0 0; font-size: 15px">Nothing to change right now. Mergepace checks again every 15 minutes.</p>
+          </sc-if>
+          <sc-if value="{{sugTooFew}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 10px 0 0; font-size: 15px">{{tooFewText}}</p>
+          </sc-if>
+          <ol style="list-style: none; margin: 4px 0 0; padding: 0">
+            <sc-for list="{{sugs}}" as="s" hint-placeholder-count="3">
+              <li style="padding: 14px 0; border-top: 1px solid #EFEDE8; margin-top: 10px">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; color: #5F5E5A">
+                  <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{s.bg}}; color: {{s.fg}}">{{s.kind}}</span>
+                  <a href="Report.dc.html">{{s.repo}}</a><span>{{s.project}}</span>
+                </div>
+                <p style="margin: 6px 0 0; font-size: 16px; font-weight: 600">{{s.text}}</p>
+                <p style="margin: 4px 0 0; font-size: 14px; color: #3D3C39">{{s.numbers}}</p>
+                <a href="{{s.href}}" aria-label="{{s.linkLabel}}" class="tap" style="margin-top: 10px; font-size: 14px; font-weight: 600; min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">{{s.link}}</a>
+              </li>
+            </sc-for>
+          </ol>
+          <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">Suggestions never change anything by themselves. Each repository's report has all of its suggestions and the numbers behind them.</p>
+        </section>
+
+        <section aria-labelledby="time" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <h2 id="time" style="margin: 0; font-size: 18px">Where the time went, last 7 days</h2>
+          <sc-if value="{{noData}}" hint-placeholder-val="{{ false }}">
+            <p role="status" style="margin: 10px 0 0; font-size: 15px">Wait times start counting now. The first numbers show within 15 minutes of the first pull request from an agent, and suggestions once a repository has 5.</p>
+          </sc-if>
+          <sc-if value="{{hasData}}" hint-placeholder-val="{{ true }}">
+            <sc-if value="{{lost}}" hint-placeholder-val="{{ false }}">
+              <p role="note" style="margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px">Some events from Wed 28 Oct were lost (GitHub couldn’t deliver them to Mergepace for 40 min), so that day’s numbers may be low for [org]/[repo-a] and [org]/[repo-b].</p>
+            </sc-if>
+            <sc-if value="{{fewDays}}" hint-placeholder-val="{{ false }}">
+              <p role="note" style="margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px">Counting since Thu 29 Oct. No repository has 5 pull requests from agents yet (the most is 3); the numbers get more useful with more.</p>
+            </sc-if>
+            <p style="margin: 10px 0 0; font-size: 16px"><strong>{{sinkTitle}}</strong> {{sinkText}}</p>
+            <ul style="list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px">
+              <sc-for list="{{parts}}" as="p" hint-placeholder-count="8">
+                <li style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 15px">
+                  <span style="flex: 0 0 280px">{{p.name}}</span>
+                  <span aria-hidden="true" style="flex: 1 1 160px; height: 12px; background: #F2F1ED; border-radius: 6px; overflow: hidden"><span style="display: block; height: 100%; width: {{p.width}}; background: {{p.color}}; border-radius: 6px"></span></span>
+                  <span style="flex: 0 0 120px; text-align: right; font-weight: {{p.weight}}">{{p.hours}} · {{p.share}}</span>
+                </li>
+              </sc-for>
+            </ul>
+            <p style="margin: 10px 0 0; font-size: 14px; color: #5F5E5A">Waiting in all: {{waitTotal}}. Agents worked {{workTotal}} on top of that (not counted as waiting).</p>
+            <h3 style="margin: 20px 0 0; font-size: 16px">Wasted work</h3>
+            <ul style="margin: 8px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 6px">
+              <sc-for list="{{waste}}" as="w" hint-placeholder-count="6"><li>{{w.text}}</li></sc-for>
+            </ul>
+          </sc-if>
+        </section>
+      </sc-if>
+
+      <!-- Amended 2026-11-01 (docs/design/projects, "Getting around"): with more than one organization, groups sit under their organization; each organization and project links to its own Overview. -->
+      <sc-for list="{{orgs}}" as="org" hint-placeholder-count="1">
+      <sc-if value="{{org.showHead}}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin: 32px 0 0">
+          <h2 style="margin: 0; font-size: 20px"><a href="{{org.href}}">{{org.name}}</a></h2>
+          <span style="font-size: 14px; color: #5F5E5A">{{org.summary}}</span>
+        </div>
+      </sc-if>
+      <sc-if value="{{org.showHead}}" hint-placeholder-val="{{ false }}"><h3 style="margin: 20px 0 0; font-size: 18px">{{org.byProject}}</h3></sc-if>
+      <sc-if value="{{org.noHead}}" hint-placeholder-val="{{ true }}"><h2 style="margin: 28px 0 0; font-size: 18px">{{org.byProject}}</h2></sc-if>
+      <p style="margin: 4px 0 0; font-size: 14px; color: #5F5E5A">Groups that need you are open. Open a group to see its repositories.</p>
+      <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px">
+        <sc-for list="{{org.groups}}" as="g" hint-placeholder-count="3">
+          <details open="{{g.open}}" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 0">
+            <summary style="cursor: pointer; padding: 16px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px">
+              <span class="chev" aria-hidden="true" style="font-size: 14px; color: #5F5E5A"></span>
+              <span style="font-size: 17px; font-weight: 700">{{g.name}}</span>
+              <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{g.bg}}; color: {{g.fg}}">{{g.state}}</span>
+              <span style="font-size: 14px; color: #5F5E5A">{{g.summary}}</span>
+            </summary>
+            <div style="padding: 0 18px 16px">
+              <sc-if value="{{g.isProject}}" hint-placeholder-val="{{ true }}">
+                <p style="margin: 0 0 10px; font-size: 15px"><a href="{{g.href}}" aria-label="{{g.linkLabel}}">Open project {{g.name}}</a> <span style="color: #5F5E5A">(its numbers, rules and agents)</span></p>
+              </sc-if>
+              <sc-if value="{{g.hasNudge}}" hint-placeholder-val="{{ false }}">
+                <p style="margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: #E6F2EE; font-size: 14px">{{g.nudge}} <a href="Levels.dc.html">Make a project</a></p>
+              </sc-if>
+              <sc-if value="{{g.hasSug}}" hint-placeholder-val="{{ false }}">
+                <p style="margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px"><strong>For the whole project:</strong> {{g.sug}}</p>
+              </sc-if>
+              <div tabindex="0" role="region" aria-label="{{g.tableLabel}}" style="border: 1px solid #EFEDE8; border-radius: 10px; overflow-x: auto">
+                <table style="width: 100%; border-collapse: collapse; font-size: 15px; min-width: 940px">
+                  <thead>
+                    <tr style="text-align: left; color: #5F5E5A; font-size: 14px">
+                      <th scope="col" style="padding: 12px 14px; font-weight: 600">Repository</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">How it's going</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">Agents</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">Time to merge</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">Biggest wait</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">Usage per merged</th>
+                      <th scope="col" style="padding: 12px 10px; font-weight: 600">Waiting for you</th>
+                      <th scope="col" style="padding: 12px 14px; font-weight: 600">Setup</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <sc-for list="{{g.repos}}" as="r" hint-placeholder-count="2">
+                      <tr style="border-top: 1px solid #EFEDE8">
+                        <th scope="row" style="padding: 12px 14px; text-align: left; font-weight: 600"><a href="Main.dc.html">{{r.name}}</a></th>
+                        <td style="padding: 12px 10px"><span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{r.bg}}; color: {{r.fg}}">{{r.state}}</span></td>
+                        <td style="padding: 12px 10px">{{r.agents}}</td>
+                        <td style="padding: 12px 10px">{{r.ttm}}</td>
+                        <td style="padding: 12px 10px">{{r.wait}}</td>
+                        <td style="padding: 12px 10px">{{r.usage}}</td>
+                        <td style="padding: 12px 10px">{{r.needs}}</td>
+                        <td style="padding: 12px 14px"><a href="Setup.dc.html">{{r.setup}}</a></td>
+                      </tr>
+                    </sc-for>
+                  </tbody>
+                </table>
+              </div>
+              <sc-if value="{{g.more}}" hint-placeholder-val="{{ false }}">
+                <button type="button" style="margin-top: 10px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">{{g.moreText}}</button>
+              </sc-if>
+            </div>
+          </details>
+        </sc-for>
+      </div>
+      </sc-for>
+      <p style="margin: 10px 0 0; font-size: 14px; color: #5F5E5A">{{footText}} <a href="Levels.dc.html">{{footLink}}</a></p>
+    </sc-if>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"firstRun":{"editor":"enum","options":["no","start","back_from_github","waiting_for_owner"],"default":"no","section":"Example state"},"stats":{"editor":"enum","options":["normal","no_data_yet","few_days","many_repos","nothing_to_suggest","events_lost","no_database","budget_held"],"default":"normal","section":"Example state"},"scope":{"editor":"enum","options":["all","organization","project"],"default":"all","section":"Example state"},"$preview":{"width":1280,"height":2200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const fr = this.props.firstRun ?? 'no';
+    const first = fr !== 'no';
+    const st = this.props.stats ?? 'normal';
+    const noDb = st === 'no_database', noData = st === 'no_data_yet', few = st === 'few_days', many = st === 'many_repos', none = st === 'nothing_to_suggest', lost = st === 'events_lost';
+    const tone = {
+      red: { bg: '#FCEBEA', fg: '#8C1D18' }, amber: { bg: '#FDF3E1', fg: '#6B4600' }, green: { bg: '#E6F2EE', fg: '#1F6F5C' }, grey: { bg: '#F2F1ED', fg: '#5F5E5A' }
+    };
+    const budgetHeld = st === 'budget_held';
+    const R = (name, t, state, agents, ttm, wait, needs, setup, usage) => Object.assign({ name, state, agents, ttm, wait: noData ? '—' : wait, needs, setup, usage: noData ? '—' : (usage || 'about 200k') }, tone[t]);
+
+    // Waiting parts, in minutes, summed over every repository the person can see (7 days).
+    const scale = few ? 0.3 : 1;
+    const raw = [
+      ['Waiting for the reviewer agent', 840], ['Waiting for tests', 492], ['Fixing after changes were asked', 246],
+      ['Approved, waiting to be merged', 180], ['Waiting for a free task', 156], ['Waiting for an agent', 72],
+      ['Waiting for people to approve', 54], ['Fixing failed tests', 18], ['Held by the rules', 0]
+    ].map(([n, m]) => [n, Math.round(m * scale)]);
+    const total = raw.reduce((a, [, m]) => a + m, 0);
+    const dur = (m) => m < 120 ? m + ' min' : (m / 60).toFixed(1) + ' h';
+    const parts = raw.map(([name, m], i) => ({
+      name, hours: dur(m), share: Math.round(100 * m / total) + '%',
+      width: Math.round(100 * m / raw[0][1]) + '%', color: i === 0 ? '#1F6F5C' : '#7FB3A5', weight: i === 0 ? 700 : 400
+    }));
+
+    const sugAll = [
+      { kind: 'Problem', t: 'red', repo: '[org]/[repo-a]', project: 'in Client X',
+        text: '1 merge broke the tests on main (55 min failing): make Mergepace’s check required, so nothing merges while its tests fail.',
+        numbers: 'Pull request #212 merged Thu 14:10; tests on main failed until 15:05. GitHub doesn’t require Mergepace’s check here yet.',
+        link: 'Open Setup: require the check', linkLabel: 'Open Setup: require the check, for [org]/[repo-a]', href: 'Setup.dc.html#require-check' },
+      { kind: 'Biggest wait', t: 'amber', repo: 'mergepace/mergepace', project: 'not in a project',
+        text: 'Reviews wait 40 min on average and the reviewer runs about every 60 min: let Mergepace start it when a pull request is ready, or run it every 30 min.',
+        numbers: 'From 12 pull requests: 8.0 h waiting for the reviewer agent, longest 2.1 h. The reviewer ran 26 times, about every 60 min.',
+        link: 'Open Agents: start the reviewer', linkLabel: 'Open Agents: start the reviewer, for mergepace/mergepace', href: 'Connect.dc.html#start-reviewer' },
+      { kind: 'Usage', t: 'grey', repo: 'mergepace/mergepace', project: 'not in a project',
+        text: 'Reviews used 42% of usage, about 125k tokens each: tell the reviewer to read only the changed files and their tests.',
+        numbers: 'Reviews: about 1.9M of 4.5M tokens, 15 reviews of 10 pull requests (1.5 each on average). 4 pull requests needed changes, #27 twice.',
+        link: 'Open Agents: add agents', linkLabel: 'Open Agents: add agents, for mergepace/mergepace', href: 'Connect.dc.html#add-agents' },
+      { kind: 'Tests', t: 'grey', repo: '[org]/[repo-b]', project: 'in Client X',
+        text: 'Tests take 14 min and 11 of 34 runs were stopped by a newer push: add Mergepace’s light first step, so replaced commits skip the slow tests. Keep your required tests reporting a result.',
+        numbers: '21 commits got test results; usual wait 14 min, slowest 31 min (1.4 h of waiting in all). 11 of 34 test runs were stopped by a newer push; they had run up to 88 minutes.',
+        link: 'How to add the light first step ↗', linkLabel: 'How to add the light first step ↗, for [org]/[repo-b]', href: 'https://github.com/mergepace/mergepace/blob/main/docs/ci.md' }
+    ];
+    const scope0 = this.props.scope ?? 'all';
+    const inScope = (s) => scope0 === 'all' || (scope0 === 'organization' ? s.repo !== 'mergepace/mergepace' : s.project === 'in Client X');
+    const sugs = (noData || few || none || noDb) ? [] : sugAll.filter((s) => s.kind !== 'Usage' && inScope(s)).map((s) => Object.assign({}, s, tone[s.t]));
+
+    const groups = [
+      { name: 'Client X', org: 'fabrikam', t: 'red', state: 'Tests failing on main', summary: '2 repositories · 31 merged · 14 h waiting · biggest wait: tests · about 9.1M tokens · 3 suggestions',
+        sug: 'Tests are 38% of all waiting in this project, 21 min per commit: run the slow ones only when their files change, or add test machines.',
+        repos: [R('[org]/[repo-a]', 'red', 'Tests failing on main', 'Paused until fixed', '3.1 h', 'Tests, 3.9 h', '1 pull request', 'Done', 'about 380k'),
+                R('[org]/[repo-b]', 'green', 'All good', '3', '48 min', 'Tests, 1.4 h', 'Nothing', 'Done', 'about 240k')] },
+      { name: 'Not in a project', org: 'fabrikam', t: 'amber', state: 'Setup to finish', summary: '1 repository · 0 merged · no tasks yet',
+        repos: [R('[org]/[repo-c]', 'grey', 'No tasks yet', 'None', '—', '—', 'Nothing', 'Add the task label', '—')] },
+      { name: 'Not in a project', org: 'mergepace', t: 'amber', state: 'Setup to finish', summary: '1 repository · 14 merged · 17 h waiting · biggest wait: the reviewer agent · about 4.5M tokens · 2 suggestions',
+        repos: [R('mergepace/mergepace', 'green', 'All good', '1', '12 min', 'Reviewer agent, 8.0 h', '1 pull request', '1 to do', 'about 210k')] },
+      { name: 'Mobile app', org: 'fabrikam', t: 'green', state: 'All good', summary: '1 repository · 9 merged · 3.1 h waiting · biggest wait: approved, waiting to be merged · usage not known · 0 suggestions',
+        repos: [R('[org]/[repo-d]', 'green', 'All good', '2', '35 min', 'Approved, waiting to be merged, 1.2 h', 'Nothing', 'Done', 'not known')] }
+    ];
+    const scope = this.props.scope ?? 'all';
+    const proj = (g) => g.name !== 'Not in a project';
+    let gOut = groups.map((g) => Object.assign({}, g, tone[g.t], {
+      isProject: proj(g) && scope !== 'project', href: 'Org.dc.html', linkLabel: 'Open project ' + g.name + ': its numbers, rules and agents', hasNudge: false, nudge: '',
+      open: g.t !== 'green', hasSug: !!g.sug && !noData && !few && !none && !noDb, tableLabel: 'Repositories in ' + g.name, more: false, moreText: '',
+      summary: noData || noDb ? g.summary.split(' · ')[0] : g.summary
+    }));
+    if (many) {
+      // 40 repositories in 5 projects and 6 not in a project; only groups with a problem are open, long groups show 10 first.
+      const names = ['Client X', 'Mobile app', 'Website', 'Data pipeline', 'Internal tools'];
+      const counts = [12, 9, 7, 4, 2];
+      gOut = names.map((name, gi) => {
+        const bad = gi === 0;
+        const repos = Array.from({ length: Math.min(counts[gi], 10) }, (_, i) => R('[org]/[' + name.toLowerCase().replace(/ /g, '-') + '-' + (i + 1) + ']',
+          bad && i === 0 ? 'red' : 'green', bad && i === 0 ? 'Tests failing on main' : 'All good', '1', (20 + i * 7) + ' min', 'Tests, ' + (1 + i * 0.3).toFixed(1) + ' h', 'Nothing', 'Done'));
+        return Object.assign({ name, org: 'fabrikam', isProject: true, href: 'Org.dc.html', linkLabel: 'Open project ' + name + ': its numbers, rules and agents', hasNudge: false, nudge: '', state: bad ? 'Tests failing on main' : 'All good', open: bad, hasSug: false, tableLabel: 'Repositories in ' + name,
+          summary: counts[gi] + ' repositories · ' + (counts[gi] * 6) + ' merged · ' + (counts[gi] * 4) + ' h waiting · biggest wait: tests',
+          repos, more: counts[gi] > 10, moreText: 'Show all ' + counts[gi] + ' repositories in ' + name }, tone[bad ? 'red' : 'green']);
+      }).concat([Object.assign({ name: 'Not in a project', org: 'fabrikam', isProject: false, href: '', linkLabel: '', hasNudge: true,
+        nudge: '6 repositories in organization fabrikam aren’t in a project. Group them to set their rules once and add up their numbers.', state: 'All good', open: false, hasSug: false, tableLabel: 'Repositories not in a project',
+        summary: '6 repositories · 22 merged · 15 h waiting · biggest wait: the reviewer agent',
+        repos: Array.from({ length: 6 }, (_, i) => R('[org]/[repo-' + (i + 1) + ']', 'green', 'All good', '1', '30 min', 'Reviewer agent, 2.0 h', 'Nothing', 'Done')),
+        more: false, moreText: '' }, tone.green)]);
+    }
+
+    // Organizations, problems first. One organization: no organization heading.
+    const orgNames = scope === 'all' ? ['fabrikam', 'mergepace'] : ['fabrikam'];
+    let shown = gOut;
+    if (scope === 'organization') shown = gOut.filter((g) => g.org === 'fabrikam');
+    if (scope === 'project') shown = gOut.filter((g) => g.name === 'Client X').map((g) => Object.assign({}, g, { open: true }));
+    const orgList = orgNames.map((o) => ({ o, groups: shown.filter((g) => g.org === o) })).filter((x) => x.groups.length);
+    const two = orgList.length > 1;
+    const orgs = orgList.map(({ o, groups: gs }) => {
+      const n = gs.reduce((a, g) => a + g.repos.length, 0), np = gs.filter(proj).length;
+      return { name: 'Organization ' + o, href: 'Org.dc.html', showHead: two, noHead: !two, groups: gs,
+        summary: n + (n === 1 ? ' repository' : ' repositories') + ' · ' + (np ? np + (np === 1 ? ' project' : ' projects') : 'no projects yet'),
+        byProject: scope === 'project' ? 'Repositories' : 'By project' };
+    });
+    const tabStyle = (on) => on ? 'padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C' : 'padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none';
+    const tabNames = scope === 'organization' ? ['Overview', 'Projects', 'Rules', 'Agents', 'Usage'] : ['Overview', 'Rules', 'Agents', 'Usage'];
+    const scoped = scope !== 'all';
+    return {
+      scoped, orgs,
+      title: scope === 'organization' ? 'Organization fabrikam' : scope === 'project' ? 'Project Client X' : 'Your repositories',
+      lead: scope === 'organization' ? 'Every repository in organization fabrikam you can see, problems first.' : scope === 'project' ? 'The repositories in project Client X, problems first.' : 'Problems first.',
+      switchLabel: 'Change organization, project or repository, now ' + (scope === 'project' ? 'project Client X' : 'organization fabrikam'),
+      switchText: scope === 'project' ? 'fabrikam › Client X' : 'fabrikam',
+      crumbs: (scope === 'project' ? [['Organization fabrikam', false], ['Project Client X', true]] : [['Organization fabrikam', true]])
+        .map(([text, cur]) => ({ text, href: cur ? '#main' : 'Org.dc.html', current: cur ? 'page' : null, sep: cur ? '' : ' ›' })),
+      tabsLabel: scope === 'project' ? 'Project' : 'Organization',
+      levelTabs: tabNames.map((t, i) => ({ text: t, href: i === 0 ? '#main' : 'Levels.dc.html', current: i === 0 ? 'page' : null, style: tabStyle(i === 0) })),
+      footText: scope === 'project' ? 'Organization admins add and move repositories on the Projects tab of' : 'Projects group repositories; their numbers are the sum of their repositories. Organization admins make and change projects on the Projects tab of',
+      footLink: 'organization fabrikam',
+      empty: first, full: !first, installed: fr === 'back_from_github', notInstalled: fr === 'start' || fr === 'waiting_for_owner', waitingOwner: fr === 'waiting_for_owner',
+      updated: noData ? 'just now' : '4 min ago',
+      tot: scope !== 'all' && !many ? (scope === 'project'
+          ? { agents: '3', merged: noData ? '0' : few ? '4' : '31', needs: '1', red: '1', usage: noData ? 'not known yet' : few ? 'about 1.8M' : 'about 9.1M', usageNote: noData ? 'No agent has reported usage yet' : 'From 2 of 2 repositories' }
+          : { agents: '5', merged: noData ? '0' : few ? '5' : '40', needs: '1', red: '1', usage: noData ? 'not known yet' : few ? 'about 2.0M' : 'about 9.1M', usageNote: noData ? 'No agent has reported usage yet' : 'From 2 of 4 repositories' })
+        : many ? { agents: '31', merged: '262', needs: '4', red: '1', usage: 'about 61M', usageNote: '34 of 46 repositories report it' }
+        : { agents: '6', merged: noData ? '0' : few ? '7' : '54', needs: '2', red: '1',
+            usage: noData ? 'not known yet' : few ? 'about 2.9M' : 'about 13.6M',
+            usageNote: noData ? 'No agent has reported usage yet' : budgetHeld ? 'From 3 of 5 repositories. Organization mergepace: 5-hour budget used up until about 14:20' : 'From 3 of 5 repositories. Tightest budget: organization mergepace, 82% of this week’s · runs out Sun 18:00 at this pace' },
+      budgetHeld,
+      noDb, hasDb: !noDb, noData, hasData: !noData, fewDays: few, lost,
+      sugs, sugNone: none, sugTooFew: noData || few,
+      tooFewText: 'Not enough yet: suggestions need at least 5 pull requests from agents in a repository. So far the most is ' + (noData ? '0' : '3') + '.',
+      sugCount: sugs.length ? (many ? 'Top 3 of 18, problems first' : scope === 'all' ? 'Top 3 of 8, problems first' : sugs.length + (scope === 'project' ? ' of 3' : ' of 5') + ', problems first') : '',
+      sinkTitle: 'Most waiting: the reviewer agent.',
+      sinkText: dur(raw[0][1]) + ' across ' + (many ? '29' : '3') + ' repositories, ' + parts[0].share + ' of all waiting.',
+      parts, waitTotal: dur(total), workTotal: dur(Math.round(1260 * scale)),
+      waste: [
+        'Runs that did nothing: ' + (few ? '6 of 15' : '9 of 31') + '. Runs that never checked in: 0.',
+        'Tasks taken that ended without a pull request: ' + (few ? '1 of 8 (it ran out of time)' : '3 of 22 (2 ran out of time)') + '.',
+        'Test runs stopped by a newer push: ' + (few ? '4' : '29') + '; they had run up to ' + (few ? '31' : '230') + ' minutes.',
+        'Pull requests redone: 1. Time on pull requests closed without merging: 2.4 h.',
+        'Merges that broke main: 1 (tests on main failed for 55 min).',
+        'Usage on work thrown away: about ' + (few ? '0.3M tokens (10%)' : '2.6M tokens (19%)') + ', most on runs that did nothing.'
+      ].map((text) => ({ text })),
+    };
+  }
+}
+</script>
+</body>
+</html>

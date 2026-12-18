@@ -1,0 +1,1084 @@
+package web
+
+// "Pause everything" (trust design, section 4; launch design, "From 1 agent
+// to 1,000 or more", step 9; #724): one switch per repository that stops
+// merging, starting agents and handing out work. Anyone with write access
+// may pause; only admins may resume or change "until"; a key never
+// resumes. A key made for agents pauses for at most an hour (#1687). The pause is a repository setting (settings.Settings.Paused),
+// so it survives a restart, and each change goes in the event log.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/agenttoken"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/mcp"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/stats"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// Event kinds of "Pause everything" (events.PausedEverything and the
+// others say what each holds).
+const (
+	eventPaused     = events.PausedEverything
+	eventResumed    = events.ResumedEverything
+	eventPauseUntil = events.PauseUntilChanged
+)
+
+// WhyPaused is the Why code of next_task's and claim_task's answer while
+// everything is paused.
+const WhyPaused = "paused"
+
+// pauseLoading is the answer while saved settings (where a pause is kept)
+// are still loading: a pause Mergepace can't read yet counts as on.
+const pauseLoading = "Saved settings are still loading, so Mergepace can't tell yet whether this repository is paused. Try again in a minute."
+
+// pauseState remembers the expired pauses being ended, so each is ended
+// (and recorded) once.
+type pauseState struct {
+	mu     sync.Mutex
+	ending map[string]bool // lower-case repository → an expired pause is being cleared
+}
+
+// pauseOf is repo's pause in force now (nil when it isn't paused), and
+// whether it could be read: while saved settings load, or while the
+// repository's ID can't be checked (pauseChecked), it can't, and a caller
+// then holds work as if paused (fail closed). A pause whose "until" came
+// is ended here, once, in the background.
+func (s *Server) pauseOf(repo string) (p *settings.Pause, known bool) {
+	p, _, err := s.pauseChecked(repo)
+	return p, err == nil
+}
+
+// errPauseLoading is pauseChecked's error while saved settings load.
+var errPauseLoading = errors.New(pauseLoading)
+
+// pauseChecked is pauseOf with the settings it was read from and, when
+// the pause can't be read, why: errPauseLoading, or the repository's ID
+// can't be checked (settingsStop: settings.ErrRepoIDUnknown or
+// settings.ErrNoRepoID), so neither its saved settings nor the defaults
+// may be used and everything holds (no work, nothing merged, starts
+// paused). A replaced repository (settings.ErrReplaced) has the defaults:
+// the old repository's pause isn't its own.
+func (s *Server) pauseChecked(repo string) (p *settings.Pause, st settings.Settings, err error) {
+	if s.Settings == nil {
+		return nil, settings.Settings{}, nil
+	}
+	if !s.settingsReady() {
+		return nil, settings.Settings{}, errPauseLoading
+	}
+	st, _, err = s.settingsChecked(context.Background(), repo)
+	if settingsStop(err) {
+		return nil, settings.Settings{}, err
+	}
+	if st.Paused == nil {
+		return nil, st, nil
+	}
+	now := s.Now()
+	if st.Paused.Ended(now) {
+		s.endExpiredPause(repo, *st.Paused)
+		return nil, st, nil
+	}
+	return st.PausedAt(now), st, nil
+}
+
+// endExpiredPause clears repo's pause p, whose "until" came, and records
+// that it ended by itself. It changes nothing if the saved pause is
+// another one by then (paused again since).
+func (s *Server) endExpiredPause(repo string, p settings.Pause) {
+	k := strings.ToLower(repo)
+	s.pauses.mu.Lock()
+	if s.pauses.ending == nil {
+		s.pauses.ending = map[string]bool{}
+	}
+	if s.pauses.ending[k] {
+		s.pauses.mu.Unlock()
+		return
+	}
+	s.pauses.ending[k] = true
+	s.pauses.mu.Unlock()
+	s.goBackground("pause ends", func() {
+		defer func() {
+			s.pauses.mu.Lock()
+			delete(s.pauses.ending, k)
+			s.pauses.mu.Unlock()
+		}()
+		before, after, err := s.Settings.Update(repo, func(st *settings.Settings) {
+			if st.Paused != nil && st.Paused.Since.Equal(p.Since) && st.Paused.Until.Equal(p.Until) {
+				st.Paused = nil
+			}
+		})
+		if err != nil {
+			// Still not in force (its until came); tried again on the next read.
+			s.Log.Warn("pause: ending a pause whose time came", "repo", repo, "err", err)
+			return
+		}
+		if before.Paused != nil && after.Paused == nil {
+			s.Events.Add(eventResumedBy(repo, "", "until reached"))
+			s.afterResume(repo)
+		}
+	})
+}
+
+// eventResumedBy is the event of a resume.
+func eventResumedBy(repo, who, detail string) events.Event {
+	return events.Event{Repo: repo, Kind: eventResumed, Agent: who, Detail: detail}
+}
+
+// pauseWords is a pause in plain words, for answers and the log:
+// "Everything is paused in acme/app by octo since Mon Jan 2, 15:04 UTC,
+// until Tue Jan 3, 09:00 UTC."
+func pauseWords(repo string, p *settings.Pause) string {
+	by := p.By
+	if by == "" {
+		by = "someone"
+	}
+	until := "until a person resumes it"
+	if !p.Until.IsZero() {
+		until = "until " + whenText(p.Until)
+	}
+	return fmt.Sprintf("Everything is paused in %s by %s since %s, %s.", repo, by, whenText(p.Since), until)
+}
+
+// StartsPausedWhy says why starting agents is paused for repo, in plain
+// words, or "" when it isn't (StartsPaused): a pause that can't be read
+// (settings loading, or the repository's ID can't be checked) comes
+// first, then everything paused, then Watch only, then the older switch
+// that pauses only starts. They are StartsHold's words, from the same one
+// read; a caller that also needs the hold's code calls StartsHold.
+func (s *Server) StartsPausedWhy(repo string) string {
+	why, _ := s.StartsHold(repo)
+	return why
+}
+
+// pausedResult is next_task's and claim_task's answer while repo is
+// paused (or its pause can't be read: settings loading, or its ID can't
+// be checked), or in Watch only (watchResult); ok false when work may be
+// handed out.
+func (s *Server) pausedResult(repo string) (res route.Result, ok bool) {
+	p, st, err := s.pauseChecked(repo)
+	return s.pausedResultFrom(repo, p, st, err)
+}
+
+// pausedResultFrom is pausedResult with repo's pause and settings already
+// read (pauseChecked's p, st, err), so a caller that needs them again
+// (handoutHeldBy) reads them once.
+func (s *Server) pausedResultFrom(repo string, p *settings.Pause, st settings.Settings, err error) (res route.Result, ok bool) {
+	switch {
+	case errors.Is(err, errPauseLoading):
+		return route.Result{Status: route.Wait, Reason: pauseLoading}, true
+	case err != nil:
+		return route.Result{Status: route.Wait, Reason: err.Error() + " Nothing is handed out until then: ask again in a few minutes."}, true
+	case p == nil:
+		m, known := s.modeFrom(st, err)
+		return watchResultFor(repo, m, known)
+	}
+	return route.Result{Status: route.Wait, Why: WhyPaused,
+		Reason: pauseWords(repo, p) + " Nothing is handed out, started or merged. Stop now: your claims are kept. Ask again after it's resumed."}, true
+}
+
+// pauseMerge turns ans into "don't merge" while its repository is paused
+// (or its pause can't be read: settings loading, or its ID can't be
+// checked): can_merge never says yes then. The merge rules check is left
+// as it is, so people can still merge by hand (trust design, section 5:
+// "Never lock people out"). Not paused, the mode may still hold it
+// (modeMerge). It reports whether the pause held the answer (paused, or
+// the pause can't be read), so the holds after it and the hand-outs agree
+// with its words without reading the pause again.
+func (s *Server) pauseMerge(ans *mergeAnswer) (paused bool) {
+	p, _, err := s.pauseChecked(ans.Repo)
+	if err == nil && p == nil {
+		s.modeMerge(ans)
+		return false
+	}
+	why, needs := pauseLoading, "An admin resumes it on the repository's Today page."
+	switch {
+	case p != nil:
+		why = pauseWords(ans.Repo, p) + " Nothing merges until it's resumed."
+	case !errors.Is(err, errPauseLoading):
+		why, needs = err.Error()+" Nothing merges until then.", "Ask again in a few minutes."
+	}
+	ans.wasAllowed = ans.wasAllowed || ans.Allowed
+	ans.Allowed, ans.MergeWith, ans.WaitsForCI = false, "", false
+	ans.Why, ans.Needs = why, needs
+	return true
+}
+
+// mergesPaused says whether Mergepace's own merges wait in repo: paused,
+// or a pause that can't be read (settings loading, or its ID can't be
+// checked).
+func (s *Server) mergesPaused(repo string) bool {
+	p, known := s.pauseOf(repo)
+	return !known || p != nil
+}
+
+// afterPause is what follows any change of a pause: cached merge
+// decisions, saved-settings dependents and the dispatcher hear of it.
+func (s *Server) afterPause(repo string) {
+	s.forgetMerge(repo)
+	s.afterSettings(repo)
+	s.Launch.kick(repo)
+}
+
+// pauseErr is a refused pause change in words.
+type pauseErr struct {
+	code int
+	msg  string
+}
+
+func (e *pauseErr) Error() string { return e.msg }
+
+// Who may change a pause.
+const (
+	// mayPauseBriefly: a key made for agents (a start or worker key,
+	// #1687): pause for at most agentPauseFor, and never change a pause in
+	// force, so a prompt-injected agent can't hold a repository for long.
+	mayPauseBriefly = 0
+	mayPause        = 1 // write access: pause, or pause again with the same "until"
+	mayResume       = 2 // admin: also resume and change "until"
+)
+
+// agentPauseFor is the longest a pause made with a key made for agents
+// lasts: no "until", or a later one, ends it then.
+const agentPauseFor = time.Hour
+
+// agentPauseNote says why an agent key's pause ends by itself.
+const agentPauseNote = "pauses made by an agent's key end by themselves within an hour"
+
+// setPause pauses repo by who until until (zero: until a person
+// resumes). access is mayPauseBriefly, mayPause or mayResume. Pausing a
+// paused repository again changes nothing, unless until differs: changing
+// it needs mayResume. With mayPauseBriefly, until is at most
+// agentPauseFor away (none or a later one becomes that), and a pause in
+// force is left as it is. It reports whether anything changed.
+func (s *Server) setPause(repo, who string, until time.Time, access int) (bool, error) {
+	if s.Settings == nil {
+		return false, &pauseErr{http.StatusServiceUnavailable, "This server keeps no repository settings, so it can't pause. Whoever runs it sets up the database."}
+	}
+	if !s.settingsReady() {
+		return false, &pauseErr{http.StatusServiceUnavailable, "Saved settings are still loading. Try again in a minute."}
+	}
+	now := s.Now().UTC()
+	if access < mayPause {
+		if !until.IsZero() && !until.UTC().Truncate(time.Minute).After(now) {
+			return false, &pauseErr{http.StatusUnprocessableEntity, "Pick an \"until\" in the future, or leave it out: " + agentPauseNote + "."}
+		}
+		if most := now.Add(agentPauseFor); until.IsZero() || until.After(most) {
+			until = most
+		}
+	}
+	if !until.IsZero() {
+		until = until.UTC().Truncate(time.Minute)
+		if !until.After(now) {
+			return false, &pauseErr{http.StatusUnprocessableEntity, "Pick an \"until\" in the future, or none to pause until someone resumes."}
+		}
+		if until.Sub(now) > settings.MaxPauseFor {
+			return false, &pauseErr{http.StatusUnprocessableEntity, fmt.Sprintf("Pick an \"until\" within %d days, or none to pause until someone resumes.", int(settings.MaxPauseFor.Hours()/24))}
+		}
+	}
+	var refused error
+	before, after, err := s.Settings.Update(repo, func(st *settings.Settings) {
+		was := st.Paused
+		cur := st.PausedAt(now)
+		switch {
+		case cur == nil:
+			st.Paused = &settings.Pause{By: who, Since: now, Until: until}
+		case cur.Until.Equal(until):
+			// Already paused so: nothing to change.
+		case access < mayPause:
+			// An agent's key leaves a pause in force as it is: it never
+			// ends it sooner nor makes it last longer.
+		case access < mayResume:
+			refused = &pauseErr{http.StatusForbidden, pauseWords(repo, cur) + " Only an admin can change until when it ends, on the repository's Today page."}
+		default:
+			p := *cur
+			p.Until = until
+			st.Paused = &p
+		}
+		if !samePause(was, st.Paused) {
+			st.UpdatedBy, st.UpdatedAt = who, now
+		}
+	})
+	if refused != nil {
+		return false, refused
+	}
+	if err != nil {
+		return false, s.pauseSaveErr(repo, "Nothing was paused: ", err)
+	}
+	if samePause(before.Paused, after.Paused) {
+		return false, nil
+	}
+	detail := ""
+	if !until.IsZero() {
+		detail = "until " + until.Format(time.RFC3339)
+	}
+	kind := eventPaused
+	if before.PausedAt(now) != nil {
+		kind = eventPauseUntil
+		if detail == "" {
+			detail = "until a person resumes"
+		}
+	}
+	s.Events.Add(events.Event{Repo: repo, Kind: kind, Agent: who, Detail: detail})
+	s.Log.Info("pause", "repo", repo, "by", who, "change", kind, "detail", detail)
+	s.afterPause(repo)
+	return true, nil
+}
+
+// resume ends repo's pause (who needs admin access: the caller checks).
+// Resuming a repository that isn't paused changes nothing.
+func (s *Server) resume(repo, who string) (bool, error) {
+	if s.Settings == nil {
+		return false, nil
+	}
+	if !s.settingsReady() {
+		return false, &pauseErr{http.StatusServiceUnavailable, "Saved settings are still loading. Try again in a minute."}
+	}
+	now := s.Now().UTC()
+	before, after, err := s.Settings.Update(repo, func(st *settings.Settings) {
+		if st.Paused != nil {
+			st.Paused = nil
+			st.UpdatedBy, st.UpdatedAt = who, now
+		}
+	})
+	if err != nil {
+		return false, s.pauseSaveErr(repo, "Nothing was resumed: ", err)
+	}
+	if before.Paused == nil || after.Paused != nil {
+		return false, nil
+	}
+	if before.PausedAt(now) != nil {
+		s.Events.Add(eventResumedBy(repo, who, ""))
+		s.Log.Info("pause", "repo", repo, "by", who, "change", eventResumed)
+	}
+	s.afterResume(repo)
+	return true, nil
+}
+
+// afterResume is afterPause for a resume: the repository's open pull
+// requests are checked again too, so those that went green while paused
+// merge now rather than at the next event or sweep.
+func (s *Server) afterResume(repo string) {
+	s.afterPause(repo)
+	s.queueRepoChecks(repo)
+}
+
+// pauseSaveErr is a refused save of a pause change: what was refused,
+// then why (writePauseErr's cases). A repository with no saved settings
+// fails on the server's defaults, so the answer says to fix those.
+func (s *Server) pauseSaveErr(repo, what string, err error) error {
+	switch {
+	case errors.Is(err, settings.ErrRepoIDUnknown):
+		return &pauseErr{http.StatusServiceUnavailable, what + err.Error()}
+	case errors.Is(err, settings.ErrFull):
+		return &pauseErr{http.StatusUnprocessableEntity, what + err.Error()}
+	}
+	if !s.savedOwn(context.Background(), repo) {
+		return &pauseErr{http.StatusUnprocessableEntity, what + pauseDefaultsBroken + err.Error()}
+	}
+	return &pauseErr{http.StatusUnprocessableEntity, what + "the repository's saved settings need fixing first. " + err.Error()}
+}
+
+// savedOwn says whether repo has saved settings of its own, for the
+// repository with its current ID (settingsChecked): a refused save is
+// about those, not the server's defaults. Settings saved under the name
+// before IDs were kept count (a save is what records the ID); a replaced
+// repository's don't.
+func (s *Server) savedOwn(ctx context.Context, repo string) bool {
+	_, own, err := s.settingsChecked(ctx, repo)
+	return own || errors.Is(err, settings.ErrNoRepoID)
+}
+
+// samePause reports whether a and b are the same pause (both nil, or the
+// same fields).
+func samePause(a, b *settings.Pause) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.By == b.By && a.Since.Equal(b.Since) && a.Until.Equal(b.Until)
+}
+
+// pauseUntilText is a pause event's Detail in words: " until Mon Jan 2,
+// 09:00 UTC", " until someone resumes", or "" when it can't be read.
+func pauseUntilText(detail string) string {
+	v, ok := strings.CutPrefix(detail, "until ")
+	switch {
+	case detail == "", v == "a person resumes":
+		return " until someone resumes"
+	case !ok:
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return ""
+	}
+	return " until " + whenText(t)
+}
+
+// ---- Until -------------------------------------------------------------
+
+// The "until" choices on the Overview.
+const (
+	untilNone     = ""        // until a person resumes
+	untilHour     = "1h"      // an hour from now
+	untilTonight  = "tonight" // the next 22:00
+	untilMorning  = "morning" // 09:00 tomorrow
+	untilDate     = "date"    // the date and time picked
+	maxTZOffset   = 14 * 60   // minutes east of UTC, the most any zone is
+	tonightHour   = 22
+	morningHour   = 9
+	datetimeLocal = "2006-01-02T15:04"
+)
+
+// untilFrom works out the "until" picked on the Overview: choice, with
+// date (a datetime-local value) for untilDate, in the viewer's time zone
+// tz (minutes east of UTC, filled in by the page's script; UTC without
+// it). ok false: the choice can't be read.
+func untilFrom(choice, date, tz string, now time.Time) (until time.Time, ok bool) {
+	off := 0
+	if tz != "" {
+		n, err := strconv.Atoi(tz)
+		if err != nil || n < -maxTZOffset || n > maxTZOffset {
+			return time.Time{}, false
+		}
+		off = n
+	}
+	zone := time.FixedZone("", off*60)
+	local := now.In(zone)
+	at := func(day time.Time, hour int) time.Time {
+		return time.Date(day.Year(), day.Month(), day.Day(), hour, 0, 0, 0, zone)
+	}
+	switch choice {
+	case untilNone:
+		return time.Time{}, true
+	case untilHour:
+		return now.Add(time.Hour), true
+	case untilTonight:
+		t := at(local, tonightHour)
+		if !t.After(now) {
+			t = t.AddDate(0, 0, 1)
+		}
+		return t, true
+	case untilMorning:
+		return at(local.AddDate(0, 0, 1), morningHour), true
+	case untilDate:
+		t, err := time.ParseInLocation(datetimeLocal, strings.TrimSpace(date), zone)
+		if err != nil {
+			return time.Time{}, false
+		}
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// ---- Pages ---------------------------------------------------------------
+
+// pauseBanner is the banner on every page of a paused repository, and
+// the Overview's "Pause everything" form.
+type pauseBanner struct {
+	Repo string
+	// On: paused now. By, Since and Until (zero: until a person resumes)
+	// say how. CanResume: the viewer may resume or change "until" (admin).
+	On           bool
+	By           string
+	Since, Until time.Time
+	CanResume    bool
+	// Form: not paused, and the viewer may pause (write access): the
+	// Overview shows "Pause everything".
+	Form bool
+	// Problem is why a change from the page didn't happen, said inside the
+	// block (an htmx answer is swapped in only when it is a 200).
+	Problem string
+	// Today: the banner is Today's paused card (who, until, what waits),
+	// not the other tabs' one line. Counted says Ready (pull requests that
+	// could merge) and Tasks (tasks ready) were read, from the live cards
+	// already kept: Resume lists them as "Looser:".
+	Today, Counted bool
+	Ready, Tasks   int
+}
+
+// pauseBannerFor is what repo's pages show about its pause for r's
+// viewer: the banner while paused, and on the Overview (form) the
+// "Pause everything" form; nil when there's nothing to show. Pages use
+// access answers a few minutes old; the change itself asks again. The
+// pause is read as pauseShown reads it, never waiting on the code host.
+func (s *Server) pauseBannerFor(r *http.Request, repo string, form bool) *pauseBanner {
+	if s.Settings == nil {
+		return nil
+	}
+	if p := s.pauseShown(r.Context(), repo); p != nil {
+		b := &pauseBanner{Repo: repo, On: true, By: p.By, Since: p.Since, Until: p.Until,
+			CanResume: s.canEdit(r.Context(), r, repo), Today: form}
+		if form && s.Router != nil {
+			if res, has, _, _ := s.livePeek(repo); has && !res.unreadable {
+				b.Counted, b.Tasks = true, res.d.Ready
+				for _, o := range res.d.Over.Pulls {
+					if o.Phase == stats.PhaseReady {
+						b.Ready++
+					}
+				}
+			}
+		}
+		return b
+	}
+	if !form {
+		return nil
+	}
+	if may, _, _ := s.pageAccess(r.Context(), r, repo, false); !may {
+		return nil
+	}
+	return &pauseBanner{Repo: repo, Form: true}
+}
+
+// pauseShown is repo's pause in force for its pages' banner (nil when it
+// isn't paused, or can't be told yet). It reads the repository's ID only
+// as kept in memory (keptIDsOnly), so a page never waits on a slow code
+// host (#3350): with the kept ID, the pause saved for that repository
+// (none for a replaced one); while no ID is kept, or the saved row has
+// none yet, the pause saved under the name, and the next page load reads
+// it by ID again. Only the banner reads it so: merging, handing out and
+// starting read it fresh (pauseChecked) and hold while it can't be read.
+// A pause whose "until" came isn't shown; pauseChecked ends it.
+func (s *Server) pauseShown(ctx context.Context, repo string) *settings.Pause {
+	st, ok := s.settingsShown(ctx, repo)
+	if !ok {
+		return nil
+	}
+	return st.PausedAt(s.Now())
+}
+
+// settingsShown is repo's saved settings for what its pages show, read as
+// pauseShown reads them (never waiting on the code host); ok false when
+// they can't be told yet.
+func (s *Server) settingsShown(ctx context.Context, repo string) (st settings.Settings, ok bool) {
+	if s.Settings == nil || !s.settingsReady() {
+		return settings.Settings{}, false
+	}
+	st, _, err := s.settingsAt(repo, s.readRepoID(keptIDsOnly(ctx), repo))
+	if settingsUnknown(err) {
+		st, _ = s.Settings.Get(repo)
+	} else if settingsStop(err) {
+		return settings.Settings{}, false
+	}
+	return st, true
+}
+
+// pageAccess is the viewer's access for a pause change on the pages:
+// write access may pause (admin is canEdit). Without sign-in, whoever may
+// open the pages may (as for "CI is fixed"). who is the login, "" without
+// sign-in; problem says why when the check failed.
+func (s *Server) pageAccess(ctx context.Context, r *http.Request, repo string, fresh bool) (ok bool, who, problem string) {
+	if s.Auth == nil {
+		return true, "", ""
+	}
+	u := s.Auth.Current(r)
+	if u == nil || s.App == nil {
+		return false, "", ""
+	}
+	perm, err := s.permission(ctx, u.Login, u.ID, repo, fresh)
+	if err != nil {
+		s.Log.Warn("pause: access check", "repo", repo, "err", err)
+		return false, u.Login, accessProblem(err)
+	}
+	return perm == "admin" || perm == "maintain" || perm == "write", u.Login, ""
+}
+
+// pagePauseBy is who a page change names: the login, or "someone on the
+// pages" without sign-in.
+func pagePauseBy(login string) string {
+	if login == "" {
+		return "someone on the pages"
+	}
+	return login
+}
+
+// pausePage is POST /r/{owner}/{name}/pause: "Pause everything" on the
+// Overview (write access, asked fresh), with the "until" picked. On an
+// already paused repository it changes "until" (admin).
+func (s *Server) pausePage(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		http.Error(w, "This address is for the pages. Keys pause with POST /api/v1/pause.", http.StatusForbidden)
+		return
+	}
+	repo, ok := s.pathRepo(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		s.pauseFail(w, r, repo, formTooLarge, http.StatusRequestEntityTooLarge)
+		return
+	}
+	may, login, problem := s.pageAccess(r.Context(), r, repo, true)
+	switch {
+	case problem != "":
+		s.pauseFail(w, r, repo, problem, http.StatusServiceUnavailable)
+		return
+	case !may:
+		s.pauseFail(w, r, repo, "Only people with write access to "+repo+" can pause it. Ask someone who has it.", http.StatusForbidden)
+		return
+	}
+	until, ok := untilFrom(r.PostFormValue("until"), r.PostFormValue("date"), r.PostFormValue("tz"), s.Now())
+	if !ok {
+		msg := "Pick when the pause ends from the list, or a date and time. Go back and try again."
+		if isHX(r) {
+			// The answer shows inside the block: there is no page to go back to.
+			msg = "Pick when the pause ends from the list, or a date and time. Then try again."
+		}
+		s.pauseFail(w, r, repo, msg, http.StatusUnprocessableEntity)
+		return
+	}
+	// Changing "until" of a pause in force needs an admin: setPause
+	// refuses it otherwise, also when GitHub can't say.
+	access := mayPause
+	if admin, _ := s.mayEdit(r.Context(), r, repo); admin {
+		access = mayResume
+	}
+	if _, err := s.setPause(repo, pagePauseBy(login), until, access); err != nil {
+		s.pauseFailErr(w, r, repo, err)
+		return
+	}
+	if s.pauseHX(w, r, repo, "") {
+		return
+	}
+	http.Redirect(w, r, repoPath(repo), http.StatusSeeOther)
+}
+
+// resumePage is POST /r/{owner}/{name}/resume: "Resume" on the banner
+// (admins, asked fresh).
+func (s *Server) resumePage(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		http.Error(w, "Only a person on Mergepace's pages can resume: keys can't. An admin presses Resume on the repository's Today page.", http.StatusForbidden)
+		return
+	}
+	repo, ok := s.pathRepo(w, r)
+	if !ok {
+		return
+	}
+	admin, problem := s.mayEdit(r.Context(), r, repo)
+	switch {
+	case problem != "":
+		s.pauseFail(w, r, repo, problem, http.StatusServiceUnavailable)
+		return
+	case !admin:
+		s.pauseFail(w, r, repo, "Only the repository's admins can resume "+repo+". Ask one of them.", http.StatusForbidden)
+		return
+	}
+	if _, err := s.resume(repo, pagePauseBy(s.user(r))); err != nil {
+		s.pauseFailErr(w, r, repo, err)
+		return
+	}
+	if s.pauseHX(w, r, repo, "") {
+		return
+	}
+	http.Redirect(w, r, repoPath(repo), http.StatusSeeOther)
+}
+
+// resumeStartsPage is POST /r/{owner}/{name}/resume-starts: "Resume
+// starts" beside the "Starting agents is paused" note on Rules (admins,
+// asked fresh: anyone else, or an access check that fails, is refused).
+// It ends the older starts-only pause, as POST
+// /api/v1/launchers/resume-all does.
+func (s *Server) resumeStartsPage(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		http.Error(w, "This address is for the pages. Keys resume starts with POST /api/v1/launchers/resume-all.", http.StatusForbidden)
+		return
+	}
+	repo, ok := s.pathRepo(w, r)
+	if !ok {
+		return
+	}
+	admin, problem := s.mayEdit(r.Context(), r, repo)
+	switch {
+	case problem != "":
+		http.Error(w, problem, http.StatusServiceUnavailable)
+		return
+	case !admin:
+		http.Error(w, "Only the repository's admins can resume starts for "+repo+". Ask one of them.", http.StatusForbidden)
+		return
+	case s.Settings == nil:
+		http.Error(w, "This server keeps no settings, so starts can't be resumed here. Ask whoever runs it.", http.StatusServiceUnavailable)
+		return
+	case !s.settingsReady():
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "Saved settings are still loading. Try again in a minute.", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := s.setStartsPaused(repo, pagePauseBy(s.user(r)), false); err != nil {
+		var held *heldSaveError
+		if errors.As(err, &held) {
+			// Refused at levels: paused above, or they can't be read.
+			writePagePauseErr(w, &pauseErr{held.code, "Starts weren't resumed: " + held.msg})
+			return
+		}
+		writePagePauseErr(w, s.pauseSaveErr(repo, "Starts weren't resumed: ", err))
+		return
+	}
+	http.Redirect(w, r, repoPath(repo)+"/rules", http.StatusSeeOther)
+}
+
+// pauseHX answers an htmx post of the pause or resume forms with the
+// header's pause block only (templates/repohead.html "pauseblock"), as the
+// page would show it now, with problem said inside it when there is one.
+// The "Pause" form belongs to the Overview only: it is shown when the post
+// came from there (HX-Current-URL). It reports false, writing nothing, for
+// any other request: the caller answers as without script.
+func (s *Server) pauseHX(w http.ResponseWriter, r *http.Request, repo, problem string) bool {
+	if !isHX(r) {
+		return false
+	}
+	b := s.pauseBannerFor(r, repo, fromOverview(r, repo))
+	if b == nil {
+		b = &pauseBanner{Repo: repo}
+	}
+	b.Problem = problem
+	return s.renderHX(w, r, "repo", "pauseblock", b)
+}
+
+// fromOverview says whether an htmx request was sent from repo's Overview.
+func fromOverview(r *http.Request, repo string) bool {
+	u, err := url.Parse(r.Header.Get("HX-Current-URL"))
+	return err == nil && strings.EqualFold(strings.TrimSuffix(u.Path, "/"), repoPath(repo))
+}
+
+// pauseFail refuses a page change: as text with its status without script,
+// and inside the pause block for an htmx post (pauseHX).
+func (s *Server) pauseFail(w http.ResponseWriter, r *http.Request, repo, msg string, code int) {
+	if s.pauseHX(w, r, repo, msg) {
+		return
+	}
+	http.Error(w, msg, code)
+}
+
+// pauseFailErr is pauseFail for an error from setPause or resume.
+func (s *Server) pauseFailErr(w http.ResponseWriter, r *http.Request, repo string, err error) {
+	var pe *pauseErr
+	if errors.As(err, &pe) {
+		s.pauseFail(w, r, repo, pe.msg, pe.code)
+		return
+	}
+	s.pauseFail(w, r, repo, err.Error(), http.StatusInternalServerError)
+}
+
+// writePagePauseErr answers a refused page change.
+func writePagePauseErr(w http.ResponseWriter, err error) {
+	var pe *pauseErr
+	if errors.As(err, &pe) {
+		http.Error(w, pe.msg, pe.code)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusInternalServerError)
+}
+
+// ---- API and connector -----------------------------------------------------
+
+// pauseView is the API's and connector's answer about a pause.
+type pauseView struct {
+	Repo   string `json:"repo"`
+	Paused bool   `json:"paused"`
+	// Held: nothing merges, starts or is handed out now, paused or not
+	// (the pause can't be read: everything holds as if paused).
+	Held  bool       `json:"held"`
+	By    string     `json:"by,omitempty"`
+	Since *time.Time `json:"since,omitempty"`
+	Until *time.Time `json:"until,omitempty"`
+	Text  string     `json:"text"`
+}
+
+// pauseViewOf is repo's pause now, for an answer.
+func (s *Server) pauseViewOf(repo string) pauseView {
+	v := pauseView{Repo: repo, Text: "Not paused: work is handed out, agents start and merges go on as the rules say."}
+	p, _, err := s.pauseChecked(repo)
+	if err != nil {
+		// Not readable: everything holds as if paused (pauseChecked).
+		v.Held, v.Text = true, err.Error()+" Nothing merges, starts or is handed out until then."
+	}
+	if p != nil {
+		since := p.Since
+		v.Paused, v.Held, v.By, v.Since, v.Text = true, true, p.By, &since, pauseWords(repo, p)+" Nothing merges, starts or is handed out."
+		if !p.Until.IsZero() {
+			until := p.Until
+			v.Until = &until
+		}
+	}
+	return v
+}
+
+// parseUntil reads an API "until": empty, or an RFC 3339 time.
+func parseUntil(v string) (time.Time, error) {
+	if strings.TrimSpace(v) == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
+	if err != nil {
+		return time.Time{}, errors.New(`"until" must be a time like 2026-11-09T09:00:00Z, or left out to pause until someone resumes.`)
+	}
+	return t, nil
+}
+
+// apiPause is POST /api/v1/pause with {"repo": "owner/name", "until":
+// "<RFC 3339>"} ("until" optional): pause everything in the repository.
+// Any key that may use the repository may pause (keys are made by people
+// with write access); a key made for agents only for at most an hour
+// (#1687); only the server-wide access key may change "until" of a pause
+// in force.
+func (s *Server) apiPause(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Repo  string `json:"repo"`
+		Until string `json:"until"`
+	}
+	if !decodePauseReq(w, r, &req) {
+		return
+	}
+	if !validRepo(req.Repo) {
+		writeErr(w, http.StatusUnprocessableEntity, `"repo" must be owner/name, for example acme/app.`)
+		return
+	}
+	if !inScope(w, r, req.Repo) {
+		return
+	}
+	until, err := parseUntil(req.Until)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	who, access := apiPauseBy(r)
+	changed, err := s.setPause(req.Repo, who, until, access)
+	if err != nil {
+		writeAPIPauseErr(w, err)
+		return
+	}
+	v := s.pauseViewOf(req.Repo)
+	if changed && access < mayPause && v.Paused && v.Until != nil {
+		v.Text = fmt.Sprintf("Paused until %s: %s. Nothing merges, starts or is handed out in %s until then, unless an admin resumes it sooner.", whenText(*v.Until), agentPauseNote, req.Repo)
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// apiResume is POST /api/v1/resume with {"repo": "owner/name"}: only the
+// server-wide access key (whoever runs the server) may; keys never resume.
+func (s *Server) apiResume(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Repo string `json:"repo"`
+	}
+	if !decodePauseReq(w, r, &req) {
+		return
+	}
+	if !validRepo(req.Repo) {
+		writeErr(w, http.StatusUnprocessableEntity, `"repo" must be owner/name, for example acme/app.`)
+		return
+	}
+	if _, access := apiPauseBy(r); access < mayResume {
+		writeErr(w, http.StatusForbidden, "Keys can't resume: an admin presses Resume on the repository's Today page.")
+		return
+	}
+	if _, err := s.resume(req.Repo, launcherBy); err != nil {
+		writeAPIPauseErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.pauseViewOf(req.Repo))
+}
+
+// apiPauseBy is who an API pause names, and what it may do: the shared
+// token is whoever runs the server (it may resume); a key is its maker's
+// (it may only pause); a key made for agents (start or worker key) may
+// only pause briefly (#1687).
+func apiPauseBy(r *http.Request) (string, int) {
+	c, key := keyClaims(r)
+	if !key && scope(r) == "" {
+		return launcherBy, mayResume
+	}
+	access := mayPause
+	if key && (c.Kind == agenttoken.KindStart || c.Kind == agenttoken.KindWorker) {
+		access = mayPauseBriefly
+	}
+	if by := keyOwner(r); by != "" {
+		return by + " (access key)", access
+	}
+	return "an access key", access
+}
+
+// decodePauseReq reads a small JSON body into v.
+func decodePauseReq(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, `Send a JSON body: {"repo": "owner/name"}.`)
+		return false
+	}
+	return true
+}
+
+// writeAPIPauseErr answers a refused API change.
+func writeAPIPauseErr(w http.ResponseWriter, err error) {
+	var pe *pauseErr
+	if errors.As(err, &pe) {
+		writeErr(w, pe.code, pe.msg)
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, "Couldn't change the pause just now. Try again in a minute.")
+}
+
+// mcpPause is the connector's pause_everything: the person needs write
+// access to the repository (pickRepo checks). repo is required: a pause
+// stops everything, so it never falls back to the repository used last.
+// It never resumes: an admin does that on the Overview.
+func (s *Server) mcpPause(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct{ Repo, Until string }
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(a.Repo) == "" {
+		return nil, &mcp.UserError{Msg: "Say which repository to pause: repo as owner/name, e.g. acme/app (my_repos lists yours)."}
+	}
+	repo, err := s.pickRepo(ctx, a.Repo, "", true)
+	if err != nil {
+		return nil, err
+	}
+	until, err := parseUntil(a.Until)
+	if err != nil {
+		return nil, &mcp.UserError{Msg: err.Error()}
+	}
+	if _, err := s.setPause(repo, mcpUser(ctx).Login, until, mayPause); err != nil {
+		var pe *pauseErr
+		if errors.As(err, &pe) {
+			return nil, &mcp.UserError{Msg: pe.msg}
+		}
+		return nil, err
+	}
+	return s.pauseViewOf(repo), nil
+}
+
+// ---- Starting agents paused at levels (#3673) -------------------------------
+//
+// The pause of starts in force is the saved row's (the repository's own
+// switch, which pausing writes whatever is locked above: pausing is never
+// blocked) or any level's (levels.StartsPaused: paused wins at every
+// level). settingsChecked gives it to every reader of the pause; resuming
+// takes the repository's own pause off its level too, and a pause from a
+// level above can only be resumed there.
+
+// startsPausedAbove names the level above repo that pauses its starts
+// ("organization acme"), or "" when none does, the saved row pauses them
+// itself, or this copy doesn't read levels: for the hold's words only, so
+// a read that fails gives "" (the pause itself is read by pauseChecked,
+// which fails closed).
+func (s *Server) startsPausedAbove(repo string) string {
+	if s.Settings == nil {
+		return ""
+	}
+	if row, ok := s.Settings.Get(repo); ok && row.StartsPaused {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pageWait(levelsReadWait))
+	defer cancel()
+	if !s.levelsOn(ctx) {
+		return ""
+	}
+	lv, err := s.readLevels(ctx, repo, s.readRepoID(ctx, repo))
+	if err != nil || lv == nil {
+		return ""
+	}
+	r := lv.eff.Get(levels.StartsPaused)
+	if on, _ := r.Value.(bool); !on || r.From.Kind == levels.Repo {
+		return ""
+	}
+	return heldPlace(r.From)
+}
+
+// resumeAtLevels is resuming starts for repo at its levels, before the
+// saved row's switch is turned off: the repository's own pause at its level
+// (a copied one, levels.Copy) is removed, in who's name. It refuses
+// (nothing changed) while a level above pauses starts (paused wins: only
+// that level can resume them), while the repository's settings are still
+// being moved to levels, and, once this copy reads levels, while they can't
+// be read or resolved. Until this copy reads levels, decisions read the
+// row alone: a level that can't be read or written then doesn't stop the
+// resume. cleared reports whether the level had a pause of its own.
+func (s *Server) resumeAtLevels(repo, who string) (cleared bool, err error) {
+	db := s.levelsStore()
+	if db == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pageWait(heldSaveWait))
+	defer cancel()
+	on := s.levelsOn(ctx)
+	r, err := s.levelsRepo(ctx, repo, s.readRepoID(ctx, repo))
+	var chain store.StoredChain
+	if err == nil {
+		chain, err = db.ReadChain(ctx, r)
+	}
+	if err != nil {
+		if !on {
+			return false, nil
+		}
+		s.Log.Warn("levels: couldn't read the repository's settings, so starts aren't resumed", "repo", repo, "err", err)
+		return false, heldUnreadable
+	}
+	trial := chain.Chain()
+	var own levels.Entry
+	if trial.Repo != nil {
+		own = trial.Repo.Settings[levels.StartsPaused]
+		lvl := *trial.Repo
+		lvl.Settings = maps.Clone(lvl.Settings)
+		delete(lvl.Settings, levels.StartsPaused)
+		trial.Repo = &lvl
+	}
+	server, _ := s.serverLevel()
+	eff, rerr := levels.Resolve(trial, server)
+	switch {
+	case rerr != nil && on:
+		return false, &heldSaveError{http.StatusServiceUnavailable, "the settings above this repository can't be used just now (" + rerr.Error() + ")", false}
+	case rerr == nil && on:
+		if res := eff.Get(levels.StartsPaused); res.Value == true {
+			return false, &heldSaveError{http.StatusConflict, fmt.Sprintf("starting agents is paused for every repository in %s, so it can't be resumed here. %s",
+				heldPlace(res.From), resumeAbove(res.From)), true}
+		}
+	}
+	if !own.IsSet() {
+		return false, nil
+	}
+	moving, merr := s.levelsMoving(ctx, repo)
+	switch {
+	case merr != nil && on:
+		return false, heldUnreadable
+	case moving && on:
+		return false, errStillMoving
+	case merr != nil || moving:
+		return false, nil
+	}
+	change := store.Change{Setting: levels.StartsPaused, Op: store.UseParent, Version: chain.Repo.Version(levels.StartsPaused),
+		Summary: "Starting agents paused: resumed for this repository."}
+	if _, err := heldSave(ctx, db, r, chain.Repo.Level.Ref, heldBy{login: who}, []store.Change{change}); err != nil {
+		if !on {
+			s.Log.Warn("levels: couldn't take the repository's own pause off its level; the saved row is resumed", "repo", repo, "err", err)
+			return false, nil
+		}
+		return false, heldSaveErr(s, repo, err)
+	}
+	s.LevelsChanged()
+	return true, nil
+}
+
+// resumeAbove says who can resume starts paused at r.
+func resumeAbove(r levels.Ref) string {
+	switch r.Kind {
+	case levels.Server:
+		return "Whoever runs the server can resume them in its settings."
+	case levels.Org:
+		return "An admin of " + r.Name + " can resume them on its page."
+	}
+	return "An admin of the organization can resume them on the project's page."
+}

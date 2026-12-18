@@ -1,0 +1,475 @@
+package dispatch
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/wording"
+)
+
+// FilesHeldWhy is the HeldFilesHeld hold's sentence: pull request pr's fixer
+// waits for by (a pull request such as "PR #20", or an agent's claim).
+// Stuck reads by back from it (stuck.filesHeldBy; a test keeps them alike):
+// stuck can't import this package.
+func FilesHeldWhy(by string, pr int) string {
+	return fmt.Sprintf("Waiting for %s: it holds files #%d changes, so no builder is started for #%d until it is done.", by, pr, pr)
+}
+
+// SecondReviewerWhy is the HeldChangesAnswered hold's sentence for pull
+// request pr when its rule still needs a second reviewer agent (#4245).
+func SecondReviewerWhy(pr int) string {
+	return fmt.Sprintf("#%d waits for its second reviewer agent: its builder answered the review without pushing a change, and the first reviewer's approval doesn't settle the rule.", pr)
+}
+
+// FilesUnreadWhy is the HeldFilesUnread hold's sentence for pull request pr.
+func FilesUnreadWhy(pr int) string {
+	return fmt.Sprintf("Couldn't read which files are held, so no builder is started for #%d this run; Mergepace reads it again next run.", pr)
+}
+
+// NoChangesWhy is the HeldNoChanges hold's sentence for pull request pr.
+func NoChangesWhy(pr int) string {
+	return fmt.Sprintf("#%d changes no files: its work is already on main.", pr)
+}
+
+// MaxReviewerStarts is how many reviewer starts for one head may end without
+// a verdict that counts before no more are made for it (#3077).
+const MaxReviewerStarts = 2
+
+// ReviewNotCountedWhy is the HeldReviewNotCounted hold's sentence for pull
+// request pr at head: refused is when its newest approval was refused (zero:
+// none was).
+func ReviewNotCountedWhy(pr int, head string, refused time.Time) string {
+	why := fmt.Sprintf("#%d: %d reviewers were started for %s and ended without a verdict that counts, so no other is started for it.", pr, MaxReviewerStarts, wording.ShortSHA(head, 7))
+	if !refused.IsZero() {
+		why += " The newest approval was refused at " + refused.UTC().Format("2 Jan 15:04 UTC") + "."
+	}
+	return why
+}
+
+// ReviewStandsWhy is the HeldReviewStands hold's sentence for pull request
+// pr.
+func ReviewStandsWhy(pr int) string {
+	return fmt.Sprintf("#%d was approved after its builder answered the review, but the request for changes is a person's review: only a newer review from that person lifts it.", pr)
+}
+
+// ApprovedNoLineWhy is the HeldApprovedNoLine hold's sentence for pull
+// request pr at head.
+func ApprovedNoLineWhy(pr int, head string) string {
+	return fmt.Sprintf("The request for changes on #%d stays until a reviewer posts `Review on %s: Approve`: #%d was approved without that line, and the reviewer started again to post it didn't.", pr, head, pr)
+}
+
+// StartApprovedWhy is the HeldStartApproved hold's sentence for pull
+// request pr. It doesn't say how many reviewer agents the rule needs (the
+// dispatcher doesn't know): stuck.Find swaps in its own sentence when the
+// rule needs 2 or more (#1778).
+//
+// person is true when the pull request's author is a person's account:
+// agents push as that person, who can't approve their own pull request, so
+// it never says to approve it yourself (#2904); nor does the other
+// wording, which a one-person repository can't follow either.
+func StartApprovedWhy(pr int, _ bool) string {
+	return fmt.Sprintf("#%d was approved by a reviewer Mergepace started; another start would count as the same reviewer: pick another account for a reviewer on the Team page.", pr)
+}
+
+// reviewer is rule 3: up to review.parallel reviewers at once, never two
+// for the same head (#627). A head counts as taken while a review hand-out
+// for it is open (the runner records one for each reviewer start it sends).
+// Once that hand-out ends (a verdict, HandoutIdle without one, or its run
+// handed another head), the head can be started for again at once
+// (docs/design/launch/README.md, "Reviewers per pull request"). Only a
+// reviewer start that has no hand-out event, and gave no verdict on the
+// head, still holds it, and only for HandoutIdle after it was made. A head
+// a review that counts asks changes on (PRHead.ChangesAsked) gets no new
+// reviewer: it waits for its builder's push, which gives a new head, unless
+// the builder answered the review without pushing (PRHead.AnsweredAt): then
+// one reviewer is started to look at that head again (#895). Rule 3
+// counts hand-outs, not names: each open hand-out is one reviewer at work
+// (but not one whose start's run never came: neverCame), and so is a
+// running reviewer start that has none open. The pull request
+// that has waited longest is named first (an unknown wait counts as
+// longest), after the fix-main pull request (#693). Main being broken
+// changes nothing here: reviews go on (#3939).
+func (d *decider) reviewer() {
+	f := d.f
+	for _, u := range f.UnreadTask {
+		d.holdReason(HeldFactsUnread, u.PR, "", fmt.Sprintf("#%d waits for a review, but its task couldn't be read; Mergepace reads it again next run.", u.PR))
+	}
+	secondWaits := map[int]bool{} // pull requests that wait for a second reviewer agent (#4245)
+	var seconds []PRHead          // heads approved by one launcher's run, for another launcher (#2879)
+	for _, a := range f.StartApproved {
+		if y, ok := d.secondReviewer(a); ok {
+			a.through, a.throughTier = y.ID, y.Tier
+			seconds = append(seconds, a)
+			secondWaits[a.PR] = true
+			continue
+		}
+		d.holdReason(HeldStartApproved, a.PR, "", StartApprovedWhy(a.PR, a.AuthorPerson))
+	}
+	// A head approved after its builder answered the review, but without
+	// the Approve line that alone lifts the request, waits for neither a
+	// builder nor a reviewer: one reviewer is started to post that line if
+	// it still approves (#2736). That holds whether or not the pull
+	// request still waits for a review (an approval that doesn't settle
+	// its rule keeps it in WaitingReview), so changes() can promise it.
+	type unlinedHead struct {
+		head string
+		at   time.Time
+	}
+	unlined := map[int]unlinedHead{}
+	stands := map[int]bool{} // a person's review stands: no reviewer helps (#2739)
+	for _, c := range f.ChangesRequested {
+		if head, at, ok := d.approvedUnlined(c); ok {
+			unlined[c.PR] = unlinedHead{head, at}
+		} else if d.reviewStands(c) {
+			stands[c.PR] = true
+		}
+	}
+	var waiting []PRHead
+	inWaiting := map[int]bool{}
+	for _, w := range f.WaitingReview {
+		inWaiting[w.PR] = true
+		if u, ok := unlined[w.PR]; ok && w.ChangesAsked {
+			w.Head, w.approvedAt = u.head, u.at
+		}
+		waiting = append(waiting, w)
+	}
+	for _, c := range f.ChangesRequested {
+		if inWaiting[c.PR] {
+			continue
+		}
+		if u, ok := unlined[c.PR]; ok {
+			waiting = append(waiting, PRHead{PR: c.PR, Head: u.head, Strong: c.Tier == TierStrong, TaskHeld: c.TaskHeld, FixMain: c.FixMain,
+				WaitingSince: u.at, ChangesAsked: true, AnsweredAt: c.AnsweredAt, approvedAt: u.at})
+		}
+	}
+	waiting = append(waiting, seconds...)
+	if len(waiting) == 0 {
+		return
+	}
+	limit := ReviewParallel(f.ReviewParallel)
+	taken := map[string]bool{}
+	holders := map[string]bool{}
+	for _, h := range f.Handouts {
+		taken[headKey(h.PR, h.Head)] = true
+		if h.StartID != "" {
+			holders[h.StartID] = true
+		}
+	}
+	// Starts that were ever handed a head (open or ended): their hand-out,
+	// not their start time, says whether they hold it.
+	handed := map[string]bool{}
+	for _, e := range f.ReviewEvents {
+		if h, ok := parseHandout(e); ok && h.StartID != "" {
+			handed[strings.ToLower(h.StartID)] = true
+		}
+	}
+	// Each open hand-out is a reviewer at work, except one held by a start
+	// whose run never came (neverCame): it keeps its head until the
+	// hand-out ends, but no reviewer works on it, so it holds no place
+	// (#1863).
+	busy := 0
+	for _, h := range f.Handouts {
+		if !d.neverCame(h) {
+			busy++
+		}
+	}
+	for _, s := range f.Starts {
+		// A reviewer that called in and holds no hand-out counts only for
+		// IdleGrace after its last call, as a builder with no claim does
+		// (#5002): it is waiting for work or ended without a report.
+		if s.Role == RoleReviewer && d.running(s) && (s.ID == "" || !holders[s.ID]) && !idle(s, d.f.Now) {
+			busy++
+		}
+	}
+	slices.SortStableFunc(waiting, func(a, b PRHead) int {
+		switch {
+		case a.FixMain != b.FixMain:
+			if a.FixMain {
+				return -1
+			}
+			return 1
+		case a.rank() != b.rank():
+			return cmp.Compare(b.rank(), a.rank()) // blocking more tasks first (#4632)
+		case a.WaitingSince.IsZero() && b.WaitingSince.IsZero():
+			return 0
+		case a.WaitingSince.IsZero():
+			return -1
+		case b.WaitingSince.IsZero():
+			return 1
+		}
+		return a.WaitingSince.Compare(b.WaitingSince)
+	})
+	// classify says what rule 3 does about head w: reviewSkip (nothing to
+	// start, holds added as before), reviewCovered (a reviewer already has
+	// it) or reviewStart (it needs a reviewer, again and postLine say why).
+	classify := func(w PRHead) (state int, again, postLine bool) {
+		if taken[headKey(w.PR, w.Head)] || d.unhandedReviewer(w.PR, w.Head, handed) {
+			return reviewCovered, false, false
+		}
+		switch {
+		case w.approvedAt.IsZero() && !w.ChangesAsked && w.through == "":
+			// No verdict yet: after MaxReviewerStarts reviewers ended
+			// without one that counts, a new reviewer would only repeat
+			// them (#3077). A new head starts the count again.
+			if d.reviewsNotCounted(w.PR, w.Head) {
+				d.holdReason(HeldReviewNotCounted, w.PR, "", ReviewNotCountedWhy(w.PR, w.Head, d.lastRefusal(w.PR, d.firstReviewerStart(w.PR, w.Head))))
+				return reviewSkip, false, false
+			}
+		case !w.approvedAt.IsZero():
+			// Approved without the Approve line: one reviewer started
+			// after that approval, once per head, so it can't loop
+			// (#2736). Once it ran, changes() says what a person does.
+			if d.reviewerSince(w.PR, w.Head, w.approvedAt) {
+				return reviewSkip, false, false
+			}
+			if d.waitsForAnswer(w.PR, d.changesTask(w.PR)) {
+				return reviewSkip, false, false
+			}
+			postLine = true
+		case w.ChangesAsked:
+			// A review that counts asks for changes on this head: it
+			// waits for its builder's push, not for another reviewer,
+			// unless the builder answered it without pushing: then one
+			// reviewer looks at the same head again (#895).
+			answered, ok := d.noPushAnswer(w.PR, w.AnsweredAt)
+			if ok && !stands[w.PR] && d.reviewersOn(w.PR, w.Head) >= MaxReviewersPerHead {
+				// Each look again posts a new verdict, a new review, whose
+				// builders count from zero: without a cap per head, a head
+				// whose builders never push is reviewed again and again
+				// (#6572).
+				d.holdReason(HeldChangesAnswered, w.PR, "", ReviewedEnoughWhy(d.reviewersOn(w.PR, w.Head), w.PR))
+				return reviewSkip, false, false
+			}
+			if !ok || stands[w.PR] {
+				// stands: approved after the answer, but a person's
+				// review asks: changes() says only they lift it.
+				return reviewSkip, false, false
+			}
+			if d.reviewerSince(w.PR, w.Head, answered) {
+				// That reviewer ran (its hand-out, if any, has ended) and
+				// gave no new verdict: one try only.
+				if secondWaits[w.PR] {
+					// The rule needs a second reviewer agent and none
+					// counts yet: that is what still waits (#4245).
+					d.holdReason(HeldChangesAnswered, w.PR, "", SecondReviewerWhy(w.PR))
+				} else {
+					d.holdReason(HeldChangesAnswered, w.PR, "", fmt.Sprintf("#%d's builder answered the review without pushing a change, and the reviewer started to look again gave no new verdict: review #%d yourself, or ask for changes again.", w.PR, w.PR))
+				}
+				return reviewSkip, false, false
+			}
+			if d.waitsForAnswer(w.PR, d.changesTask(w.PR)) {
+				// The builder asked a question on the task: the answer
+				// may change the fix, so the review waits for it too.
+				return reviewSkip, false, false
+			}
+			again = true
+		}
+		if w.TaskHeld {
+			d.holdReason(HeldWaiting, w.PR, "", fmt.Sprintf("#%d's task is still claimed: its review starts once its builder gives the claim back.", w.PR))
+			return reviewSkip, false, false
+		}
+		return reviewStart, again, postLine
+	}
+	// Each reviewer run reviews up to RunReviews pull requests, so no more
+	// reviewers than the heads that need one (covered or to start) divided
+	// by that: a head waits for a running one to reach it (#5229). Counted
+	// quietly: the holds come from the pass below. 0: not known, one
+	// reviewer per head.
+	capRuns := limit
+	if f.RunReviews > 0 {
+		d.quiet = true
+		need := 0
+		for _, w := range waiting {
+			if st, _, _ := classify(w); st != reviewSkip {
+				need++
+			}
+		}
+		d.quiet = false
+		capRuns = min(limit, (need+f.RunReviews-1)/f.RunReviews)
+	}
+	for _, w := range waiting {
+		state, again, postLine := classify(w)
+		if state != reviewStart {
+			continue
+		}
+		if busy >= limit {
+			d.holdCode(HoldReviewParallel, Hold{Why: fmt.Sprintf("%s already has %d %s at work (at most %d at once, the “Reviewers at once” setting): #%d waits for one of them.",
+				f.Repo, busy, wording.Plural(busy, "reviewer", "reviewers"), limit, w.PR), Role: RoleReviewer, PR: w.PR})
+			return
+		}
+		if busy >= capRuns {
+			d.holdCode(HoldReviewParallel, Hold{Why: fmt.Sprintf("%d %s at work in %s review up to %d pull requests each: #%d waits for one of them.",
+				busy, wording.Plural(busy, "reviewer", "reviewers"), f.Repo, f.RunReviews, w.PR), Role: RoleReviewer, PR: w.PR})
+			return
+		}
+		reason := fmt.Sprintf("Mergepace started you: pull request #%d in %s is waiting for a review. Review the pull requests that are waiting.", w.PR, f.Repo)
+		if again {
+			reason = fmt.Sprintf("Mergepace started you: the builder of pull request #%d in %s answered its review without pushing a change. Review the same commit again, reading the review and that answer.", w.PR, f.Repo)
+		}
+		if postLine {
+			reason = fmt.Sprintf("Mergepace started you: pull request #%d in %s was approved after its builder answered a request for changes, but the request stays until a reviewer posts `Review on %s: Approve`. Review the same commit again, reading the review and that answer: if you still approve it, post that line as a comment; if not, ask for changes again.", w.PR, f.Repo, w.Head)
+		}
+		if w.through != "" {
+			reason = fmt.Sprintf("Mergepace started you: pull request #%d in %s was approved by one reviewer agent and needs another. Review it on its own.", w.PR, f.Repo)
+		}
+		d.start(StartRequest{
+			Role:         RoleReviewer,
+			Rule:         RuleReview,
+			PR:           w.PR,
+			Head:         w.Head,
+			Tier:         reviewTier(w),
+			Reason:       reason,
+			Launcher:     w.through,
+			LauncherTier: w.throughTier,
+		})
+		return
+	}
+}
+
+// unhandedReviewer reports whether a reviewer start made for the pull
+// request at head less than HandoutIdle ago still holds it although no
+// hand-out says so: a start with no hand-out event in the log (handed, by
+// lowercased start ID), such as one made before hand-outs were recorded,
+// that gave no verdict on the head. A start that has a hand-out event is
+// left to its hand-out (Handouts), so a head is free as soon as that ends.
+func (d *decider) unhandedReviewer(pr int, head string, handed map[string]bool) bool {
+	for _, s := range d.f.Starts {
+		if s.Role != RoleReviewer || s.Rule != RuleReview || s.PR != pr || s.Head != head || d.f.Now.Sub(s.At) >= HandoutIdle {
+			continue
+		}
+		if s.ID != "" && (handed[strings.ToLower(s.ID)] || GaveVerdict(d.f.ReviewEvents, Handout{PR: pr, Head: head, StartID: s.ID})) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// reviewsNotCounted reports whether MaxReviewerStarts reviewer starts for
+// pull request pr at head have ended (or gone quiet) without leaving a
+// verdict on it. Only starts still in Facts.Starts count.
+func (d *decider) reviewsNotCounted(pr int, head string) bool {
+	n := 0
+	for _, s := range d.f.Starts {
+		if s.Role != RoleReviewer || s.Rule != RuleReview || s.PR != pr || s.Head != head || d.running(s) {
+			continue
+		}
+		if s.ID != "" && GaveVerdictCounting(d.f.ReviewEvents, Handout{PR: pr, Head: head, StartID: s.ID}, d.f.ReviewCounts) {
+			continue
+		}
+		n++
+	}
+	return n >= MaxReviewerStarts
+}
+
+// firstReviewerStart is when the first reviewer start for pull request pr at
+// head was made (zero: none in Facts.Starts).
+func (d *decider) firstReviewerStart(pr int, head string) time.Time {
+	var at time.Time
+	for _, s := range d.f.Starts {
+		if s.Role == RoleReviewer && s.Rule == RuleReview && s.PR == pr && s.Head == head && (at.IsZero() || s.At.Before(at)) {
+			at = s.At
+		}
+	}
+	return at
+}
+
+// lastRefusal is when an approval on pull request pr was last refused at or
+// after since, the first reviewer start on its current head (zero: none in
+// the events kept), so a refusal made on an earlier commit isn't named (#3102).
+func (d *decider) lastRefusal(pr int, since time.Time) time.Time {
+	var at time.Time
+	for _, e := range d.f.ReviewEvents {
+		if e.Kind == events.ApproveRefused && e.PR == pr && !e.At.Before(since) && e.At.After(at) {
+			at = e.At
+		}
+	}
+	return at
+}
+
+// reviewerSince reports whether a reviewer start was made for the pull
+// request at head at or after at.
+// MaxReviewersPerHead is the most reviewers Mergepace starts for one head
+// of a pull request whose review asks for changes, across all of its
+// reviews (#6572): after that the head waits for a push or a person.
+const MaxReviewersPerHead = 3
+
+// reviewersOn counts the reviewers started for pull request pr at head.
+func (d *decider) reviewersOn(pr int, head string) int {
+	n := 0
+	for _, s := range d.f.Starts {
+		if s.Role == RoleReviewer && s.Rule == RuleReview && s.PR == pr && s.Head == head {
+			n++
+		}
+	}
+	return n
+}
+
+// ReviewedEnoughWhy is the held line for a head reviewed MaxReviewersPerHead
+// times whose requested changes still aren't made (#6572).
+func ReviewedEnoughWhy(n, pr int) string {
+	return fmt.Sprintf("%d reviewers have looked at #%d's current commit and its requested changes still aren't made, so none more is started for it. Push the changes, answer the review on the pull request, or close it.", n, pr)
+}
+
+func (d *decider) reviewerSince(pr int, head string, at time.Time) bool {
+	for _, s := range d.f.Starts {
+		if s.Role == RoleReviewer && s.Rule == RuleReview && s.PR == pr && s.Head == head && !s.At.Before(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// secondReviewer is the launcher a StartApproved head's next reviewer is
+// started through (#2879): a usable reviewer launcher (ReviewerLaunchers)
+// that none of the runs that approved it came through (ApprovedThrough)
+// and that no reviewer was started through for this head before, so each
+// launcher reviews a head at most once and runs of one launcher, which
+// count as one reviewer, are never started again for it. For a strong
+// head (risky files, a security alert) the strongest such launcher first;
+// otherwise the standard one first, then stronger, then weaker. ok is
+// false when the head's approving launchers aren't all known or there is
+// no such launcher: the head is held as before.
+func (d *decider) secondReviewer(a PRHead) (LauncherRef, bool) {
+	through := d.f.ApprovedThrough[a.PR]
+	if len(through) == 0 {
+		return LauncherRef{}, false
+	}
+	used := map[string]bool{}
+	for _, id := range through {
+		used[strings.ToLower(id)] = true
+	}
+	for _, s := range d.f.Starts {
+		if s.Role == RoleReviewer && s.PR == a.PR && strings.EqualFold(s.Head, a.Head) && s.Launcher != "" {
+			used[strings.ToLower(s.Launcher)] = true
+		}
+	}
+	for _, s := range d.out.Starts {
+		if s.Role == RoleReviewer && s.Launcher != "" {
+			used[strings.ToLower(s.Launcher)] = true // one start per launcher per run
+		}
+	}
+	order := []Tier{TierStandard, TierStrong, TierLight}
+	if a.Strong {
+		order = []Tier{TierStrong, TierStandard, TierLight}
+	}
+	for _, t := range order {
+		for _, l := range d.f.ReviewerLaunchers {
+			if l.ID != "" && !used[strings.ToLower(l.ID)] && ParseTier(string(l.Tier)) == t {
+				return LauncherRef{ID: l.ID, Tier: t}, true
+			}
+		}
+	}
+	return LauncherRef{}, false
+}
+
+// What reviewer's classify says about a waiting head.
+const (
+	reviewSkip    = iota // nothing to start for it
+	reviewCovered        // a reviewer already has it
+	reviewStart          // it needs a reviewer
+)

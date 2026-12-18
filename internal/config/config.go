@@ -1,0 +1,770 @@
+// Package config reads a repository's .mergepace.yml.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/mergepace/mergepace/internal/agentrules"
+	"github.com/mergepace/mergepace/internal/integration/safehttp"
+	"github.com/mergepace/mergepace/internal/mergerule"
+	"github.com/mergepace/mergepace/internal/prchecks"
+	"github.com/mergepace/mergepace/internal/wording"
+)
+
+// FileName is where Mergepace looks for its settings in a repository.
+const FileName = ".mergepace.yml"
+
+// Config holds a repository's Mergepace settings. Every field has a safe
+// default, so an empty file (or no file) works.
+type Config struct {
+	// Agents says how to tell an agent's pull request from a person's.
+	Agents struct {
+		BranchPrefixes []string `yaml:"branch_prefixes"`
+		Authors        []string `yaml:"authors"`
+		// BranchName is the pattern of the branch Mergepace suggests for a
+		// task: {type}, {issue}, {slug} and {task} are filled in
+		// (BranchNameError). BranchTypes maps a label ("enhancement") or a
+		// title prefix ending in a colon ("Polish:") to a branch type,
+		// over the built-in rules (BranchTypesError). Both only name a
+		// suggestion: which pull requests count as agents' is
+		// BranchPrefixes and Authors, as before.
+		BranchName  string            `yaml:"branch_name"`
+		BranchTypes map[string]string `yaml:"branch_types"`
+		// Labels are up to MaxAgentLabels labels that start another agent
+		// (one a person starts on the git host by labelling an issue): a
+		// task carrying one counts as taken, as one assigned to anyone
+		// does. Empty (the default) means only assignees count.
+		Labels []string `yaml:"labels"`
+	} `yaml:"agents"`
+	// HotFiles are shared files that many tasks touch. Mergepace routes work so
+	// fewer open pull requests touch them at once. Replay also finds them.
+	HotFiles []string `yaml:"hot_files"`
+	// Generated are files produced by tools; committing them causes conflicts.
+	Generated []string `yaml:"generated"`
+	// Routing says how work is handed out beyond each task's Paths.
+	Routing struct {
+		// OneAtATime are up to MaxOneAtATime files or globs that only one
+		// open agent pull request at a time changes
+		// (routing.one_at_a_time; stats design, "Suggestions that act"):
+		// while one changes a file an entry matches, next_task holds every
+		// task whose Paths match that entry. Empty (the default) holds
+		// nothing beyond the Paths themselves.
+		OneAtATime []string `yaml:"one_at_a_time"`
+		// FoldersFirst is routing.folders_first (stats design,
+		// "routing.folders_first"): on, next_task hands out tasks in
+		// folders with no open agent pull request first. Not set is on
+		// (FoldersFirstOn); on is stricter, so a lock of "stricter" lets
+		// lower levels only turn it on.
+		FoldersFirst *bool `yaml:"folders_first"`
+		// First are up to MaxFirst tasks handed out first
+		// (routing.first; stats design, "Suggestions that act"): after
+		// urgent tasks and the focus order, before the rest. Each ends at
+		// its Until, at most MaxFirstDays ahead, or when the task is done.
+		// A repository's own saved setting only (Rules › How work is handed
+		// out), never read from a file, a server or an organization.
+		First []FirstTask `yaml:"-"`
+	} `yaml:"routing"`
+	// Suggestions says what Mergepace does with its own suggestions.
+	Suggestions struct {
+		// Apply is suggestions.apply (stats design, "Suggestions that
+		// act"): SuggestionsAuto (the default: Mergepace applies the
+		// suggestions that are never looser, with a notice and Undo) or
+		// SuggestionsAsk (a person decides each one). Neither is looser,
+		// so it has no stricter direction. A value Mergepace can't read
+		// counts as SuggestionsAsk (SuggestionsApply).
+		Apply string `yaml:"apply"`
+	} `yaml:"suggestions"`
+	// Pace tunes how many agents run at once.
+	Pace struct {
+		TargetMergeHours float64 `yaml:"target_merge_hours"`
+		MinAgents        int     `yaml:"min_agents"`
+		MaxAgents        int     `yaml:"max_agents"`
+		// DailyStarts is how many agents Mergepace may start for a
+		// repository in any 24 hours (the daily start budget).
+		DailyStarts int `yaml:"daily_starts"`
+		// MaxOpenPerFolder is how many open agent pull requests plus
+		// claims a folder may have before next_task hands out no more
+		// tasks that change it ("Most open pull requests per folder").
+		// Lower is stricter; 0 reads as DefaultMaxOpenPerFolder.
+		MaxOpenPerFolder int `yaml:"max_open_per_folder"`
+	} `yaml:"pace"`
+	// CI tunes how pushes reach CI.
+	CI struct {
+		SettleSeconds int  `yaml:"settle_seconds"`
+		BatchMain     bool `yaml:"batch_main"`
+		// Runners is how many CI runners take jobs; 0 means unknown, and the
+		// CI queue is then left out of the agent count.
+		Runners int `yaml:"runners"`
+		// RerunFailedOnMain lets Mergepace re-run the failed jobs of a
+		// failing run of the default branch's newest commit once, before it
+		// calls main red and starts a fixer (docs/design/launch/README.md,
+		// "Flaky tests don't stop the team"). It writes to the repository's
+		// CI, so it is off unless set: in the server's file (as each
+		// repository's settings read it) or in the repository's own
+		// .mergepace.yml on its default branch (RepoRerunFailedOnMain).
+		RerunFailedOnMain bool `yaml:"rerun_failed_on_main"`
+		// RerunStoppedOnPulls lets Mergepace re-run once a pull request's
+		// workflow run that was cancelled or failed to start on the newest
+		// commit (docs/design/launch/README.md, "Re-run a pull request's
+		// stopped CI once"). It writes to the repository's CI, so it is
+		// off unless set, in the same two places as RerunFailedOnMain
+		// (RepoRerunStoppedOnPulls reads the repository's own file).
+		RerunStoppedOnPulls bool `yaml:"rerun_stopped_on_pulls"`
+		// RerunReportedFlakyOnPulls lets Mergepace re-run once the failed
+		// jobs of a pull request's newest commit when its builder reports
+		// the failure as a flaky test that isn't its own (report_checks'
+		// flaky, #6561): no other builder starts for that commit until the
+		// re-run ends. It writes to the repository's CI, so it is off
+		// unless set, in the same two places as RerunFailedOnMain
+		// (RepoRerunReportedFlakyOnPulls reads the repository's own file).
+		RerunReportedFlakyOnPulls bool `yaml:"rerun_reported_flaky_on_pulls"`
+		// NotMineOtherPRs is ci.not_mine_other_prs (#6266): how many other
+		// open pull requests must fail the same test before a failure
+		// counts as shared. 0 means not set (3); a value outside 2 to 20,
+		// or one that isn't a whole number, reads as not set. The
+		// repository's own file is read by RepoNotMineOtherPRs.
+		NotMineOtherPRs NotMineOtherPRs `yaml:"not_mine_other_prs"`
+		// TrustedStatuses is ci.trusted_statuses (#5884): commit statuses
+		// whose success counts even when the account that posted them made
+		// commits in the pull request, each by its status name and account.
+		// Empty (the default) trusts none. It loosens a rule, so a list
+		// Mergepace can't read counts as empty (TrustedStatusesIn), and
+		// lock: may keep it to the server's pairs (LockedTrustedStatuses).
+		TrustedStatuses []TrustedStatus `yaml:"trusted_statuses"`
+	} `yaml:"ci"`
+	// Tasks says where agents get work from.
+	Tasks struct {
+		// Label marks open issues that are ready for an agent.
+		Label string `yaml:"label"`
+		// UrgentLabel, on an issue that also carries Label, hands it out
+		// before the others (task priority 3). Empty turns it off.
+		UrgentLabel string `yaml:"urgent_label"`
+		// StrongLabel and LightLabel set a task's tier by hand (#82, #485):
+		// strong for big or risky work, light for small low-risk work.
+		StrongLabel string `yaml:"strong_label"`
+		LightLabel  string `yaml:"light_label"`
+		// QuestionLabel marks an issue whose builder asked a question that
+		// isn't answered yet: an issue with it is never handed out, whatever
+		// its other labels (launch design, "The question label"). It can't
+		// be empty: clearing it would hand those issues out.
+		QuestionLabel string `yaml:"question_label"`
+		// PlanLabel marks an issue a person wants the planner to turn into
+		// tasks (launch design, "The planner role", planner
+		// questions_and_plans and up). Same checks as QuestionLabel; it
+		// can't be empty, and one Mergepace can't read counts as
+		// DefaultPlanLabel.
+		PlanLabel string `yaml:"plan_label"`
+		// Focus is up to MaxFocus labels, in order: after urgent tasks,
+		// tasks with the first label go first, then the second, and so on
+		// (launch design, "Focus order"). Empty means no focus.
+		Focus []string `yaml:"focus"`
+		// CreateLabel lets Mergepace create the task label (Label) in the
+		// repository when it is missing (first run, step 2). It writes to
+		// the repository, so it is off by default, and like Alerts it is
+		// accepted here but only a repository's own .mergepace.yml on its
+		// default branch turns it on there (RepoCreateLabel).
+		CreateLabel bool `yaml:"create_label"`
+		// Sources are the task sources turned on for the repository, by
+		// name (SourceGitHub, SourceBuiltin, SourceHook). nil means the
+		// default: GitHub issues only. An empty list means none is on. It
+		// comes from the repository's saved settings only, never from a
+		// .mergepace.yml, so a file in the repository can't turn one on.
+		Sources []string `yaml:"-"`
+	} `yaml:"tasks"`
+	// Leases tunes file claims.
+	Leases struct {
+		TTLMinutes int `yaml:"ttl_minutes"`
+	} `yaml:"leases"`
+	// Merge decides who may merge a pull request (see internal/mergerule).
+	// Without it, low-risk changes are merged by agents.
+	Merge mergerule.Policy `yaml:"merge"`
+	// MergeWritten: the file writes merge rules of its own (a preset, rules
+	// or a default under merge:), rather than leaving the built-in ones.
+	// Only the built-in ones may adapt to who can approve (#391): rules
+	// someone wrote are never changed.
+	MergeWritten bool `yaml:"-"`
+	// Train is merge.train and merge.train_size: Mergepace's own merge
+	// train while the code host's queue is off (docs/design/launch, "Merge
+	// train when the code host has no queue"). They are written under
+	// merge: but aren't merge rules: they never change what may merge,
+	// only how allowed pull requests are merged (readTrain).
+	Train Train `yaml:"-"`
+	// Merging lets Mergepace merge, by itself, the agents' pull requests
+	// the merge rules allow (on by default, decided 2026-11-05). Besides
+	// the merge rules check it is the only thing Mergepace writes to a repository,
+	// and it needs the GitHub App's Contents and Pull requests permissions
+	// to be "Read and write". A repository's Settings page turns it on or
+	// off for that repository.
+	Merging struct {
+		Enabled bool `yaml:"enabled"`
+	} `yaml:"merging"`
+	// Launch tunes how Mergepace starts agents.
+	Launch struct {
+		// StartEvent lets launchers of the start event kind start a CI
+		// workflow in the repository through its code host (off by
+		// default: it writes to the repository's CI, so it is opt-in).
+		StartEvent bool `yaml:"start_event"`
+	} `yaml:"launch"`
+	// Revert controls auto-revert of the commit that broke the default branch.
+	Revert struct {
+		Enabled       bool `yaml:"enabled"`
+		MaxAgeMinutes int  `yaml:"max_age_minutes"`
+	} `yaml:"revert"`
+	// Handoff tunes pending hand-offs (#6213): a builder pushed its work
+	// but couldn't open the pull request.
+	Handoff struct {
+		// OpenPullRequest lets Mergepace open that pull request itself,
+		// from the branch it saved for the task (off by default: it
+		// writes to the git host, so it is opt-in). A file that can't be
+		// read counts as off.
+		OpenPullRequest bool `yaml:"open_pull_request"`
+	} `yaml:"handoff"`
+	// Conflicts turns on conflict fixes (launch design, "A ready-made
+	// team", part 2, rule 6b): "on" (the default) or "off". Off starts no
+	// builder for an agent's pull request that conflicts with the default
+	// branch; Stuck now still lists it. A value Mergepace can't read counts
+	// as "off" (ConflictsOn).
+	Conflicts string `yaml:"-"` // a repository setting only, not a file key
+	// BranchUpdates lets Mergepace merge the default branch into an agent's
+	// pull request itself when only that branch moved under it (#3856):
+	// "on" or "off" (the default). It writes a merge commit to the
+	// repository, so it is opt-in. A value Mergepace can't read counts as
+	// "off" (BranchUpdatesOn).
+	BranchUpdates string `yaml:"branch_updates"`
+	// DocsTasks turns on docs tasks (launch design, "A ready-made team",
+	// part 2): "on" or "off" (the default). They are made only once
+	// Docs.Watch is set; a value Mergepace can't read counts as "off".
+	DocsTasks string `yaml:"docs_tasks"`
+	// Docs says which files docs tasks are about.
+	Docs struct {
+		// Paths are the docs: a merge that changed none of them while it
+		// changed a watched path gets a docs task, whose Paths they are.
+		Paths []string `yaml:"paths"`
+		// Watch are the paths whose changes need docs. No default: docs
+		// tasks wait until it is set.
+		Watch []string `yaml:"watch"`
+	} `yaml:"docs"`
+	// ReleaseNotes turns on release-notes tasks: "off" (the default),
+	// "weekly", or "every_N_merges" with N from MinReleaseEvery to
+	// MaxReleaseEvery (e.g. "every_20_merges"). A value Mergepace can't
+	// read counts as "off".
+	ReleaseNotes string `yaml:"release_notes"`
+	// ReleaseNotesPath is the file the release notes go in.
+	ReleaseNotesPath string `yaml:"release_notes_path"`
+	// Mode is the server's mode (trust design, section 1; #1160): what
+	// Mergepace does in every repository that sets none of its own:
+	// ModeWatchOnly, ModeHandOutWork or ModeFull. Unset is ModeFull, as
+	// before modes existed. Only the server's own file counts, and
+	// lock.mode says whether a repository may set its own (ServerMode).
+	Mode string `yaml:"mode"`
+	// Planner says what the planner role may do (launch design, "The
+	// planner role"): PlannerOff (the default), PlannerQuestions,
+	// PlannerQuestionsAndPlans or PlannerAll. A value Mergepace can't read
+	// counts as PlannerOff (PlannerLevel).
+	Planner string `yaml:"planner"`
+	// RepoFiles says, for each kind of file a repository should have
+	// (internal/repofiles), whether it is required, recommended or off (docs/
+	// design/projects, "Files a repository should have"). A kind left out is
+	// recommended (RepoFilesInForce). Only the server's own file sets it
+	// here; levels carry it below.
+	RepoFiles map[string]string `yaml:"repo_files"`
+	// PlannerDaily is the most planner runs that wrote no task per
+	// repository per day (a run that wrote one doesn't count, #4700),
+	// MinPlannerDaily to MaxPlannerDaily, inside the daily start budget.
+	// A value outside counts as DefaultPlannerDaily, never higher
+	// (PlannerDailyStarts).
+	PlannerDaily int `yaml:"planner_daily"`
+	// PlannerSkipLimit is how many times in 24 hours a task may be skipped
+	// for files or After: before the planner is told to pull its task
+	// label (planner_skip_limit): MinPlannerSkipLimit (0, the rule is off)
+	// to MaxPlannerSkipLimit. A value outside counts as
+	// DefaultPlannerSkipLimit (PlannerSkipLimitValue).
+	PlannerSkipLimit int `yaml:"planner_skip_limit"`
+	// PRChecklist is pr_checklist (#6108): the pull request checklist on
+	// the merge rules check, which only reports. Unset fields are the
+	// defaults (PRChecklistInForce); a list Mergepace can't use counts as
+	// its default.
+	PRChecklist prchecks.Settings `yaml:"pr_checklist"`
+	// PlannerFollowUpTasks gives the planner's "Follow-ups from #N" issues
+	// the task label, so builders take them without a person (launch
+	// design, "The planner role"). Off by default; turning it on is looser.
+	PlannerFollowUpTasks bool `yaml:"planner_follow_up_tasks"`
+	// Ideas says who accepts idea issues (launch design, "A ready-made
+	// team" part 4, "Ideas without the owner"): IdeasAsk (the default:
+	// they wait for a person) or IdeasDecide (agents may accept them). A
+	// value Mergepace can't read counts as IdeasAsk (IdeasLevel).
+	Ideas string `yaml:"ideas"`
+	// Design says where the repository keeps its designs (launch design,
+	// "Ideas without the owner"). Read it with DesignPaths.
+	Design struct {
+		// Paths are globs for the design documents; the planner's text
+		// names them. Left out, empty or unreadable: DefaultDesignPaths.
+		// It never changes a rule: the planner writes no files.
+		Paths []string `yaml:"paths"`
+	} `yaml:"design"`
+	// Improver says how often Mergepace may start the improver role,
+	// which files bug and idea issues about how the team works (launch
+	// design, "A ready-made team" part 2, "Improver"): ImproverOff (the
+	// default), ImproverOnceADay or ImproverEvery6Hours. A value
+	// Mergepace can't read counts as ImproverOff (ImproverLevel).
+	Improver string `yaml:"improver"`
+	// ImproverDaily is the most improver starts per repository per day,
+	// MinImproverDaily to MaxImproverDaily, inside the daily start
+	// budget. A value outside counts as DefaultImproverDaily, never
+	// higher (ImproverDailyStarts).
+	ImproverDaily int `yaml:"improver_daily"`
+	// QA says when Mergepace may start the QA tester role, which uses the
+	// app like a person and files bug issues (launch design, "A ready-made
+	// team" part 2, "QA tester"): QAOff (the default), QAAfterDeploy or
+	// QADaily. A value Mergepace can't read counts as QAOff (QALevel).
+	QA string `yaml:"qa"`
+	// QAURL is the app's address the QA tester opens (https:// only, see
+	// QAURLError). Empty: the deploy fact's address, when there is one.
+	// Mergepace never opens it itself.
+	QAURL string `yaml:"qa_url"`
+	// Security says when Mergepace may start the security reviewer role,
+	// which sends its findings to Mergepace only (launch design, "Security
+	// reviewer"): SecurityOff (the default), SecurityWeekly or
+	// SecurityRiskyMerges. A value Mergepace can't read counts as
+	// SecurityOff (SecurityLevel).
+	Security string `yaml:"security"`
+	// Triage says whether Mergepace may start the triage role when
+	// someone without write access opens an issue (launch design,
+	// "Triage"): TriageOff (the default) or TriageOn. A value Mergepace
+	// can't read counts as TriageOff (TriageLevel).
+	Triage string `yaml:"triage"`
+	// TriageDaily is the most triage starts per repository per day,
+	// MinTriageDaily to MaxTriageDaily, inside the daily start budget. A
+	// value outside counts as DefaultTriageDaily, never higher
+	// (TriageDailyStarts).
+	TriageDaily int `yaml:"triage_daily"`
+	// Usage tunes the one usage number (docs/design/usage, "Usage as one
+	// number"); usage.WeightsFor reads it.
+	Usage struct {
+		// Weights are rows by source (the free name a reporter sends), plus
+		// DefaultSource for sources without a row. A weight left out of a
+		// row comes from the default row, then from the design's defaults.
+		Weights map[string]UsageWeights `yaml:"weights"`
+	} `yaml:"usage"`
+	// HostList is the server file's hosts: (Hosts reads it): the code
+	// hosts Mergepace may use. Not set, github.com only.
+	HostList []HostEntry `yaml:"hosts"`
+	// Orgs is the server file's orgs: (ServerOrgs reads it): organizations
+	// with their linked code accounts and projects, which win over the
+	// screens for what they list. Only the server's own file counts.
+	Orgs []OrgEntry `yaml:"orgs"`
+	// Alerts is accepted here so one file can serve as both the server's
+	// file and a repository's own, but the server never acts on it: only a
+	// repository's own .mergepace.yml on its default branch turns the
+	// status issue on there (RepoAlerts), so the server's file can't
+	// switch it on for every repository.
+	Alerts Alerts `yaml:"alerts"`
+	// Flaky is accepted here for the same reason as Alerts: only a
+	// repository's own file turns flaky.issues on (RepoFlakyIssues).
+	Flaky Flaky `yaml:"flaky"`
+	// Deploy is accepted here for the same reason as Alerts: only a
+	// repository's own file names its deploy workflow (RepoDeploy).
+	Deploy Deploy `yaml:"deploy"`
+	// OrgLimits caps what one organization may add on a shared server
+	// (launch design, "Limits per organization on a shared server"). Only
+	// the server's own file counts: a repository's .mergepace.yml may
+	// carry it, but the server never reads it from there.
+	OrgLimits OrgLimits `yaml:"org_limits"`
+	// PrivacyFile and TermsFile are text files the operator provides for
+	// the /privacy and /terms pages (trust design, section 13). Only the
+	// server's own file counts. Unset means no page and no links; a file
+	// that can't be read stops the server at start (internal/web).
+	PrivacyFile string `yaml:"privacy_file"`
+	TermsFile   string `yaml:"terms_file"`
+	// Retention is how long the server keeps what it records (usage
+	// design, "Retention"). Only the server's own file counts.
+	Retention struct {
+		// RawDays is how many days raw history is kept: events, launcher
+		// starts, and usage reports, reservations and assumed rows. From
+		// MinRawDays to MaxRawDays; DefaultRawDays when left out. Stats
+		// rows keep their own limits.
+		RawDays int `yaml:"raw_days"`
+	} `yaml:"retention"`
+	// AgentRules are the server's rules for agents (docs/design/projects,
+	// "Rules for agents add up"): sent with every task and merge answer to
+	// every repository, before the repository's own. Only the server's own
+	// file counts. The default is the starter rules (agentrules.Starter);
+	// agent_rules: [] turns them off. A block here can't be a principle
+	// yet: a principle key (checked_by, when_fails, …) is refused.
+	AgentRules []agentrules.Block `yaml:"agent_rules"`
+	// AgentReferences are the server's references: documents its rules
+	// point to (docs/design/projects, "References: documents the rules
+	// point to"), each a doc source, an address there and a title, at most
+	// agentrules.MaxReferences. Mergepace reads and pins each one and keeps
+	// it in the database. Only the server's own file counts; none by
+	// default.
+	AgentReferences []agentrules.Reference `yaml:"agent_references"`
+	// Outbound lets a server on a private network call some private
+	// addresses, and send its calls through a proxy, for the addresses
+	// people type in (launcher URLs, trackers, notifiers; trust design,
+	// section 9). Server-only: only the server's own file counts, it is
+	// never a level setting, and unset keeps the default (no private
+	// addresses, no proxy). OutboundRules reads it.
+	Outbound struct {
+		// Allow are ranges (10.0.0.0/8), addresses or host names.
+		Allow []string `yaml:"allow"`
+		// Proxy is an http:// or https:// proxy every such call goes
+		// through.
+		Proxy string `yaml:"proxy"`
+	} `yaml:"outbound"`
+	// Lock is the server's locks (docs/design/projects, "The server's
+	// floor"): lock.merge's floor decides every pull request with each
+	// repository's own rules. Only the server's own file counts. The
+	// default has the floor (failing tests block every merge, Alex,
+	// 2026-10-31); lock: {merge: {mode: open}} turns it off. The other
+	// settings' locks are only read and checked here.
+	Lock Lock `yaml:"lock"`
+}
+
+// retention.raw_days: the fewest, the most and the default number of days.
+const (
+	MinRawDays     = 90
+	MaxRawDays     = 730
+	DefaultRawDays = 400
+)
+
+// OutboundRules reads outbound for safehttp.SetOutbound. Validate already
+// refuses a file whose outbound can't be read.
+func (c Config) OutboundRules() (safehttp.Outbound, error) {
+	return safehttp.ParseOutbound(c.Outbound.Allow, c.Outbound.Proxy)
+}
+
+// Default returns the settings used when a repository has no file.
+func Default() Config {
+	var c Config
+	c.Agents.BranchPrefixes = []string{"claude/", "codex/", "copilot/", "cursor/", "agent/"}
+	c.Agents.BranchName = DefaultBranchName
+	c.Generated = []string{"**/*.gen.*", "**/*_gen.go", "**/*.pb.go", "**/generated/**",
+		"**/dist/**", "**/*.min.js", "**/*_pb2.py", "**/*_pb2_grpc.py", "**/__generated__/**", "**/*.generated.*"}
+	c.Pace.TargetMergeHours = 2
+	c.Pace.MinAgents = 1
+	c.Pace.MaxAgents = 8
+	c.Pace.DailyStarts = 24
+	c.Pace.MaxOpenPerFolder = DefaultMaxOpenPerFolder
+	c.CI.SettleSeconds = 120
+	c.CI.BatchMain = true
+	c.Tasks.Label = "agent-ready"
+	c.Tasks.UrgentLabel = "agent-urgent"
+	c.Tasks.StrongLabel = "agent-strong"
+	c.Tasks.LightLabel = "agent-light"
+	c.Tasks.QuestionLabel = DefaultQuestionLabel
+	c.Tasks.PlanLabel = DefaultPlanLabel
+	c.Leases.TTLMinutes = 120
+	c.Retention.RawDays = DefaultRawDays
+	c.Merging.Enabled = true // owner, 2026-11-05: on by default (AGENTS.md, Practice)
+	c.Revert.Enabled = false
+	c.Revert.MaxAgeMinutes = 60
+	c.Handoff.OpenPullRequest = false
+	c.Merge = mergerule.Default()
+	c.Train = Train{Mode: TrainAuto, Size: DefaultTrainSize}
+	c.Conflicts = "on"
+	c.DocsTasks = "off"
+	c.BranchUpdates = "off"
+	c.Docs.Paths = []string{"docs/**", "README*"}
+	c.ReleaseNotes = "off"
+	c.ReleaseNotesPath = DefaultReleaseNotesPath
+	c.Planner = PlannerOff
+	c.PlannerDaily = DefaultPlannerDaily
+	c.PlannerSkipLimit = DefaultPlannerSkipLimit
+	c.Improver = ImproverOff
+	c.ImproverDaily = DefaultImproverDaily
+	c.QA = QAOff
+	c.Security = SecurityOff
+	c.Triage = TriageOff
+	c.TriageDaily = DefaultTriageDaily
+	c.Ideas = IdeasAsk
+	c.Suggestions.Apply = SuggestionsAuto
+	c.AgentRules = agentrules.Starter()
+	c.Lock = DefaultLock()
+	return c
+}
+
+// The planner setting's values (launch design, "The planner role"), each
+
+// Load reads path over the defaults. A missing file is not an error.
+func Load(path string) (Config, error) {
+	c, _, err := LoadFile(path, false)
+	return c, err
+}
+
+// MissingError is a settings file that was named explicitly (--config) but
+// doesn't exist. Its message says what to do.
+type MissingError struct{ Path string }
+
+func (e *MissingError) Error() string {
+	return fmt.Sprintf("%s doesn't exist. Check the path, or leave out --config to use %s if present.", e.Path, FileName)
+}
+
+func (e *MissingError) Unwrap() error { return fs.ErrNotExist }
+
+// LoadFile reads path over the defaults and reports whether the file was
+// there. A missing file gives the defaults, unless required: a file named
+// explicitly must exist (a typo in its path would otherwise silently run
+// the default merge rules), and its absence is a *MissingError.
+func LoadFile(path string, required bool) (c Config, found bool, err error) {
+	c = Default()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if required {
+			return c, false, &MissingError{Path: path}
+		}
+		return c, false, nil
+	}
+	if err != nil {
+		return c, false, err
+	}
+	c, err = parse(c, path, b)
+	return c, true, err
+}
+
+// parse reads b, the contents of path, over c (the defaults).
+func parse(c Config, path string, b []byte) (Config, error) {
+	c.Merge = mergerule.Policy{} // read as a whole, not over the default rules
+	// Unknown keys are refused: a typo in a merge rule (only: instead of
+	// only_in:) would otherwise leave a condition out and match everything.
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	// merge.train and merge.train_size sit under merge: without being
+	// merge rules: read on their own, and only their "not found" dropped.
+	train := readTrain(b)
+	if err := train.drop(dec.Decode(&c)); err != nil && !errors.Is(err, io.EOF) {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := train.apply(&c); err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	c.Tasks.QuestionLabel = strings.TrimSpace(c.Tasks.QuestionLabel)
+	c.Tasks.PlanLabel = strings.TrimSpace(c.Tasks.PlanLabel)
+	c.AgentRules = agentrules.Clean(c.AgentRules)
+	c.AgentReferences = agentrules.CleanReferences(c.AgentReferences)
+	c.MergeWritten = c.Merge.Preset != "" || len(c.Merge.Rules) > 0 || c.Merge.Default.Kind != ""
+	switch m := c.Merge; {
+	case m.Preset == "" && len(m.Rules) == 0 && m.Default.Kind == "":
+		c.Merge = mergerule.Default() // no merge section, or only review:, reviewers:, the brake, approval_carries_over:, auto_revert:, agent_checks:, needs_no_tests: or queue:
+		// Not part of a preset (#481): review.*, the trusted accounts,
+		// the brake, agent_checks (#154), needs_no_tests (#3361) and queue
+		// (#723). One written here is never dropped: that would loosen it
+		// silently, or (needs_no_tests, queue) change it without a word.
+		c.Merge.Review, c.Merge.Reviewers = m.Review, m.Reviewers
+		c.Merge.MaxPerHour, c.Merge.StopAfterBreak, c.Merge.FreshBase = m.MaxPerHour, m.StopAfterBreak, m.FreshBase
+		c.Merge.ApprovalCarriesOver, c.Merge.AutoRevert = m.ApprovalCarriesOver, m.AutoRevert
+		c.Merge.AgentChecks = m.AgentChecks
+		c.Merge.NeedsNoTests = m.NeedsNoTests
+		c.Merge.Queue = m.Queue
+	case len(m.Rules) == 0 && m.Default.Kind == "":
+		p, ok := mergerule.Preset(m.Preset) // "preset: name" alone means that preset
+		if !ok {
+			return c, fmt.Errorf("%s: merge.preset must be one of %v", path, mergerule.PresetNames)
+		}
+		p.Review, p.Reviewers = m.Review, m.Reviewers // not part of a preset
+		p.MaxPerHour, p.StopAfterBreak, p.FreshBase = m.MaxPerHour, m.StopAfterBreak, m.FreshBase
+		p.ApprovalCarriesOver, p.AutoRevert = m.ApprovalCarriesOver, m.AutoRevert
+		p.AgentChecks = m.AgentChecks
+		p.NeedsNoTests = m.NeedsNoTests
+		p.Queue = m.Queue
+		c.Merge = p
+	default:
+		c.Merge = m.Normalize() // a preset name only when the rules are that preset's
+	}
+	return c, c.Validate()
+}
+
+// Validate checks values that would make Mergepace misbehave.
+func (c Config) Validate() error {
+	if err := BranchNameError(c.Agents.BranchName); err != nil {
+		return fmt.Errorf("agents.branch_name: %w", err)
+	}
+	if err := BranchTypesError(c.Agents.BranchTypes); err != nil {
+		return fmt.Errorf("agents.branch_types: %w", err)
+	}
+	if strings.TrimSpace(c.Tasks.Label) == "" {
+		return errors.New("tasks.label can't be empty")
+	}
+	if err := c.validateQuestionLabel(); err != nil {
+		return err
+	}
+	if err := c.validateFocus(); err != nil {
+		return err
+	}
+	if err := c.validateHosts(); err != nil {
+		return err
+	}
+	if err := c.validateOrgs(); err != nil {
+		return err
+	}
+	if err := c.validateAgentLabels(); err != nil {
+		return err
+	}
+	if err := OneAtATimeError(c.Routing.OneAtATime); err != nil {
+		return fmt.Errorf("routing.one_at_a_time: %w", err)
+	}
+	if err := TrustedStatusesError(c.CI.TrustedStatuses); err != nil {
+		return fmt.Errorf("ci.trusted_statuses: %w", err)
+	}
+	if err := c.validateTeamTasks(); err != nil {
+		return err
+	}
+	if err := c.Deploy.validate(); err != nil {
+		return err
+	}
+	if !KnownMode(c.Mode) {
+		return fmt.Errorf("mode must be one of %s, not %q. Leave it out for full", strings.Join(ModeLevels, ", "), c.Mode)
+	}
+	if err := RepoFilesError(c.RepoFiles); err != nil {
+		return fmt.Errorf("repo_files: %w", err)
+	}
+	if !KnownPlanner(c.Planner) {
+		return fmt.Errorf("planner must be one of %s, not %q", strings.Join(PlannerLevels, ", "), c.Planner)
+	}
+	if c.PlannerDaily < MinPlannerDaily || c.PlannerDaily > MaxPlannerDaily {
+		return fmt.Errorf("planner_daily must be from %d to %d (the default is %d)", MinPlannerDaily, MaxPlannerDaily, DefaultPlannerDaily)
+	}
+	if c.PlannerSkipLimit < MinPlannerSkipLimit || c.PlannerSkipLimit > MaxPlannerSkipLimit {
+		return fmt.Errorf("planner_skip_limit must be from %d to %d (the default is %d, 0 turns it off)", MinPlannerSkipLimit, MaxPlannerSkipLimit, DefaultPlannerSkipLimit)
+	}
+	if err := c.PRChecklist.Problem(); err != nil {
+		return err
+	}
+	if !KnownIdeas(c.Ideas) {
+		return fmt.Errorf("ideas must be one of %s, not %q", strings.Join(IdeasLevels, ", "), c.Ideas)
+	}
+	if !KnownSuggestions(c.Suggestions.Apply) {
+		return fmt.Errorf("suggestions.apply must be one of %s, not %q. Leave it out for %s", strings.Join(SuggestionsLevels, ", "), c.Suggestions.Apply, SuggestionsAuto)
+	}
+	if !KnownImprover(c.Improver) {
+		return fmt.Errorf("improver must be one of %s, not %q", strings.Join(ImproverLevels, ", "), c.Improver)
+	}
+	if c.ImproverDaily < MinImproverDaily || c.ImproverDaily > MaxImproverDaily {
+		return fmt.Errorf("improver_daily must be from %d to %d (the default is %d)", MinImproverDaily, MaxImproverDaily, DefaultImproverDaily)
+	}
+	if !KnownQA(c.QA) {
+		return fmt.Errorf("qa must be one of %s, not %q", strings.Join(QALevels, ", "), c.QA)
+	}
+	if err := QAURLError(c.QAURL); err != nil {
+		return err
+	}
+	if !KnownSecurity(c.Security) {
+		return fmt.Errorf("security must be one of %s, not %q", strings.Join(SecurityLevels, ", "), c.Security)
+	}
+	if !KnownTriage(c.Triage) {
+		return fmt.Errorf("triage must be one of %s, not %q", strings.Join(TriageLevels, ", "), c.Triage)
+	}
+	if c.TriageDaily < MinTriageDaily || c.TriageDaily > MaxTriageDaily {
+		return fmt.Errorf("triage_daily must be from %d to %d (the default is %d)", MinTriageDaily, MaxTriageDaily, DefaultTriageDaily)
+	}
+	if c.Pace.MinAgents < 1 {
+		return errors.New("pace.min_agents must be at least 1")
+	}
+	if c.Pace.MaxAgents < c.Pace.MinAgents {
+		return errors.New("pace.max_agents must be at least pace.min_agents")
+	}
+	if c.Pace.DailyStarts < 1 || c.Pace.DailyStarts > MaxDailyStarts {
+		return fmt.Errorf("pace.daily_starts must be from 1 to %s", wording.Thousands(MaxDailyStarts))
+	}
+	if c.Pace.MaxOpenPerFolder < MinMaxOpenPerFolder || c.Pace.MaxOpenPerFolder > MaxMaxOpenPerFolder {
+		return fmt.Errorf("pace.max_open_per_folder must be from %d to %d", MinMaxOpenPerFolder, MaxMaxOpenPerFolder)
+	}
+	if c.Pace.TargetMergeHours <= 0 {
+		return errors.New("pace.target_merge_hours must be more than 0")
+	}
+	if c.Leases.TTLMinutes < 1 {
+		return errors.New("leases.ttl_minutes must be at least 1")
+	}
+	if c.CI.Runners < 0 {
+		return errors.New("ci.runners can't be negative")
+	}
+	if c.CI.SettleSeconds < 0 {
+		return errors.New("ci.settle_seconds can't be negative")
+	}
+	if err := c.Merge.Validate(); err != nil {
+		return fmt.Errorf("merge: %w", err)
+	}
+	if err := c.OrgLimits.validate(); err != nil {
+		return err
+	}
+	if d := c.Retention.RawDays; d < MinRawDays || d > MaxRawDays {
+		return fmt.Errorf("retention.raw_days is %d: give a whole number of days from %d to %d, or leave it out for %d", d, MinRawDays, MaxRawDays, DefaultRawDays)
+	}
+	for _, f := range []struct{ key, v string }{{"privacy_file", c.PrivacyFile}, {"terms_file", c.TermsFile}} {
+		if f.v != "" && strings.TrimSpace(f.v) == "" {
+			return fmt.Errorf("%s is only spaces: give the path of a file, or leave it out for no page", f.key)
+		}
+	}
+	if _, err := c.OutboundRules(); err != nil {
+		return err
+	}
+	if err := agentrules.Check("this server (agent_rules)", c.AgentRules); err != nil {
+		return err
+	}
+	if err := checkServerPrinciples(c.AgentRules); err != nil {
+		return err
+	}
+	if err := agentrules.CheckReferences("this server (agent_references)", c.AgentReferences); err != nil {
+		return err
+	}
+	if err := agentrules.CheckPrincipleReferences("this server (agent_rules)", c.AgentRules, c.AgentReferences); err != nil {
+		return err
+	}
+	return validateUsageWeights(c.Usage.Weights)
+}
+
+// checkServerPrinciples needs a hand-written id on each principle in the
+// server file: Mergepace doesn't write that file, so it can't number them.
+// agentrules.Check already refuses an id that isn't p and a number and a
+// repeated one; ids are shown with the level ("server:p1"), so they can't
+// collide with a repository's own.
+func checkServerPrinciples(blocks []agentrules.Block) error {
+	for i, b := range blocks {
+		if b.IsPrinciple() && strings.TrimSpace(b.ID) == "" {
+			return fmt.Errorf("Rule %d (%q) in agent_rules is a principle but has no id. Add an id: line, p and a number no other principle in this file has, like id: p1.", i+1, b.Title)
+		}
+	}
+	return nil
+}
+
+// Task source names (tasks design, "Screens": the Sources field).
+const (
+	SourceGitHub  = "github"
+	SourceBuiltin = "builtin"
+	SourceHook    = "hook"
+)
+
+// SourceOn says whether the task source called name is on: GitHub issues
+// alone when Tasks.Sources isn't set.
+func (c Config) SourceOn(name string) bool {
+	if c.Tasks.Sources == nil {
+		return name == SourceGitHub
+	}
+	for _, s := range c.Tasks.Sources {
+		if s == name {
+			return true
+		}
+	}
+	return false
+}
+
+// OpenPerFolder is "Most open pull requests per folder" in force: the value
+// set, DefaultMaxOpenPerFolder when none is set (0), and MinMaxOpenPerFolder,
+// the strictest, for a value out of range (fail closed).
+func (c Config) OpenPerFolder() int {
+	switch n := c.Pace.MaxOpenPerFolder; {
+	case n == 0:
+		return DefaultMaxOpenPerFolder
+	case n >= MinMaxOpenPerFolder && n <= MaxMaxOpenPerFolder:
+		return n
+	}
+	return MinMaxOpenPerFolder
+}

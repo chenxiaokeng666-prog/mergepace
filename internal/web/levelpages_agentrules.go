@@ -1,0 +1,457 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/mergepace/mergepace/internal/agentrules"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// levelRulesAsked is the most of a level's repositories levelRulesSeen asks
+// the code host about.
+const levelRulesAsked = 10
+
+// levelAgentRules is Rules › More › Rules for agents on the call's level's
+// page (an organization's or a project's): the rules from above (the
+// server's, and on a project's page the organization's), this level's own,
+// and, for its admins with the code host role (a grant alone never does
+// it), the form. Organization and project rules show only to a viewer
+// whose read-level answer for one of repos carries them, or to the level's
+// admins; others see "(not shown)" and no titles. Nil when the levels above
+// can't be resolved (the page says so already).
+func (s *Server) levelAgentRules(ctx context.Context, r *http.Request, v *levelPage, c *levelCall, repos []string) *agentRulesView {
+	server, _ := s.serverLevel()
+	eff, err := levels.Resolve(chainTo(c), server)
+	if err != nil {
+		return nil
+	}
+	a := newAgentRulesView(r)
+	a.Post, a.Page, a.Target, a.Select = v.Post, v.Page, "#more-agent-rules", "#more-agent-rules"
+	a.Setting, a.Version = string(levels.AgentRules), strconv.FormatInt(c.own.Version(levels.AgentRules), 10)
+	a.CanEdit = v.CanEdit && !c.grant
+	a.Here, a.None = "Rules set for "+v.Place, agentRulesNoneLevel
+	a.EditWho = "Only the admins of " + v.Place + " can change these."
+	switch {
+	case c.grant:
+		// A role given in Mergepace makes settings stricter; rules for
+		// agents need the code host role.
+		a.EditWho = "Only " + codeHostRoleWho(c) + " can change these."
+	case v.State != nil:
+		a.EditWho = v.State.Text
+	}
+	own, _ := c.own.Level.Settings[levels.AgentRules].Value.([]agentrules.Block)
+	a.Rules = ownRules(own)
+	for _, b := range own {
+		a.Chars += b.Chars()
+	}
+	a.RoomRule = len(own) < agentrules.MaxBlocks
+	// Use the starter rules (#5347): on an organization with no rules of
+	// its own and none locked, one press copies the server's starter set
+	// in as ordinary rules. Adding only adds, so nothing gets looser.
+	a.StarterOffer = a.CanEdit && c.ref.Kind == levels.Org && len(own) == 0 && ownLock(c, levels.AgentRules) == levels.Open && starterOffered(s.serverAgentRules())
+	if a.CanEdit && (len(own) > 0 || ownLock(c, levels.AgentRules) != levels.Open) {
+		// Locking needs rules set here (planLock), so the question comes
+		// with the first rule. Who may add rules below: the same lock question as the other
+		// settings, saved through the same path (orgLock).
+		d, _ := levels.Lookup(levels.AgentRules)
+		a.Lock = &levelRow{Setting: string(d.Setting), ID: "agent-rules-lock", Version: c.own.Version(d.Setting), Post: v.Post, Page: v.Page,
+			LockQ: "Can repositories in " + cmpOr(c.project.Name, c.target.Owner) + " add their own rules for agents?",
+			Locks: lockChoices(d, ownLock(c, d.Setting), false)}
+	}
+	ownLevel := agentrules.LevelOrganization
+	if c.ref.Kind == levels.Project {
+		ownLevel = agentrules.LevelProject
+	}
+	see := a.CanEdit || s.levelRulesSeen(ctx, r, repos)
+	// The server's blocks aren't a level setting: agents get them first
+	// (allRulesFor), so they come first here too.
+	rules := append(agentrules.Stack(agentrules.Server(s.serverAgentRules())), eff.Rules()...)
+	a.fillAbove(rules, ownLevel, levelRulesLockName(c, eff, levels.AgentRules), see, see)
+	s.levelReferences(ctx, r, a, c, eff, repos)
+	a.fillReadOnly()
+	if v.Res != nil && v.Res.agentRules != nil {
+		a.Open = true
+		v.Res.agentRules(a)
+	}
+	return a
+}
+
+// levelRulesLockName is the name of the level above the call's that locks
+// setting (rules for agents, or references; agentrules.LockName), or ""
+// when none does.
+func levelRulesLockName(c *levelCall, eff levels.Effective, setting levels.Setting) string {
+	by := eff.Get(setting).LockedBy
+	switch {
+	case by == nil || levelRank(by.Kind) >= levelRank(c.ref.Kind):
+		return ""
+	case by.Kind == levels.Server:
+		return agentrules.LockName(agentrules.From{})
+	}
+	return agentrules.LockName(agentrules.From{Name: cmpOr(by.Name, c.target.Owner)})
+}
+
+// levelReferences fills the references of Rules for agents on the call's
+// organization's or project's page (docs/design/projects, "Screens"): the
+// server's (and on a project's page the organization's) from above, read
+// only, then this level's own, with the form for its admins with the code
+// host role. A reference shows only to those admins, or to a viewer with
+// live code host write on one of the level's repositories it is served
+// for (levelRefsSeen): one that isn't public only through write on a
+// private one, so write on a public repository never reveals it. The rest
+// count as "N references not shown", with no titles, addresses or pins. A
+// server reference that isn't public is neither shown nor counted unless
+// it reads a repository of this organization (by the owner ID its first
+// read saved), as on a repository's page.
+func (s *Server) levelReferences(ctx context.Context, r *http.Request, a *agentRulesView, c *levelCall, eff levels.Effective, repos []string) {
+	own, _ := c.own.Level.Settings[levels.References].Value.([]agentrules.Reference)
+	a.RefsHere, a.Sources, a.NoSignIn = true, sourceChoices(), s.Auth == nil
+	a.RefsVersion = strconv.FormatInt(c.own.Version(levels.References), 10)
+	a.RefsOrg = "organization " + c.target.Owner
+	a.RefsHiddenWho = "only people who can push to a repository here see them"
+	db := s.referenceStore()
+	saved := func(level, at string) []store.StoredReference {
+		if db == nil {
+			return nil
+		}
+		got, err := db.References(ctx, level, at)
+		if err != nil {
+			s.Log.Warn("rules for agents: couldn't read the saved references", "level", level, "at", at, "err", err)
+		}
+		return got
+	}
+	seen := levelRefsSeen{all: a.CanEdit || s.Auth == nil}
+	if !seen.all {
+		seen = s.levelRefsSeen(ctx, r, repos)
+	}
+	// The server's, filtered as a repository's page filters them.
+	serverSaved := saved(store.RefLevelServer, "")
+	byKey := make(map[string]store.StoredReference, len(serverSaved))
+	for _, st := range serverSaved {
+		byKey[st.Reference.Key()] = st
+	}
+	var above []refRow
+	for _, ref := range agentrules.CleanReferences(s.serverReferences()) {
+		st, ok := byKey[ref.Key()]
+		if !referencePublic(ref) && (!ok || !s.serverRefOfOrg(st, c.orgHost, c.orgOwnerID)) {
+			continue
+		}
+		if !seen.shows(ref) {
+			a.RefsHidden++
+			continue
+		}
+		above = append(above, refRows([]agentrules.Reference{ref}, serverSaved, 0)...)
+	}
+	for _, row := range above {
+		a.Above = append(a.Above, uiRow{Title: row.Title, Line: row.line(), Pill: &uiPill{Text: "from this server"}})
+	}
+	// The organization's, on a project's page.
+	if c.ref.Kind == levels.Project {
+		var orgRefs []agentrules.Reference
+		var orgFrom agentrules.From
+		for _, lr := range eff.References() {
+			if lr.Level.Kind == levels.Org {
+				orgRefs, orgFrom = append(orgRefs, lr.Reference), refFrom(lr.Level)
+			}
+		}
+		if len(orgRefs) > 0 {
+			orgSaved := saved(store.RefLevelOrganization, store.RefAt(c.target.Owner, orgFrom.ID))
+			for _, ref := range agentrules.CleanReferences(orgRefs) {
+				if !seen.shows(ref) {
+					a.RefsHidden++
+					continue
+				}
+				row := refRows([]agentrules.Reference{ref}, orgSaved, 0)[0]
+				a.Above = append(a.Above, uiRow{Title: row.Title, Line: row.line(), Pill: &uiPill{Text: rulesFromText(orgFrom)}})
+			}
+		}
+	}
+	// This level's own.
+	var ownSaved []store.StoredReference
+	if level, at, ok := levelRefSpot(c); ok && len(own) > 0 {
+		ownSaved = saved(level, at)
+	}
+	if a.CanEdit {
+		var showID int64
+		if r.Method == http.MethodGet {
+			showID, _ = strconv.ParseInt(r.URL.Query().Get("changes"), 10, 64)
+		}
+		a.Refs = refRows(own, ownSaved, showID)
+	} else {
+		for i, row := range refRows(own, ownSaved, 0) {
+			if seen.shows(own[i]) {
+				a.Refs = append(a.Refs, row)
+			} else {
+				a.RefsHidden++
+			}
+		}
+	}
+	if lockedBy := levelRulesLockName(c, eff, levels.References); lockedBy != "" {
+		a.RefsLocked = "🔒 " + lockedBy + " locked references: no new documents can be added here, and those added before the lock can only be removed."
+	}
+	a.RoomRef = a.CanEdit && a.RefsLocked == "" && len(own) < agentrules.MaxReferences
+}
+
+// levelRefsSeen is which references a viewer who isn't the level's admin
+// may see on its page: any (write on one of its repositories) and private
+// (write on a private one); all for its admins, or with sign-in off.
+type levelRefsSeen struct{ all, any, private bool }
+
+// shows says whether ref shows to the viewer.
+func (v levelRefsSeen) shows(ref agentrules.Reference) bool {
+	return v.all || v.private || (v.any && referencePublic(ref))
+}
+
+// levelRefsSeen asks, for at most levelRulesAsked of a level's repositories
+// (repos, those the viewer can see), whether the viewer on r has live code
+// host write there (a role given in Mergepace never counts) and whether
+// that repository is private now. An answer that can't be read counts as
+// no, and a visibility that can't be read as public (fail closed).
+func (s *Server) levelRefsSeen(ctx context.Context, r *http.Request, repos []string) levelRefsSeen {
+	var out levelRefsSeen
+	u := s.Auth.Current(r)
+	if u == nil {
+		return out
+	}
+	for _, repo := range repos[:min(len(repos), levelRulesAsked)] {
+		if s.liveWrite(ctx, repo, u.Login, u.ID, false) != nil {
+			continue
+		}
+		out.any = true
+		if private, known := s.repoPrivate(ctx, repo); known && private {
+			out.private = true
+			break
+		}
+	}
+	return out
+}
+
+// levelRulesSeen says whether the viewer's read-level answer for one of a
+// level's repositories (repos, those they can see) carries its
+// organization's and project's rules for agents (docs/design/projects,
+// "Rules text on public repositories"): the repository is private, or the
+// viewer has live code host write on it; a role given in Mergepace never
+// counts. Without sign-in everyone who reaches the page sees them, as on a
+// repository's Rules page. At most levelRulesAsked repositories are asked;
+// an answer that can't be read counts as no (fail closed).
+func (s *Server) levelRulesSeen(ctx context.Context, r *http.Request, repos []string) bool {
+	if s.Auth == nil {
+		return true
+	}
+	u := s.Auth.Current(r)
+	if u == nil {
+		return false
+	}
+	for _, repo := range repos[:min(len(repos), levelRulesAsked)] {
+		if private, known := s.repoPrivate(ctx, repo); known && private {
+			return true
+		}
+		if s.liveWrite(ctx, repo, u.Login, u.ID, false) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// levelAgentRulesSave saves Rules for agents at sp's level (c), as the
+// form posted it: the admin check made again, fresh (a role given in
+// Mergepace alone never changes rules for agents), the version read, then
+// the settings API's checks (checkLevelChange: the level's limits, and
+// under a lock above only removing), "Looser:" asked first, and the save
+// (commitLevelChange). The answer is the page, the section open with what
+// happened; an htmx post gets 200 whatever happened, as htmx drops other
+// answers.
+func (s *Server) levelAgentRulesSave(ctx context.Context, w http.ResponseWriter, r *http.Request, sp levelSpot, c *levelCall) {
+	f := readAgentRulesForm(r)
+	show := func(code int, edit func(a *agentRulesView)) {
+		if code == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "60")
+		}
+		if isHX(r) {
+			code = http.StatusOK
+		}
+		s.renderLevel(w, r, sp, orgTabRules, code, &levelResult{agentRules: edit}, "", nil)
+	}
+	problem := func(code int, msg string) {
+		show(code, func(a *agentRulesView) {
+			a.Problem = msg
+			a.keepPosted(f)
+		})
+	}
+	grant, ed := s.settingsAccess(ctx, r, c)
+	switch {
+	case !ed.OK && ed.Failed:
+		problem(http.StatusServiceUnavailable, "Nothing was saved. "+ed.Why)
+		return
+	case !ed.OK:
+		problem(http.StatusForbidden, "Nothing was saved. "+ed.Why)
+		return
+	case grant:
+		problem(http.StatusForbidden, "Nothing was saved: changing rules for agents needs "+codeHostRoleWho(c)+".")
+		return
+	}
+	if f.acceptID != 0 {
+		s.levelAcceptReference(ctx, r, c, f, show)
+		return
+	}
+	starter := r.PostFormValue("action") == agentRulesStarter
+	if !starter && r.PostFormValue("action") != agentRulesSave {
+		problem(http.StatusUnprocessableEntity, "Nothing was saved. Reload the page and try again.")
+		return
+	}
+	if starter && c.ref.Kind != levels.Org {
+		problem(http.StatusUnprocessableEntity, "Nothing was saved. Starter rules are for an organization's own rules.")
+		return
+	}
+	version, err := strconv.ParseInt(f.sentVersion, 10, 64)
+	if err != nil || version != c.own.Version(levels.AgentRules) {
+		show(http.StatusConflict, func(a *agentRulesView) { a.Stale = true })
+		return
+	}
+	// A form from before references showed here sends no rv: it changes
+	// only the rules.
+	refsVersion := c.own.Version(levels.References)
+	if rv := r.PostFormValue("rv"); rv != "" {
+		if v, err := strconv.ParseInt(rv, 10, 64); err != nil || v != refsVersion {
+			show(http.StatusConflict, func(a *agentRulesView) { a.Stale = true })
+			return
+		}
+	}
+	var cks []*checkedChange
+	// add checks the change of setting to next (n items; empty is its
+	// empty value, which a lock at this level needs) at version v.
+	add := func(setting levels.Setting, next any, n int, empty any, v int64) *levelProblem {
+		d, _ := levels.Lookup(setting)
+		entry := c.own.Level.Settings[setting]
+		change := store.Change{Setting: d.Setting, Op: store.SetValue, Value: next, Version: v}
+		switch {
+		case n == 0 && (entry.Lock == "" || entry.Lock == levels.Open):
+			// Nothing left here: the level sets none, as before any was added.
+			change = store.Change{Setting: d.Setting, Op: store.UseParent, Version: v}
+		case n == 0:
+			change.Value = empty // a lock needs a value at its level
+		}
+		ck, p := s.checkLevelChange(ctx, c, d, change)
+		if p == nil {
+			p = s.checkLevelReferences(r, c, ck)
+		}
+		if p == nil {
+			cks = append(cks, ck)
+		}
+		return p
+	}
+	own, _ := c.own.Level.Settings[levels.AgentRules].Value.([]agentrules.Block)
+	next := nextBlocks(own, f)
+	if starter {
+		// Only while the level has no rules of its own: with some, a
+		// second press changes nothing.
+		next = own
+		if len(own) == 0 {
+			next = agentrules.Clean(agentrules.Starter())
+		}
+	}
+	if len(next) != len(own) || !sameJSON(agentrules.Clean(own), next) {
+		if p := add(levels.AgentRules, next, len(next), []agentrules.Block{}, version); p != nil {
+			problem(p.code, "Nothing was saved. "+p.detail)
+			return
+		}
+	}
+	ownRefs, _ := c.own.Level.Settings[levels.References].Value.([]agentrules.Reference)
+	nextRefs, why := formReferences(ownRefs, f, c.target.Owner, "", s.Auth != nil)
+	if why != "" {
+		problem(http.StatusUnprocessableEntity, "Nothing was saved. "+why)
+		return
+	}
+	if agentrules.ReferencesChanged(ownRefs, nextRefs) {
+		if p := add(levels.References, nextRefs, len(nextRefs), []agentrules.Reference{}, refsVersion); p != nil {
+			problem(p.code, "Nothing was saved. "+p.detail)
+			return
+		}
+	}
+	if len(cks) == 0 {
+		show(http.StatusOK, func(a *agentRulesView) { a.Unchanged = true })
+		return
+	}
+	var lines []string
+	for _, ck := range cks {
+		for _, l := range ck.allLooser() {
+			if !slices.Contains(lines, l) {
+				lines = append(lines, l)
+			}
+		}
+	}
+	if len(lines) > 0 && f.confirm != looserKey(lines) {
+		show(http.StatusOK, func(a *agentRulesView) {
+			a.askLooser(lines, a.Page)
+			a.keepPosted(f)
+		})
+		return
+	}
+	login, id := s.userID(r)
+	if p, _ := s.saveLevelChangesAs(ctx, heldBy{login: login, id: id}, c, cks...); p != nil {
+		if p.code == http.StatusConflict && strings.HasPrefix(p.detail, "Someone else changed this at ") || p.detail == (&store.ConflictError{}).Error() {
+			show(http.StatusConflict, func(a *agentRulesView) { a.Stale = true })
+			return
+		}
+		problem(p.code, "Nothing was saved. "+p.detail)
+		return
+	}
+	by := s.user(r)
+	for _, l := range lines {
+		s.Log.Info("settings change", "owner", c.target.Owner, "by", by, "change", l)
+	}
+	for _, ck := range cks {
+		s.Log.Info("settings saved", "owner", c.target.Owner, "by", by, "setting", string(ck.change.Setting))
+	}
+	show(http.StatusOK, func(a *agentRulesView) { a.Saved = "Saved. Agents get the new rules from their next request." })
+}
+
+// starterOffered reports whether the server's own rules are the starter
+// set: only then does "Use the starter rules" make sense to offer, as the
+// page says those are the rules in force.
+func starterOffered(server []agentrules.Block) bool {
+	return agentrules.Server(server).From.Label == agentrules.StarterLabel
+}
+
+// levelAcceptReference moves the pin of one of the call's level's own
+// references to the version it holds, when that is still the version the
+// person read (store.DB.AcceptReference, which puts the move in the
+// level's audit). The admin check is made already; the server's and an
+// organization's references aren't accepted on a page below them.
+func (s *Server) levelAcceptReference(ctx context.Context, r *http.Request, c *levelCall, f agentRulesForm, show func(int, func(*agentRulesView))) {
+	db := s.referenceStore()
+	level, at, ok := levelRefSpot(c)
+	if db == nil || !ok {
+		show(http.StatusServiceUnavailable, func(a *agentRulesView) {
+			a.Problem = "Nothing was changed: saved references can't be reached just now. Try again in a minute."
+		})
+		return
+	}
+	own, err := db.References(ctx, level, at)
+	i := slices.IndexFunc(own, func(x store.StoredReference) bool { return x.ID == f.acceptID })
+	if err != nil || i < 0 {
+		show(http.StatusConflict, func(a *agentRulesView) { a.Stale = true })
+		return
+	}
+	was := own[i]
+	got, moved, err := db.AcceptReference(ctx, f.acceptID, f.acceptPin, s.heldByOf(r).who(), c.ref)
+	switch {
+	case err != nil:
+		s.Log.Warn("rules for agents: couldn't accept a reference", "owner", c.target.Owner, "err", err)
+		show(http.StatusServiceUnavailable, func(a *agentRulesView) {
+			a.Problem = "Nothing was changed: the new version couldn't be accepted just now. Try again in a minute."
+		})
+	case !moved:
+		show(http.StatusConflict, func(a *agentRulesView) { a.Stale = true })
+	default:
+		s.Log.Info("reference accepted", "owner", c.target.Owner, "by", s.user(r), "reference", was.Ref(), "from", was.Pin, "to", got.Pin)
+		s.LevelsChanged()
+		show(http.StatusOK, func(a *agentRulesView) {
+			a.Saved = "Accepted: “" + was.Title + "” now uses the new version. Agents get it from their next request."
+		})
+	}
+}

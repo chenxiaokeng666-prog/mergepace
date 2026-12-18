@@ -1,0 +1,121 @@
+package web
+
+import (
+	"context"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/setupcheck"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// fakeDropped keeps the saved dropped statuses of Server.DroppedStatuses.
+type fakeDropped struct{ list []store.DroppedStatus }
+
+func (f *fakeDropped) NoteDroppedStatuses(context.Context, string, store.DroppedRead, time.Time) error {
+	return nil
+}
+
+func (f *fakeDropped) DroppedStatuses(context.Context, string) ([]store.DroppedStatus, error) {
+	return f.list, nil
+}
+
+func (e ciEnv) setup() string {
+	e.t.Helper()
+	e.app.Setup = &fakeSetup{rows: []setupcheck.Row{row("installed", setupcheck.Done, "Installed")}, checked: setupChecked, ok: true}
+	e.app.LevelsChanged()
+	code, body := get(e.t, e.browser, e.site+"/r/acme/app/setup")
+	if code != http.StatusOK {
+		e.t.Fatalf("Setup page: %d\n%s", code, body)
+	}
+	return body
+}
+
+var droppedButton = regexp.MustCompile(`href="([^"]*ci_name=[^"]*)"`)
+
+// The row shows only when a status was dropped, names it and the account,
+// and its button opens the Rules fold with the pair filled in; nothing is
+// saved until the fold's own "Looser:" question is confirmed.
+func TestSetupDroppedStatusRow(t *testing.T) {
+	t.Parallel()
+	e := ciEnvOf(t, "admin")
+	f := &fakeDropped{}
+	e.app.DroppedStatuses = f
+	if body := e.setup(); strings.Contains(body, "left out") || strings.Contains(body, "green status from") {
+		t.Fatalf("a row with nothing dropped:\n%s", body)
+	}
+	f.list = []store.DroppedStatus{{Name: "ci", Login: "octo-ci", AccountID: 77}}
+	body := e.setup()
+	m := droppedButton.FindStringSubmatch(body)
+	if !strings.Contains(body, "Mergepace ignored a green status from octo-ci") || m == nil {
+		t.Fatalf("no row or button:\n%s", body)
+	}
+	href := html.UnescapeString(m[1])
+	u, err := url.Parse(href)
+	if err != nil || u.Path != "/r/acme/app/rules" || u.Query().Get("ci_name") != "ci" || u.Query().Get("ci_by") != "octo-ci" {
+		t.Fatalf("button goes to %q", href)
+	}
+	saves := len(e.fl.savesMade())
+	code, page := get(t, e.browser, e.site+href)
+	fold := ciFoldOf(t, page)
+	if code != http.StatusOK || !strings.Contains(fold, `value="ci"`) || !strings.Contains(fold, `value="octo-ci"`) || !strings.HasPrefix(fold, " open") {
+		t.Fatalf("fold not open and prefilled (%d):\n%s", code, fold)
+	}
+	if _, ok := e.saved(); ok || len(e.fl.savesMade()) != saves {
+		t.Fatal("opening the page saved")
+	}
+	// Add asks first: the pair is saved only after Use it.
+	_, ask := e.post(ciAdd("ci", "octo-ci", e.version()))
+	if !strings.Contains(ciFoldOf(t, ask), "Looser:") {
+		t.Fatalf("no Looser question:\n%s", ciFoldOf(t, ask))
+	}
+	if _, ok := e.saved(); ok {
+		t.Fatal("saved before Use it")
+	}
+}
+
+// A pair that is trusted already gets no row, even if it is still saved.
+func TestSetupDroppedStatusRowGoneWhenTrusted(t *testing.T) {
+	t.Parallel()
+	e := ciEnvOf(t, "admin")
+	e.app.DroppedStatuses = &fakeDropped{list: []store.DroppedStatus{{Name: "ci", Login: "Octo-CI", AccountID: 77}}}
+	code, ask := e.post(ciAdd("ci", "octo-ci", e.version()))
+	key := regexp.MustCompile(`name="confirm" value="([0-9a-f]+)"`).FindStringSubmatch(ciFoldOf(t, ask))
+	if key == nil {
+		t.Fatalf("no key (%d)", code)
+	}
+	v := ciAdd("ci", "octo-ci", e.version())
+	v.Set("confirm", key[1])
+	e.post(v)
+	if _, ok := e.saved(); !ok {
+		t.Fatal("pair not trusted")
+	}
+	if body := e.setup(); strings.Contains(body, "green status from") {
+		t.Errorf("row for a trusted pair:\n%s", body)
+	}
+}
+
+// A person who can't change settings sees what was left out but no button.
+func TestSetupDroppedStatusRowNeedsAdminForButton(t *testing.T) {
+	t.Parallel()
+	e := ciEnvOf(t, "write")
+	e.app.DroppedStatuses = &fakeDropped{list: []store.DroppedStatus{{Name: "ci", Login: "octo-ci"}}}
+	body := e.setup()
+	if !strings.Contains(body, "green status from octo-ci") {
+		t.Fatalf("no row:\n%s", body)
+	}
+	if droppedButton.MatchString(body) {
+		t.Errorf("a non-admin got the button:\n%s", body)
+	}
+	if code, _ := e.post(ciAdd("ci", "octo-ci", "1")); code != http.StatusForbidden && code != http.StatusOK {
+		t.Errorf("non-admin add: %d", code)
+	}
+	if _, ok := e.saved(); ok {
+		t.Error("a non-admin saved")
+	}
+}

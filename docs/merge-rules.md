@@ -1,0 +1,1798 @@
+# Merge rules
+
+Merge rules decide who may merge a pull request: the agent on its own, after
+a reviewer agent approves, after people approve, or nobody. Each repository's
+admins choose them on its **Rules** tab (`/r/owner/name/rules`), where they
+are either one of four choices for **Who may merge agents' pull requests?** or
+rule lines of your own. The Rules tab shows, in this order: **What's on now**
+(the lines in force); a row with **Change who may merge** (opens its own page
+with the choices, `/r/owner/name/rules/merge`),
+**Advanced rules** (opens **Customize your rules**, the one place where rule
+lines are changed) and **Try it** (check one pull request); your open pull
+requests; **What Mergepace does** (**Agents take tasks and merge**,
+**Agents take tasks, people merge** or **Watch only**; a choice that does
+more asks first, with "Looser:"); **Merge safety** (one row for each setting, with its value and **Set here** when this repository has its own, or **From server**; trusted reviewer accounts and "Slow merging down" open under **Change**); **Recent changes**; and
+**More**.
+
+The page has one **Save** and one **Discard**, at the bottom, under **More**.
+**Save** saves the settings under **Merge safety** (trusted reviewer accounts, "Only another person's
+approval counts", agent checks and "Slow merging down") and the settings
+under **How work is handed out** together, or neither. It never changes a
+rule line: the lines stay exactly as saved, and if Mergepace can't read them
+just then, nothing is saved and the page says to try again in a minute.
+Either way, Save is all or nothing: if someone changed either part since you opened the
+page, nothing is saved, that part shows as it is now, and the page says
+which part to change again. Anything either part makes looser is listed in
+one "Looser:" box first, and nothing is saved until you press **Use it**.
+**Discard** puts both parts back as they are saved. **Use the defaults**
+under **How work is handed out** puts back only that part; changes not saved
+yet above it stay on the page, still not saved: **Save** keeps them. Picking one of the four
+choices on **Change who may merge**, and the choices under **Set for you**, still
+save as soon as you pick them (a looser one asks first). The limits (most agents at once, fewest agents at once, reviewers at once, agent starts a
+day) are not on this page: under the merge choice, one card **How much agents
+may do** shows them in one line, and **Change on Team** opens
+**Team › How much agents may do**, where they are changed. Each number under **How work is handed out** (hours
+to merge, minutes before a task is taken back, planner and improver starts a
+day) has **−** and **+** around it and takes typing and the arrow keys too;
+its range is shown beside it.
+
+The repository's [mode](modes.md) comes first: in **Watch only** nothing
+merges through Mergepace and its check is neutral; in **Hand out work**
+people merge, so `can_merge` never says yes; only in **Full** (the default)
+do the rules below let agents and Mergepace merge.
+
+## The easy way: one answer
+
+On the Rules tab, **Change who may merge** opens a page of its own with one
+question, **Who may merge agents' pull requests?**, and four choices; the one
+in force is picked. The choice marked **Recommended** is the default. Picking
+a choice that only gets stricter saves at once, and the page says
+"Saved: X → Y · Undo" (see [Undo the last save](#undo-the-last-save)). A
+choice that makes merging looser in any way (a rule line, the reviewer
+settings or "Slow merging down") saves nothing yet: the page first lists
+**every** line that gets looser, under **Looser:** (never only the
+strictest), and what your open pull requests would do under the new choice:
+how many could merge and how many would wait, with each one whose outcome
+changes ("✓ Could merge" or "◐ Would wait", and what it does now). That list
+comes from what Mergepace already knows about each pull request, so opening
+the page asks the code host nothing per pull request; one Mergepace hasn't
+checked yet is counted as "not checked yet", never as able to merge. **Use it**
+saves the choice; **Keep** (with the name of the choice in force) leaves it.
+When Mergepace can't tell whether something gets looser, it asks too. The
+`preset:` name in the table is what `.mergepace.yml` uses for the same
+choice. Only the repository's admins can pick: others see the choices
+greyed out and are told that only the admins can change them. While saved
+settings are still loading, or while Mergepace can't read which repository
+is at this name, the choices can't be picked and the page says why.
+
+Every answer starts with the same lines: while tests are failing, still
+running or none have run, nobody merges (this comes first, so it holds for
+risky files too); changes to risky files, and pull requests with a security
+alert open (or alerts that can't be read), need what the answer says. The
+three answers that let agents merge something then add **Outside its task's
+Paths**: a pull request that changes files its task's `Paths:` line doesn't
+cover never merges on its own. It needs a reviewer agent, or what "Everything
+else" asks if that is stricter (see [Outside its task's Paths](#outside-its-tasks-paths)).
+
+| Answer on the page | `preset:` name | Agents merge on their own | Everything else | Risky files and open alerts |
+| --- | --- | --- | --- | --- |
+| **Only people approve** | `people_approve` | Nothing | 1 person approves | 1 person approves |
+| **A reviewer agent checks** (Recommended) | `only_docs` | Changes only to documents and pictures under `docs/**` and to `**/*.md`, 300 lines or fewer (code under `docs/` counts as risky) | A reviewer agent approves | 1 person approves |
+| **Agents merge small changes** | `small_changes` | 300 lines and 15 files or fewer | A reviewer agent approves | 1 person approves |
+| **Agents merge when tests pass** | `tests_pass` | Everything else | (nothing left) | 1 person approves |
+
+**Which file and rules the server loaded.** To see, without the server's logs,
+which settings file was read and the merge rules a repository uses right now,
+open `/r/owner/name/rules/loaded`. It shows the file's path, when it was read
+and the first 12 characters of its SHA-256 (or "No settings file: the built-in
+defaults are used"), then the rules as YAML and whether they come from the
+server's file, the built-in defaults or the repository's saved settings. It is
+read-only and opens for anyone who can open the Rules page; there is no link to
+it from other pages.
+
+**What's on now.** At the top, whichever answer or own rules are on, Rules
+lists the rules in force under the heading **What's on now**: one row per
+rule, in order, with what it asks on the right ("2 reviewer agents", "The
+builder merges it"). Rules are named in plain words, like "Changes to deploy/,
+internal/access/ and 4 more"; file patterns show only in Advanced rules.
+**Always:** nothing merges while tests fail or
+haven't run, with "From server · locked" when the server's minimum says so:
+it shows only while such a rule is really in force. Then, under **When tests
+pass:**, rows like "Risky files" with "2 reviewer agents" or "Docs" with "The
+builder merges it", ending with "Everything else". A line of your own about tests not
+passing that doesn't say nobody merges is listed next to **Always**, not under
+**When tests pass:**. A line nobody can meet now says
+**Can't be met now** with a **Fix it** button:
+
+- a line that asks for a person when nobody but you can approve pull requests
+  here (Fix it opens Customize);
+- a line that asks for 2 or more reviewer agents when only Mergepace's own
+  starts can approve here, since they count as one reviewer (Fix it opens the
+  Team page, the same fix as the Set up page's step; see "Reviewer agents" below).
+
+While you edit a line in Customize to ask for 2 or more reviewer agents and
+only Mergepace's own starts can approve, a hint under the count says "Your
+agents can give 1 review that counts here. With 2, these pull requests wait
+for a person.", with the same fix. You can still save: the hint only tells
+you. Set up, What's on now and Customize use the same check, so they always
+agree; while the rules can't be read, none of them flags anything.
+
+Rules that match none of the four choices (for example, rule lines you
+changed in Customize) show on **Change who may merge** as **Your own rules (N
+rules)**, with an **Advanced rules** link, and count as the strictest:
+picking any choice then asks first and lists what it removes, with **Keep my
+rules**.
+
+**The default.** A repository that never chose rules, on a server whose
+`.mergepace.yml` has no `merge` section, gets **A reviewer agent checks**:
+tests not passing, nobody merges; risky files, 1 person; security alert
+open, 1 person; changes files outside its task's Paths, a reviewer agent;
+only docs, at most 300 lines, the agent merges; anything else, a reviewer
+agent. "Only docs" means documents and pictures under
+`docs/` and Markdown files anywhere: code under `docs/` (what a docs build
+runs, scripts and pages a site serves, hidden files) is on the risky-files
+list, and that line comes first.
+
+**When nobody else can approve.** While nothing is saved (no rules for the
+repository, its project or its organization, and no `merge` section in the
+server's `.mergepace.yml`), risky files and open security alerts need **a
+reviewer agent** instead of 1 person as long as nobody besides whoever opened
+the pull request can approve pull requests in the repository, for example
+when your agents open them under your own account. Once someone else can,
+they need 1 person again. Mergepace reads who can approve each time it
+decides (the count is kept up to 15 minutes), and while it can't read it,
+they need 1 person. The answer says which applied, for example "Risky files
+and open security alerts need a reviewer agent here, because nobody else can
+approve pull requests." Rules you saved or wrote are never changed this way.
+
+The default used to be the older `low_risk` set. Compared with it, the new
+default is looser in two places and stricter in two:
+
+- Looser: risky files need 1 person instead of 2, and changes over 300 lines
+  or 15 files need a reviewer agent instead of 1 person.
+- Stricter: failing or unfinished tests now block risky files and open
+  alerts too, and small changes to tests alone need a reviewer agent (the
+  agent used to merge them).
+
+To keep the old default, set `preset: low_risk` in the `merge` section of
+`.mergepace.yml`: you get its rules with the tests line first and today's
+risky-files list (see below), which is only stricter than before.
+
+**Older names still work, and only got stricter.** A `.mergepace.yml` with
+`preset: people_only`, `low_risk` or `agents_green` keeps working. Each now
+puts "Tests not passing: nobody merges it" first (failing tests block every
+merge) and uses today's longer risky-files list:
+
+- `people_only`: tests not passing, nobody merges; anything else, 1 person.
+- `low_risk`: tests not passing, nobody merges; risky files, 2 people;
+  security alerts open, 1 person; small docs or tests changes (300 lines or
+  fewer, only `docs/**`, `**/*.md`, `**/*_test.*`, `**/test/**`,
+  `**/tests/**`), the agent merges; other small changes (300 lines, 15
+  files), a reviewer agent; anything else, 1 person.
+- `agents_green`: the same lines as `tests_pass`, without "Outside its
+  task's Paths".
+
+**Change who may merge** offers only the four choices. Rules saved from an
+older preset show as **Your own rules** there; pick a choice to replace them
+(it asks first and lists what it removes).
+
+**Risky files** (the default list) are 122 patterns, grouped here as the
+rule groups them:
+
+- data and access: `migrations/**`, `auth/**`, `payments/**`, `billing/**`,
+  `security/**`, `*.sql`, `secrets/**`, `infra/**`, `terraform/**`;
+- dependencies and lockfiles, for every common language: `go.mod`, `go.sum`,
+  `package.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`,
+  `bun.lock*`, `Cargo.toml`, `Cargo.lock`, `pyproject.toml`,
+  `requirements*.txt`, `poetry.lock`, `uv.lock`, `Pipfile*`, `Gemfile*`,
+  `pom.xml`, `build.gradle*`, `settings.gradle*`, `gradle/**`, `*.csproj`,
+  `packages.lock.json`, `composer.json`, `composer.lock`, `mix.exs`,
+  `mix.lock`, `go.work*`, `flake.nix`, `flake.lock`, `Package.swift`,
+  `Package.resolved`, `Podfile*`, `pubspec.*`, `deno.*`;
+- submodules and where packages come from: `.gitmodules`, `.npmrc`,
+  `.yarnrc*`, `.cargo/config*`, `nuget.config`, `pip.conf` (a pull request
+  that moves a submodule counts as changing `.gitmodules`, wherever the
+  submodule is);
+- files that run code on a developer's or agent's machine, or in a build:
+  `.devcontainer/**`, `.devcontainer.json`, `.vscode/tasks.json`,
+  `.pre-commit-config.yaml`, `.husky/**`, `Makefile`, `docs/conf.py`;
+- code under a `docs` folder, so it never merges as docs: `docs/**/*.py`,
+  `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.mts`, `*.cts`, `*.jsx`, `*.tsx`,
+  `*.vue`, `*.svelte`, `*.astro`, `*.mdx`, `*.html`, `*.htm`, `*.sh`,
+  `*.rb`, `*.php`, `*.wasm` (each as `docs/**/<pattern>`),
+  `docs/**/_config.yml` (GitHub Pages), `docs/**/mkdocs.yml` (MkDocs), and hidden files and folders
+  (`docs/**/.*`, `docs/**/.*/**`). Documents and pictures there stay docs;
+- containers and deploy: `Dockerfile*`, `docker-compose*.yml`,
+  `compose*.yml`, `helm/**`, `charts/**`, `k8s/**`, `kubernetes/**`;
+- environment files: `.env*`;
+- CI and other test and build systems: `.github/**`, `.circleci/**`,
+  `.gitlab-ci.yml`, `.gitlab/**`, `Jenkinsfile`, `.buildkite/**`,
+  `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `.travis.yml`,
+  `.drone.yml`, `.woodpecker/**`;
+- agents' instruction files: `CLAUDE.md`, `AGENTS.md`, `AGENT.md`,
+  `GEMINI.md`, `CONVENTIONS.md`, `.claude/**`, `.cursor/**`, `.codex/**`,
+  `.cursorrules`, `.windsurfrules`, `.windsurf/**`, `.github/copilot-instructions.md`,
+  `.clinerules`, `.clinerules/**`, `.roo/**`, `.aider*`, `.continue/**`,
+  `.amazonq/**`, `.junie/**`, `.kiro/**`, `.gemini/**`, `CLAUDE.local.md`,
+  and `.mcp.json` (the MCP servers, so the tools, an agent gets);
+- Mergepace and owners: `.mergepace.yml`, `CODEOWNERS`.
+
+Every pattern matches in any folder, except `.github/**`, `.circleci/**`,
+`.gitlab/**`, `.buildkite/**`, `.woodpecker/**`, `.travis.yml`,
+`.drone.yml` and `.mergepace.yml`, which match only at the top of the
+repository. Change the list in the rule (up to 150 patterns). File patterns
+ignore case, and a renamed file counts under its old and new names.
+
+**Found in your repository.** Mergepace also looks at your repository's own
+files and adds what fits, so you don't have to type it. This only ever adds to
+the list; it never removes an entry. It reads the default branch, never a
+pull request's own branch. What it finds:
+
+- Folders with a `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`,
+  `Gemfile`, `pom.xml`, `build.gradle`, a `.csproj`, `composer.json` or
+  `mix.exs`: their dependency files and lockfiles, database migrations
+  (such as `db/migrate/`, `alembic/`, `prisma/migrations/`) and schema files
+  are added as risky, and build output and generated code (such as `dist/`,
+  `target/`, `*.pb.go`, `*_pb2.py`) as generated. In a repository with several
+  packages, each package gets its own entries (`web/package.json`).
+- `.gitattributes`: paths marked `linguist-generated` are generated. The file
+  itself is risky.
+- `CODEOWNERS` (read where GitHub reads it: `.github/` first, then the top
+  level, then `docs/`; the first one found counts): every path with an owner
+  is risky, and so is the file. A line that only matches everything (`*`) is
+  skipped, or every file would be risky.
+- Every `docs` folder (`docs/`, `site/docs/`): the code patterns above for
+  that folder (`site/docs/**/*.js`), even before such a file exists. Rules you
+  saved keep their own risky-files list, so this is how they get code under
+  `docs/` counted as risky too.
+
+Lines Mergepace can't read are skipped without a message. At most 200 entries
+are kept for each list, the ones closest to the top of the repository. Found
+lists cap at 223 entries, with the 23 code-under-docs-folders patterns on
+top: each is listed once as `**/docs/<pattern>` for every repository, not
+once per docs folder, and `risky_found_off` has the same cap.
+
+The rules use found entries now: a file that matches a found risky entry
+counts as a risky file, and a found generated entry as generated. A pull
+request that touches a found entry, or code under a docs folder, never merges
+as docs or as a small change. It needs what Risky files asks, or what Anything
+else asks if that is stricter.
+
+On the Rules page, under **Set for you**, the **Risky files** line counts the
+risky files and adds one line, "Also found in your repository", folded by kind
+(dependency files, database changes, files with an owner in `CODEOWNERS`,
+code under docs folders). The line leaves out what the list in force already
+has. Open "See all" to read every entry and the file each came from, where
+there is one. If Mergepace
+read only part of a big repository, the line says "at least". If it can't read
+the repository right now, it says so and keeps using what it found last, with
+the date.
+
+Repository admins can press **Don't treat as risky** next to an entry. That is
+looser, so the page shows "Looser: `db/migrate/` is no longer risky" first, and
+saves only when you press **Use it**. A turned-off entry stays listed under
+"Turned off" with **Treat as risky again**, which saves at once. Only found
+entries can be turned off, never a pattern of your own list. What you turned
+off is saved as the repository's `risky_found_off`, and **Customize your rules**
+shows it beside the ticked **Risky files** box.
+
+### Under More: one fold for each setting
+
+At the bottom of the Rules page, **More** holds the settings that aren't
+about who may merge. Each is a fold whose title line shows its value, so you
+rarely need to open one: **Task labels** ("Task label: agent-ready"), **Pace**,
+**How long a task is held**, **Instructions for agents** (Mergepace's default
+words, or your own), **Fix merge conflicts** (On or Off), **More roles** (docs
+tasks and the improver), **Planner agent**, **Daily digest**, [**Needs no
+tests**](#needs-no-tests) and **Stop using Mergepace here**. They save with the one **Save** at the bottom (the **Daily digest** and **Needs no tests** folds have their own buttons), and anything
+looser asks "Looser:" first, as before. A link from another page, such as
+`/rules#more-conflicts`, opens the right fold. Where tasks come from and shared
+notifications aren't built yet, so they don't show.
+
+### Undo the last save
+
+After you pick an answer, or press **Save** under **More**, the Rules page
+shows one line: **Saved: Only people approve → Agents merge when tests pass ·
+Undo**. For a field under **More** it names the field with its old and new
+value, such as "Saved: Take a task back after: 60 → 90". When one **Save**
+changes several fields it says "Saved: 2 changes" with no **Undo**; older
+versions of each are in Recent changes.
+
+**Undo** puts back the value saved just before, the same way restoring a
+version does. If going back makes anything looser, the page lists the
+"Looser:" lines first and restores only when you press **Use it** (**Keep**
+leaves things as they are). If what Undo makes looser changes after the "Looser:"
+lines are shown, **Use it** saves nothing and shows the question again with the new
+lines. A saved Undo adds a What happened line. **Undo** is for the repository's admins, and
+Mergepace checks that again when you press it. It isn't offered when the
+server keeps no settings history (then a text field such as the task label
+shows only its new value: "Saved: Task label: ready"), or when the rules
+include this repository's
+own file rules; then the line says "Undo isn't available here: these rules
+include this repository's own file rules. Change them in Customize."
+
+### Which pull requests come from agents
+
+**More** on the Rules page has two lists: **Branch
+starts with** and **…or opened by the GitHub account**, one entry per line. A
+pull request whose branch starts with one of the prefixes, or that one of the
+accounts opened, counts as an agent's here and gets the merge rules for
+agents.
+
+What you type is added to the server's lists (`agents.branch_prefixes` and
+`agents.authors` in its `.mergepace.yml`, `claude/`, `codex/`, `copilot/`,
+`cursor/` and `agent/` unless it says otherwise); it never replaces them.
+While the repository adds nothing, the section says **From server** and the
+fields show the server's lists in grey.
+
+**Save** saves both lists at once and shows the Saved line with **Undo**.
+Adding an entry saves straight away: more pull requests then count as
+agents'. Taking one off is looser (those pull requests no longer get the
+merge rules for agents), so the page lists the "Looser:" lines first and saves
+only when you press **Use it**. **Use the server's value** takes off every
+entry the repository added, with the same question. An entry that can't be
+used (a prefix with a space or starting with `/`, an account name with other
+characters than letters, digits and dashes) is marked on its field and
+nothing is saved. Only the repository's admins can change the lists, and
+Mergepace checks that again when they save; everyone else sees them greyed
+out.
+
+## The custom way: rules
+
+Press **Advanced rules (edit each line)** under What's on now, then change, add, move or
+remove rules there. **The first rule
+that matches decides**; if none matches, the last line ("Everything else")
+applies.
+
+A rule matches when all of its filled-in conditions hold:
+
+- **Touches any of:** a changed file matches one of these patterns
+  (`migrations/**`, `*.sql`).
+- **Only touches:** every changed file matches one of these patterns.
+- **Labelled any of:** the pull request has one of these labels.
+- **At most lines / files:** lines added plus deleted, files changed.
+- **CI:** green (every check finished well) or not green (failed, still
+  running, stopped or none yet). **Stopped** means nothing failed, but a check
+  was cancelled, went stale or waits for a person to act (GitHub's
+  `cancelled`, `stale` and `action_required`): run those checks again, there's
+  nothing to fix in the code. `can_merge` answers `"ci": "stopped"` and its
+  `why` says so. A failed check wins over a stopped one, and a check still
+  running over both. A commit status counts like a check run of its name: a
+  green status made after a check of that name was cancelled outweighs it (a
+  status that counts, see below), and the same goes on main, where the newer
+  of a check run and a status of one name says whether tests fail there.
+
+  Green also means nothing on the commit can still change it:
+  - every check the base branch requires (its rulesets or branch protection)
+    is on the commit and passed; one that hasn't reported yet counts as still
+    running. If Mergepace can't read what the branch requires, CI isn't green,
+    and `can_merge` says so: check that the GitHub App can read the branch's
+    protection, or, when GitHub's rate limit refused the read, try again in a
+    few minutes. A check the branch newly requires is picked up within a
+    minute;
+  - no check suite is still running (a CI app that has started but not made
+    all its checks yet). A suite that stays queued with no checks, as some
+    apps leave one for a push they don't build, is ignored after 10 minutes;
+  - a commit status that says "success" counts only when someone other than
+    these posted it: the pull request's author, anyone who wrote or committed
+    any commit of the pull request (bots too, such as an autofix bot like
+    `github-actions[bot]`, or `web-flow` for commits made on GitHub's
+    website), or an agent account listed in `.mergepace.yml`. GitHub lists
+    up to 250 commits of a pull request; past that, the people of those 250
+    count. A failing or pending status counts whoever posted it;
+  - a required check pinned to an app (in a ruleset or branch protection)
+    counts only when that app reports it, as a check run or a commit status;
+    the same name from another app or a person doesn't count. A failing run of
+    that name from another app still counts as failing.
+
+  So make your CI jobs required checks on the base branch: then a job that
+  hasn't started yet holds the merge instead of being missed.
+- **Security:** no open alerts, or at least one. Alerts come from Dependabot
+  and code scanning. When the GitHub App may not read them, Mergepace treats
+  them as possibly open: "no alerts" doesn't hold and "an alert is open"
+  does. Give the app read access to Dependabot alerts and code scanning
+  alerts so low-risk pull requests don't all wait for a person.
+- **Author:** opened by an agent or by a person. A pull request is an
+  agent's when its branch starts with an agent prefix such as `claude/`, its
+  author is listed in `.mergepace.yml` or on the Rules page (see "Which pull
+  requests come from agents" below), or an agent claimed its task through
+  Mergepace (the issues it closes or is part of, or its branch). Anything
+  else counts as a person's. A pull request from a fork (another
+  repository, or a fork that was since deleted) always counts as opened by
+  a person, whatever its branch, author or task.
+
+- **Outside its task's Paths:** the pull request changes files outside its
+  task's Paths. See below.
+
+### Outside its task's Paths
+
+The condition `outside_paths` ("Changes files outside its task's Paths")
+holds when a pull request changes a file that its task's `Paths:` line
+doesn't cover. The files its agents added to their claim (`add_files`) count
+as inside. It is counted the same way as "Files outside Paths" in the usage
+numbers.
+
+- **Its task** is the issue the pull request closes (`Closes #12`), or, for
+  an agent's pull request, the task it fixes or the branch of the issue it is
+  part of. A pull request that names no task (most people's) has no Paths to
+  be outside of: the condition doesn't hold, and the other lines decide.
+- **Its Paths** are the task's `Paths:` line while the task is in the list
+  of tasks, or else the paths of the first claim the task was handed out
+  with, read from the claims saved in the database, so a restart or an old
+  claim doesn't lose them (a later claim to fix the pull request lists the
+  files it already changes, so the first one is used). The files its
+  agents added to their claim are read from the database too, so after a
+  restart they still count as inside. Without a database, an added file
+  counts as outside.
+- **When Mergepace can't read the task's Paths** just then (the task is no
+  longer in the list of tasks and no saved first claim can be read: there is
+  no database, the read fails, or no claim was saved; or that claim listed
+  too many paths to keep, so it covers every file; or the task has no
+  `Paths:` line), or can't read the files its agents added just then, the
+  condition holds: "Can't tell
+  which files are outside #12's Paths just now". It also holds when GitHub
+  couldn't list every changed file (over 3,000).
+- **The merge rules check lists the files** outside, up to 10, then "and N
+  more".
+
+The ready-made answers that let agents merge put this line right after
+"Security alert open". Rules you saved as lines before it existed keep exactly
+what you saved, and still show as their answer; saving them again adds it.
+Sets named by `preset:` in `.mergepace.yml`, and the default, have it at once.
+
+**`@risky`.** In a "touches" list, `@risky` stands for the risky-files list
+in force: for now that's the default list, plus the files found in your
+repository. The "Risky files" line of the presets uses it, so the line keeps
+up when that list grows. Lines you write yourself can use `@risky`, their own
+patterns, or both. `@risky` works only in "touches": Mergepace refuses it in
+"only touches", and it refuses any other pattern that starts with `@`.
+
+In **Customize your rules**, ticking **Risky files** under "it changes" saves
+`@risky`, not a copy of the list, so the line keeps following the default list
+as it grows. Ticking folders beside it adds them and never drops a pattern the
+line had. A line saved earlier with a copy of the list says "N new risky
+patterns since you saved. Add them?": **Add them** switches it to `@risky`,
+keeping every pattern it had, so it only gets stricter. It saves at once when
+nothing else on the page has changed; otherwise press **Save**. A copy you
+trimmed by hand gets the same note and stays as it is until you press the
+button. Under "it only changes", where `@risky` can't go, the box still adds
+the list as it is today.
+
+Then one outcome:
+
+- **Agent merges:** the agent may merge it now.
+- **Reviewer agent approves:** a reviewer agent approves this exact commit.
+  Any of these counts:
+  - **Through Mergepace**: the reviewer calls `approve_pr` (connector) or
+    `mergepace approve --repo owner/name --pr 42 --head <commit>` with its own
+    agent name. It counts when that agent session never claimed a task in the
+    repository, so keep reviewer sessions separate from builder sessions.
+    Through the connector, the check is by GitHub account, not by name (see
+    below). A reviewer started by a launcher gets its own approval key from
+    `start_info`, which it sends as `key` to `approve_pr`. A reviewer agent
+    you run yourself under the same GitHub account as the builders needs its
+    own reviewer key from the repository's **Team** page.
+    "Never" means in the last 180 days, which is how long Mergepace keeps
+    its activity log: a session name last used to claim a task longer ago
+    than that counts as a reviewer again. Give long-lived reviewers their
+    own name and never use it for building.
+    The start ID at the end of a name Mergepace started (`builder-a-s-7f3c`)
+    is ignored in this check: a session that claimed a task as
+    `builder-a-s-1111` can't approve as `builder-a-s-2222` or `builder-a`,
+    and the other way round.
+    One run Mergepace started is one agent, for claims as for approvals:
+    once any name ending in a start ID claims a task (`builder-s-1111aaaa`),
+    no other name ending in that start ID (`reviewer-s-1111aaaa`) can
+    approve in the repository, through any key or connector account, and
+    its earlier approvals stop counting. The refusal names the start:
+    approve from another run, not the one that built it.
+    An approval under a name that ends with the start ID of another
+    account's run is refused, and that session isn't handed the review
+    either: approve from your own session's name instead.
+    An approval through a key (an access key, or a start key, which counts
+    as the access key or CI launcher that made it) is also checked by key: a
+    key that claimed a task in the repository, under any agent name, can't
+    approve there under any name, and its earlier approvals stop counting.
+    So every start of one access key or CI launcher counts as one: when one
+    start claims a task, its sibling starts can't approve in that
+    repository. Another key of the same person isn't blocked. Approve with a
+    key that never claims tasks: a reviewer key made on the
+    repository's **Team** page, or, for a CI job, the start of a separate
+    reviewer launcher that never started builders here.
+    The connector and the server-wide access key (`MERGEPACE_API_TOKEN`) are
+    checked the same way. Through the connector, approvals belong to your
+    GitHub account, not to the agent name: once any of your connector
+    sessions has claimed a task in a repository, approvals through the
+    connector from your account don't count there, under any name, and the
+    ones it made earlier stop counting. If you run builders and reviewers
+    through one connector sign-in, a reviewer started by a launcher gets its
+    own approval key (above); for a reviewer you run yourself, make a reviewer
+    key on the repository's **Team** page. All reviewer starts of one launcher
+    count as one reviewer, so a pull request that needs two reviewer agents
+    still needs a second launcher or a person. Once the server-wide access key
+    has claimed a task in a repository, it can't approve there either.
+    It needs the server's database (the record of who claimed what, by name,
+    by key and by account); without it, these approvals don't count. Agents
+    choose their own names, so renaming a session doesn't get around this.
+    Use "People approve" when a different *person* must review it.
+  - **Only another person** (`review.other_person`, a box on the Rules tab,
+    off by default; repository admins change it): when on, an approval
+    from a person who built the pull request doesn't count. Who built it:
+    its author, and the person behind each claim of its work: the claim of
+    the task its branch or description names, and every claim on the
+    files it changes that was held from 24 hours before it was opened
+    (the longest a claim may last) until now. Claims can't overlap, so these are the
+    claims of its work, whatever the branch or description says. While
+    it's on:
+    - an approval through Mergepace doesn't count if it comes through a key
+      one of them made, or from their connector session;
+    - their own GitHub review and their `Review on` comment don't count
+      either;
+    - an approval through a key without a known maker (the server-wide
+      access key, keys made without sign-in) doesn't count, since it can't
+      say whose it is;
+    - an agent's pull request no claim leads to (by files, or by the task it
+      names when that task's claim covers one of its files), one
+      a claim through a key without a known maker leads to, or one with
+      more files than GitHub lists (3,000), has builders Mergepace can't
+      tell: no approval through Mergepace counts on it. Approve it on
+      GitHub from another person's account.
+
+    Mergepace keeps who made the key behind each claim, and the files each
+    claim covered, for this. A solo owner's second key counts while it's
+    off. Like the session check, it needs the server's database: while who
+    built a pull request can't be read, nothing is decided for it. On a
+    server without a database, Only another person decides nothing at all
+    ("Not decided: This Mergepace server runs without a database, …"): ask whoever runs
+    Mergepace to set up its database (`DATABASE_URL`), or turn Only another
+    person off on the Rules tab. The
+    same if more than 1,000 claims on its files (or 50,000 claims in all)
+    were held while it was open: open a new pull request with the work.
+    Turning it off is shown as "Looser:".
+  - A **trusted reviewer account** (listed on the Rules tab, e.g.
+    `coderabbitai[bot]`) approves the commit on GitHub. It counts as a
+    reviewer agent, never as a person. An account that isn't a bot counts
+    only while it has write access, so nobody who takes over a renamed or
+    deleted login can approve with it. On a pull request of 250 or more
+    commits, only a bot account counts (and not one that made a listed
+    commit). You pick these on the Rules tab (under Merge safety) from the
+    accounts that reviewed this repository's pull requests in the last 30
+    days, apps first, at most 20; accounts that built pull requests aren't
+    offered. Accounts already saved are always ticked. If an account isn't
+    listed, open **Type an account**. Ticking a new account is shown as
+    "Looser:" before it saves; unticking one saves at once.
+  - A comment `Review on <commit SHA>: Approve` on a line of its own, from
+    another GitHub account with write access.
+  - A person with write access approves it on GitHub.
+
+  **Every approval ends when the base branch changes.** An approval through
+  Mergepace (`approve_pr` or `mergepace approve`) counts only while the pull
+  request still merges into the branch it was approved on: point the pull
+  request at another branch and it stops counting, even with the same
+  commit, because what would merge is no longer what was reviewed. A
+  reviewer agent's approval of that commit is refused at first, with "Pull
+  request #N now merges into <branch>, not the branch you reviewed it
+  against. Review it again against <branch>, then approve it". Once the
+  reviewer has reviewed it again against the new branch, approving again
+  counts, with no new commit needed; so does a person's approval on GitHub.
+  Mergepace can't see whether the reviewer really reviewed again, so that
+  refusal is the only guard: the reviewer must review first. If the pull
+  request's history can't be read, the approval is refused too ("Try again
+  in a few minutes"). A `Review on <commit SHA>: Approve` comment counts
+  only when the pull request's history shows no change of base branch after
+  it; when Mergepace can't read that history just now, the comment doesn't
+  count until it can. Approvals made through a CI
+  launcher stop counting once that launcher is removed. Approvals made through Mergepace
+  before it kept the branch count only while the pull request merges into
+  the default branch and its history shows no base change since. An
+  approval on GitHub (a person's or a trusted reviewer account's) counts
+  only when the pull request's history shows no change of base branch at or
+  after it, even when the branch's rules don't turn on GitHub's "Dismiss
+  stale pull request approvals"; when Mergepace can't read that history
+  just now, it doesn't count until it can. So a stacked pull request that
+  GitHub points at the default branch after the pull request below it
+  merges needs approving again. When approvals are left out because the
+  history can't be read just now, a refused merge (`can_merge` and the
+  merge check) says "Not decided on approvals: Mergepace couldn't read
+  whether the base branch changed after they were given, so they don't
+  count. Try again in a minute."
+
+  **An approval can count after main is merged in** (off by default). On
+  the Rules tab, tick **An approval counts after main is merged in** (or
+  set `merge.approval_carries_over: true`). Then, when a reviewer approved
+  an earlier commit through Mergepace and the only new commits since merge
+  the base branch in, with the pull request's own changes exactly the same
+  (the same files, the same changes in each), that approval still counts
+  for the new commit, so no reviewer is started again. Tests must still
+  pass on the new commit, every other rule still applies, and Mergepace
+  merges only that exact commit. The merge check and `can_merge` say so in
+  one line: "Approved on 1a2b3c4; since then only `main` was merged in."
+  A merge that resolved a conflict, any other new commit, a rewritten
+  branch, or anything Mergepace can't read or tell means no carry-over: a
+  reviewer looks at the new commit, as with the box off. Only approvals
+  made through Mergepace carry over, not GitHub reviews or `Review on`
+  comments. Turning it on is looser, so the page lists "Looser: An
+  approval counts for a new commit that only merges the base branch in,
+  when the pull request's own changes are the same." before it saves. An
+  organization or project that locks it, or sets it "only stricter" and
+  off, keeps it off. A value Mergepace can't read counts as off.
+
+  **A pull request whose history is too long gets no approval.** Mergepace
+  reads up to 1,000 events of a pull request's history (comments, pushes,
+  label changes and the like) to see whether its base branch changed. Past
+  that it can't tell, so no new approval counts: not a `Review on`
+  comment, not on GitHub, and approving again doesn't help. An approval
+  made through Mergepace and saved with the branch it was approved on still
+  counts while the pull request merges into that branch. Open a new pull request, or have someone
+  who can bypass the branch's rules merge it by hand. A refused merge says
+  so: "Not decided on approvals: this pull request's history is too long
+  for Mergepace to tell whether its base branch changed after they were
+  given, so they don't count. Open a new pull request, or have someone who
+  can bypass the branch's rules merge it by hand."
+
+  **A pull request with more than 1,000 reviews isn't decided.** Mergepace
+  reads up to 1,000 reviews, and past that it can't read the newest ones (a
+  newer "changes requested" could be among them), so no review counts and
+  Mergepace doesn't merge it: open a new pull request, or have someone who
+  can bypass the branch's rules merge it by hand. Its merge rules check
+  fails, titled "Not decided: more than 1,000 reviews", so while the check
+  is required GitHub refuses the merge too; `can_merge` gives the same
+  reason (the API answers `409`). The same goes for a pull request whose
+  builder Mergepace can't tell (too many claims while it was open, with
+  Only another person on): "Not decided: can't tell who built it". And
+  with Only another person on, a server running without a database
+  decides nothing, since it keeps no record of who claimed what: "Not
+  decided: needs the server's database". Ask whoever runs Mergepace to
+  set up its database (`DATABASE_URL`), or turn Only another person off
+  on the Rules tab and have a person approve on GitHub. In Watch only
+  the check stays neutral, as it always is there.
+
+  **How many:** "Reviewer agents" next to the outcome asks for 1 to 5
+  different reviewers (1 when left empty). Each session name and each GitHub
+  account counts once, however many times it approves: one reviewer session
+  approving twice, or one account approving on GitHub and also commenting,
+  is still 1. An account and its own sessions through Mergepace (`rev` and
+  `rev/reviewer`) are one reviewer too: `rev` approving on GitHub, by comment
+  or as a trusted account, plus `rev/reviewer`, is 1. All connector sessions
+  of one account count as one reviewer: `rev/a` and `rev/b` are 1, and so are
+  two start IDs of one name (`rev/reviewer-s-1111` and
+  `rev/reviewer-s-2222`). One run Mergepace started is one reviewer,
+  whatever names or access keys it uses: names that end in the same start
+  ID (`reviewer-s-1111aaaa` and `reviewer-2-s-1111aaaa`) count once, even
+  through two different access keys. A renamed account is still one
+  reviewer: its approvals on GitHub and its sessions under the old login and
+  the new one count once together. Otherwise each access key still counts
+  on its own.
+
+  An approval that adds no reviewer this way (another start ID of a name
+  that already approved the commit and still counts, another name of the
+  same run, another name through the same access key, or another connector
+  session of the same account) is answered `"status": "same_reviewer"`
+  instead of `"approved"`, with `counts_with` (the earlier approval's name)
+  and a `message` saying what's needed next: if the pull request still
+  needs another reviewer agent, a session with another name, through its
+  own access key (for another name of the same run: another run, and the
+  message names the start, e.g. "the same run, start s-1111aaaa"). `mergepace approve` prints that message instead of "Approved
+  pull request …". Only earlier approvals that still count are compared: one
+  whose session has since claimed a task, or whose key's maker lost write
+  access, doesn't make the next approval "the same reviewer". When the
+  approval Mergepace keeps for your name and key is an earlier run's under
+  that name, the new approval is `same_reviewer` too, and `counts_with` names
+  that earlier approval: approve from a run under a name that hasn't approved
+  the commit yet. An approval that is taken but doesn't count now, for a
+  reason of its own (for example, its session claimed a task in this
+  repository), is answered `"status": "not_counted"` with a `message` saying
+  why. It adds no reviewer, and it isn't the same thing as `same_reviewer`:
+  no earlier approval is involved.
+
+  Each reviewer launcher is one reviewer. An approval a run makes with the
+  approval key `start_info` gave it is kept under its launcher's own name:
+  the name the run typed with the launcher's ID added (`rev/reviewer-s-1111`
+  of launcher `l-1a2b` is kept as `rev/reviewer@l-1a2b-s-1111`). Runs of
+  one launcher count as one reviewer, whatever names they type; runs of two
+  different launchers count as two, even when they type the same name. An
+  approval of that launcher's runs without the key still counts with the
+  launcher's as one reviewer.
+
+  Once a reviewer Mergepace started has approved a commit and the rule needs
+  another reviewer agent, Mergepace starts the next reviewer through another
+  reviewer launcher, if one is connected: the strong one first when the
+  pull request is risky (risky files or a security alert), otherwise the
+  standard one first. It never starts the launcher that approved again for
+  that commit, and starts each other launcher at most once for it. With no
+  other reviewer launcher, Mergepace starts no more reviewers for that
+  commit: they would count as the same reviewer. Once the base branch
+  changes, Mergepace can start one again. The repository's board says so ("#42 was approved by
+  a reviewer Mergepace started; another start would count as the same
+  reviewer: pick another account for a reviewer on the Team page."), and
+  Stuck now lists the pull request with that reason instead of "no reviewer
+  has been started". The commit then waits for another reviewer (one with its
+  own reviewer key, another GitHub account, a trusted reviewer account) or a
+  person.
+
+  So with one reviewer launcher (the usual "one routine for all roles"), a
+  rule that needs 2 or more reviewer agents (such as one for risky files)
+  can't be met by Mergepace's own starts alone: they all count as one
+  reviewer. A second reviewer launcher (a separate routine that starts only
+  reviewers, see [launchers](launchers/README.md#a-second-reviewer-launcher))
+  is one way on. Stuck now (on the repository's page and in `repo_status`) says
+  so plainly: "PR #42 needs 2 reviewer agents, but Mergepace's own starts
+  count as one, and one of them already approved it (1 so far)." When that
+  pull request isn't listed on its own yet, the board's line for it says
+  "#42 needs 2 reviewer agents, but Mergepace's own starts count as one."
+  Either way, every author gets the same fix: "Pick another account for a
+  reviewer on the Team tab, or lower the rule to 1 reviewer agent." The
+  page links the Team page and the Rules page; `repo_status` adds their
+  addresses. The agent plan counts such a pull request as one missing
+  reviewer (a gap), even when nothing else waits for a review. One
+  start still counts as one reviewer: nothing gets looser by itself.
+
+  The Set up page shows the same as a step to fix while a merge rule needs 2
+  or more reviewer agents and no other reviewer can approve here (no
+  second reviewer account, no trusted reviewer account), with links
+  to the Team page and the Rules page. It reads the merge rules as the
+  merge decision does; while they can't be read the step shows as unknown.
+  Once another reviewer can approve, the step shows as done and says what
+  counted: a second reviewer account, or a trusted reviewer account
+  (so an old account you no longer use is easy to spot).
+  Repositories whose rules need 1 reviewer agent don't see it. The Rules
+  page flags the same lines as it ("Can't be met now · Fix it" on What's on
+  now, and a hint in Customize while you edit one), see "What's on now".
+
+  **Approvals through an access key** (the API or `mergepace approve`):
+  - Making an access key needs write access to the repository, and the key
+    can approve only while the person who made it still has write access.
+  - All approvals through one access key count as **one** reviewer, whatever
+    agent names are sent with them. That reviewer is in the group of the
+    person who made the key: `rev` approving on GitHub plus `rev`'s key is
+    still 1.
+  - One person's separate keys count as separate reviewers. Give each
+    reviewer its own key.
+  - The server-wide access key (`MERGEPACE_API_TOKEN`) counts as one reviewer of
+    its own, whoever uses it. With the GitHub App the server won't start
+    with it unless `MERGEPACE_ALLOW_SHARED_TOKEN=1` is also set, and even
+    then it can't approve.
+  - An approval through an access key made after sign-in is stored as
+    `<login>/<name>` (the login of whoever made the key), so it counts
+    with that login's own GitHub approval: 1 reviewer. Only the
+    server-wide access key and access keys made without sign-in keep the bare name, and a
+    bare name never joins the GitHub account with that login. Give each
+    reviewer its own access key if they must count apart. Old approvals sent
+    with a bare name and not tied to a key no longer count.
+  - A key whose maker has lost write access, a key made before approvals were
+    tied to whoever made it, and a key made without sign-in (on a server
+    with sign-in) can't approve. The answer says what to do: "Make a new
+    access key", or ask someone with write access to make one.
+
+  The merge check and `can_merge` name each counted reviewer after
+  "Approved by": `rev/reviewer (through Mergepace)` (an account's connector
+  sessions together, like `rev/a, rev/b (through Mergepace)`), `reviewer (through an
+  access key made by rev)` (or `reviewer (through a person's access key)` when
+  the name was sent without the maker's login) or `reviewer (through the
+  server-wide access key)`. On a server
+  without sign-in, each key counts as one reviewer of its own:
+  `reviewer (through an access key made without sign-in)`.
+
+  Until enough have approved, the answer says, for example, "2 reviewer
+  agents approve (1 so far)". Use 2 on a repository where agents open pull
+  requests under the only person's account, so "People approve" can never be
+  met there: two separate reviewers must then approve, each through its own
+  key (or from its own GitHub account). Two keys of one person still count
+  twice, so give each reviewer its own key and never use it for building.
+- **People approve:** this many people with write access approve this exact
+  commit on GitHub.
+- **Don't merge:** nobody merges through Mergepace; a person can still change
+  the rules or merge by hand.
+
+Approvals never count from: the pull request's author, anyone who wrote or
+committed any commit in it (not only the latest), bots (`…[bot]`), the agent
+accounts listed in `.mergepace.yml` (`agents.authors`), or people without
+write access. Edited comments don't count either (anyone with write access
+can edit a comment). A reviewer who clicks "Update branch" becomes the
+latest commit's author, so their approval doesn't count.
+
+GitHub lists at most 250 commits of a pull request: with that many, not
+everyone who made them can be told, so no person's approval counts (open a
+smaller pull request). Trusted reviewer accounts that aren't bots don't count
+either, and a trusted bot that made one of the commits listed can't approve;
+other trusted bots still can. A commit whose author and
+committer emails link to no GitHub account can't be tied to anyone, so it
+rules nobody out; to close that gap, turn on "Require approval of the most
+recent reviewable push" in the branch's protection rule or ruleset on GitHub.
+
+Draft pull requests are never allowed until they're marked ready. When
+GitHub lists fewer files than the pull request changes (it stops at 3,000),
+"touches" holds, and "only touches" and a file limit (`max_files`) don't,
+so the rules fail closed.
+
+A pull request that moves a submodule counts as changing `.gitmodules`: a
+one-line pointer change can bring in any code, so "touches" a list naming
+`.gitmodules` holds and "only touches" doesn't. GitHub shows a submodule only
+in a file's diff; when it leaves the diff out (pictures and other binary
+files, very large changes), Mergepace looks the file up in the pull request's
+latest commit and, for a removed file, in the commit the pull request merges
+into. A removed file counts as a submodule only if it was one in that commit.
+If a commit can't be read in full, every file it can't type counts as a
+submodule (fail closed).
+
+**Careful with rules that loosen for a label or for "opened by a person":**
+anyone can open a pull request that looks like a person's: an agent can
+name its branch without the prefix, work under an account you haven't
+listed, or open it from a fork, and it can add labels too. So use a label
+or "opened by a person" only to ask for more (more approvals, or never),
+never to let a pull request merge more easily.
+
+The same goes for "opened by an agent": when Mergepace can't read which
+tasks agents claimed just now, it counts the pull request as an agent's. So
+use "opened by an agent", like "opened by a person", only to ask for more,
+never for a line that lets a pull request merge more easily than your other
+lines.
+
+## Agent checks
+
+Agents can report the checks they ran on a pull request's latest commit
+(gofmt, vet, tests…) with `report_checks` or `POST /api/v1/checks` (see
+[the connector](connector.md#agent-checks)). `can_merge` and the merge rules
+check show them: "Agent checks on 0123456789ab: `gofmt`, `vet`, `tests`
+passed, reported by `octo/builder-a`." A new push makes earlier reports stale: only
+the reports on the latest commit count.
+
+By default they are only shown. To require them, tick **Agent checks must
+pass** under **Merge safety** on the Rules tab (or set
+`merge: {agent_checks: true}`; admins only). Then, on top of what its line
+asks, a pull request merges only once at least one check was reported on its
+latest commit and every reported check passed:
+
+- none reported yet: it waits, and `can_merge` says to report them;
+- one failed: it can't merge until a fixed commit's checks pass;
+- one reported as not run here (`skipped`: the agent couldn't run it, for
+  example with no Docker in its container): it counts once CI passes on the
+  same commit (a trusted status included), as CI ran it. Until then it
+  waits, and `can_merge` says "not run here, and CI hasn't passed on this
+  commit", not to fix it. Every check not run here with no CI passing still
+  waits;
+- Mergepace can't read them (no database, or it doesn't answer): nothing
+  merges until it can.
+
+It applies to every pull request, people's too, and to every line that lets
+one merge. It never replaces CI or approvals: failing tests still block, and
+a line that needs a reviewer agent or people still needs them. Turning it off
+is looser, so the page lists "Looser: a pull request no longer needs the
+checks agents report on it to pass." before it saves. Picking an answer,
+a preset or a team on Team setup keeps it as it is.
+
+## Needs no tests
+
+Some folders hold changes no test runs on, such as `docs/` or `assets/`. A
+pull request that only changes those folders would otherwise wait forever
+for tests. **Needs no tests**, under **More** on the Rules tab, lists the
+folders whose changes may merge when no check at all ran on them within 15
+minutes of the last push. Everything else the rules ask (a reviewer agent, a
+person's approval) still applies, and a change to a risky file always needs
+tests. Mergepace treats such a pull request as one whose checks passed:
+when the rules allow it, Mergepace merges it (if it merges your agents' pull
+requests), starts a reviewer agent when the rules ask for one, and counts it
+as ready. One changed file outside the list, or any check that fails or is
+still running, keeps it waiting for tests. It is empty by default: every
+change needs tests.
+
+To add folders, open **Needs no tests**, tick them in the folder list (two
+levels show; **Show folders in …** opens deeper ones, and **Type a folder**
+is there for one that isn't listed), then press **Add**. A folder that holds
+risky files, such as `.github/`, can't be ticked and says why. Adding is
+looser, so the page lists "Looser: changes in these paths may merge with no
+tests: docs/**." first and saves only when you press **Use it**; when a save
+makes several things looser, this line comes first. **Remove** next to a
+folder is stricter: it saves at once and shows "Saved: Needs no tests:
+docs/, assets/ → docs/ · Undo". Only the repository's admins can change the
+list. Picking an answer, saving under **Merge safety** or saving in
+**Customize your rules** keeps it as it is.
+
+The server's minimum decides which folders can count at all: by default it
+lists none, so the list changes nothing until whoever runs the server adds
+folders to `needs_no_tests` under `lock.merge.floor`, and the fold says so.
+In `.mergepace.yml` the list is `merge.needs_no_tests` ([settings
+file](guide/reference/settings-file.md)).
+
+## Trying it
+
+**Try it on a pull request** (under **What's on now** on the Rules tab) shows which rule matches a pull
+request, what it needs, and whether it can be merged now. Its answer is the
+one agents get from `can_merge`: while the repository is paused, its mode is
+Watch only or Hand out work, tests fail on main, merging is stopped after a
+bad merge, the merges-per-hour limit is reached, or changes were asked, it
+says the pull request can't be merged yet and why, even when the rules alone
+would allow it.
+
+Changes are asked on a commit by a review asking for changes, or by an
+unedited comment from an account with write access with the line
+`Review on <commit SHA>: Request changes` on a line of its own. That line
+may also start with one word before "review", as a second reviewer may
+write it (`Second review on <commit SHA>: Request changes`); it holds the
+pull request the same way, and Mergepace starts a builder to fix it.
+Only a request for changes is read that way: an approval is only ever the
+exact `Review on <commit SHA>: Approve` line.
+
+Outside **Full**, the answer always stays "can't be merged yet". When the
+rules alone would allow the pull request (and it isn't paused), it says that first: "Mergepace is
+watching: the rules would allow this." in Watch only, "The rules would allow
+this." in Hand out work (people merge it). While the mode can't be read, it
+adds neither.
+
+## How agents use it
+
+The default instructions agents get with each task say: open the pull
+request, wait for CI, then ask Mergepace, and merge only if allowed, and
+only the exact commit the answer names (`head`; `merge_with` shows how, e.g.
+`gh pr merge 42 --squash --match-head-commit <head>`, with a merge method the
+repository allows), so a later push can't
+slip in. A "not yet" answer is reused for 30 seconds; a "yes" is always read
+fresh.
+
+- Connector: `can_merge` with the pull request number, and optionally the
+  session's `agent` name.
+- Command line: `mergepace can-merge --repo owner/name --pr 42` (exit 0 when
+  allowed, 3 when not yet); `--agent` (default `MERGEPACE_AGENT`) is optional.
+- API: `POST /api/v1/can-merge` with `{"repo": "owner/name", "pr": 42}`, and
+  optionally `"agent": "builder-1"`.
+
+The `agent` name changes nothing in the answer: it only records who asked,
+so the stats can count the pull request for that agent.
+
+## Enforcing them: the merge rules check
+
+With the GitHub App given **Checks: read and write**, Mergepace posts a check
+named **Mergepace merge rules** on each open pull request's latest commit. It
+updates it when the pull request, its reviews, its comments, its CI or the
+repository's security alerts change, and when you save the rules. Every 15
+minutes it also looks again at pull requests whose check is green or waiting
+(up to 200), and when the server starts it looks at the open pull requests of
+the installed repositories (up to 50), which catches what no event reports (a
+reviewer losing write access, a delivery missed while the server was down). If
+GitHub can't be read, it tries again after 30 seconds, then longer.
+
+When Mergepace has a public address, the check's **Details** link opens the
+pull request's why page (what happened to it, and why it can or can't merge),
+and the check's text has a "Why:" line with the same link before the "See or
+change the rules" line. Pull requests that are already open get the link the
+next time their check is posted; Mergepace doesn't post them again just for it.
+
+When a change can change what may merge (the merge rules, risky files,
+reviewers, how agents are told apart, a lock, a repository moved into or out
+of a project, a project deleted), Mergepace first turns each **Success** it
+posted there to **In progress**, titled "The rules changed, checking again",
+so nothing merges on the old answer; then it checks each open pull request
+there again (up to 1,000 a repository), those it turned to **In progress**
+first, as fast as GitHub allows. A change to an organization's settings
+does this for each of its repositories, and so does deleting an
+organization's data (its repositories' and projects' settings go with it). While GitHub refuses or limits the
+check, the **Success** results stay as they are until it can post again.
+
+Mergepace notes each **Success** in the database before it posts it (if the
+database can't be reached, it posts nothing new and tries again), and notes
+the change with the save. So whichever server copy posted a result, and after
+a restart, the change still finds it, and a change left halfway is finished
+by any copy within a few minutes. A change counts as done only once every
+pull request it queued has been checked again, so when a server stops first
+(a deploy), another copy checks them all again, people's pull requests as
+well as agents'. Each
+copy also looks every minute for a **Success** decided on settings
+older than those in force, and checks that pull request again.
+
+- **Success:** the rules allow merging it now.
+- **In progress:** it waits (for CI to finish, approvals, or a ready-for-review
+  draft). The title says for what.
+- **Failure:** the rules don't allow merging it. When CI is what stands in
+  the way first, the title says so: "CI failed: fix it or run it again".
+
+### Principles on the check
+
+When the repository has [principles](agent-rules.md#principles-rules-that-are-checked),
+the check lists each one that isn't Advise, one line each, under
+**Principles**, whether a rule or the reviewer checks it:
+
+- ✓ **Tests with code**: it passes, or says "not touched" when none of the
+  files it looks at changed.
+- ⚠ **Small pull requests: 812 lines (most 400)**: a **Warn** principle
+  fails. The line shows; the merge goes ahead.
+- ✗ **Outside calls through internal/integration: `net/http` added in
+  internal/web/foo.go:12**: a **Block merge** or **Send back** principle
+  fails. The check is **Failure** ("A principle fails: …") and Mergepace
+  doesn't merge that commit. Push a commit that passes.
+- … **Clean code: waiting for review**: a principle the reviewer checks
+  has no answer on this commit yet. A **Block merge** or **Send back** one
+  keeps the commit from merging until a review answers it, and keeps the
+  check **In progress**; a **Warn** one only shows.
+
+A principle checked both by a rule and by the reviewer fails if either
+fails.
+
+#### Which files count as code and tests
+
+"Code without tests" finds the repository's code and test files from its
+default branch, never from a pull request's own commits: `**/*.go` and
+`**/*_test.go`, `**/*.ts` and `**/*.test.ts`, `**/test_*.py`, and so on. The
+first time, it uses everything it finds. After that:
+
+- A new kind of code file (say the repository adds Python) counts at once:
+  changing one needs a test too.
+- A new kind of test file (say `*.spec.js` files appear) doesn't count until
+  an admin accepts it, because counting more files as tests could let a pull
+  request through that failed before. Until then the check's line says so:
+  "web/b.js changed and no test file did (web/b.spec.js is a new kind of test
+  file, `**/*.spec.js`, that counts once an admin accepts it)". It shows in
+  **Needs you** on Today (and on All repositories) as "Looser: New test
+  files found: `**/*.spec.js`. Accept to count them as tests." An admin
+  presses **Accept** to count them from then on (Mergepace records who and
+  when, shows it under What happened and checks the open pull
+  requests again), or **Ignore** to keep them out and not be asked again.
+
+Mergepace keeps what counts in its database, so a restart or another server
+copy uses the same files and doesn't treat a kind it already found as new.
+If that can't be read, it uses what it read last; with nothing read, "Code
+without tests" fails.
+
+#### Reviewer answers
+
+A reviewer answers the principles it checks in its verdict comment on the
+commit, one line each after the "Review on <SHA>: Approve" (or "Request
+changes") line:
+
+```text
+Review on 0123abcd…: Approve
+Principle repo:p2: Pass
+Principle repo:p3: Fail: internal/web/foo.go:12 names a variable x
+```
+
+A reviewer agent that approves through `approve_pr` or `POST /api/v1/approve`
+sends the same answers there instead, as `principles`: one `{"id", "result", "reason"}` each, with
+`result` `pass` or `fail` (see the
+[agent tools](guide/reference/agent-tools-and-api.md)). Mergepace keeps them
+with the approval, so they need no comment and count after a restart and on
+every server copy. They are taken once per commit: approving the same commit
+again keeps the first answers.
+
+The ids come from `can_merge`'s `principles` list, which names the
+principles the reviewer checks on that pull request (those whose files it
+changes). Mergepace reads these lines and answers as facts, like the verdict
+line:
+
+- Only from a verdict comment that counts for the merge: written on the
+  pull request's latest commit, not edited, by an account with write access
+  that didn't open or make commits in the pull request, after its base
+  branch last changed. Lines from anyone else are ignored.
+- Only from an approval through `approve_pr` or `POST /api/v1/approve` that
+  counts for the merge, as
+  Mergepace counts reviewer agents' approvals: an approval that doesn't
+  count (its session or key claimed a task here, its key was cancelled, it
+  was given on another base branch) adds no answer.
+- A newer commit starts again: answers on an earlier commit don't count.
+- A review that answers no principle (a plain "Review on <SHA>: Approve",
+  or an approval through `approve_pr` or `POST /api/v1/approve` without
+  `principles`) leaves them
+  waiting for review.
+- Once a review answers one, each principle it doesn't answer fails.
+- Any review that fails a principle fails it, even when another passes it.
+- The reason is the reviewer's own words: shown on the check as written,
+  on one line, never read as instructions.
+- On a public repository, lines for organization and project principles
+  are ignored, so their ids and reasons are never published: those are
+  answered only through `approve_pr` or `POST /api/v1/approve`, and wait for
+  review until one is.
+
+Mergepace decides them from facts only: the commit's changed files, their
+line counts and the lines they add, read when the pull request gets a new
+commit or the principles change (saving principles checks the open pull
+requests again). It keeps only each principle's result, why, and the file and
+line it points at, in its database, so after a restart, or on another server
+copy, it reads nothing again. It keeps the reviewers' answers on the latest
+commit the same way (each principle's result and who failed it, with their
+reason), so [Let it merge](#let-it-merge) and [Send back](#send-back) work
+from them after a restart too; a newer commit, or a change to a
+reviewer-checked principle, starts again. It never keeps, logs or shows the changed text
+itself (a matched line may hold a secret): a match shows as its file and line,
+with the text the principle looks for when that is plain text.
+
+When something can't be read, the principle fails rather than passes:
+
+- If the changes, or the comments with the reviewers' answers, can't be
+  read, the check isn't posted, and Mergepace tries again shortly (nothing
+  merges meanwhile).
+- A file whose changes GitHub cut off (a very large diff) fails a "line
+  added" principle; over 5,000 added lines or 300 files it fails as "Too big
+  to check".
+- With more than 300 changed files, a lines principle fails: Mergepace reads
+  line counts for the first 300 files only.
+- "Code without tests" fails while neither the repository's files nor the
+  code and test files Mergepace found there before can be read.
+- If the principles themselves can't be read, the check waits ("Waiting: the
+  rules for agents couldn't be read just now") and nothing merges.
+
+Under **Watch only** the check stays **Neutral** and its title says what
+Mergepace would do ("it would hold this change"), with the same lines. On a
+public repository, principles from an organization or a project show only
+as a count ("3 principles from organization acme: 2 pass, 1 fails"), with no
+titles or reasons.
+
+`can_merge` applies the principles as the check does: a failing or
+unanswered **Block merge** or **Send back** principle, or principles that
+can't be read just now, make it answer not allowed, saying why, and its
+`principles` list gives each one's result.
+
+To have GitHub itself refuse the merge of a commit a Block-merge principle
+fails, make the check required (below).
+
+#### Send back
+
+When a **Send back** principle fails on a pull request's latest commit,
+Mergepace starts a builder for it the same way it does when a review asks for
+changes (same tier as the pull request's task, strong for risky files). The
+start says which principle fails and where (file and line, never the matched
+text) and tells the builder to ask `can_merge`, which lists every principle's
+result; the principle's own text comes with the rules for agents. The pull
+request waits until a newer commit passes, the way a newer Approve clears a
+request for changes.
+
+- One builder per commit: the same commit failing the same principles is one
+  round. A builder that stops without pushing a fix is tried once more, as
+  for a review; a builder is never started while another is on its way to the
+  pull request.
+- At most **Most review rounds** rounds per pull request (Team › How much ›
+  More limits; 3 unless you change it). After that no builder is started for
+  it: `repo_status`'s `stuck` (kind `send_back_rounds`) says "Tests with
+  code failed 4 times on #812." with what to do: open the pull request and
+  its merge rules check, then fix it yourself or close it. On Today it shows
+  in Needs you only to the admins who may let it merge, with **Let it merge**
+  (below). A newer commit that passes ends it.
+- A pull request a review already asks changes on gets that review's builder
+  only: it sees the failing principles on the check too.
+- A reviewer's reason is outside text: the builder is told only that a review
+  fails the principle; the check shows the reason.
+- Nothing starts when Mergepace can't tell how many rounds the pull request
+  already had (fail closed), when its task waits for an answer, or under
+  **Watch only**.
+- On a public repository, an organization's or a project's principle is named
+  only by where it is from.
+
+#### Let it merge
+
+Sometimes a principle fails for a good reason: the test can't be written yet,
+or the rule doesn't fit this one change. **Let it merge** lets one commit of
+one pull request merge although one principle fails on it:
+
+- Today › Needs you lists each **Block merge** principle failing on an open
+  pull request's latest commit ("No secrets added fails on #812: …"),
+  whether a rule or a reviewer failed it ("Clean code fails on #812: the
+  review by octo fails it: `…`"), and
+  each **Send back** principle whose builders were already sent back **Most
+  review rounds** times ("Tests with code failed 3 times on #812."). The
+  first button opens the pull request (**Look at it**); **Let it merge** is
+  folded under it.
+- **Let it merge** says first what gets looser ("Looser: #812 can merge at
+  commit 4f2a9c1 although “Tests with code” fails on it.") and saves only
+  when you confirm.
+- It covers that principle on that commit only. A newer commit is checked
+  again, and another failing principle still holds the pull request. The
+  principle itself doesn't change, and the merge rules, CI and reviews
+  decide the pull request as usual.
+- Only an admin of the level that set the principle may give it: a repository's
+  admins for its own principles, the organization's admins for an
+  organization's or a project's, whoever runs the server for the server's. A
+  repository's admins may also give an organization's, a project's or the
+  server's principle that their own stricter setting made block, but only when
+  that principle wouldn't block without the setting. When the principle already
+  blocks where it was set, only an admin of that level may give it, and the
+  button says so. Only they see the item. Without sign-in with GitHub, everyone who can open the page may for
+  the repository's and the server's principles, and nobody for an
+  organization's or a project's. Anyone else is told who can, and nothing is
+  saved.
+- The merge rules check then shows the line as "⚠ Tests with code: let merge
+  on this commit by octo (a newer commit is checked again)", `can_merge`
+  gives its result as `waived`, and no builder is sent back for it.
+- Each one shows in Rules › Recent changes and in the Report's changes (as a
+  looser change): who, when, which principle and which commit ("Let it merge: “Tests with code” on #812
+  at commit 4f2a9c1").
+- It needs a database (`DATABASE_URL`): every server copy and a restart see
+  the same ones. A repository keeps its latest 2,000; past that the oldest
+  go, and that commit is held again.
+
+Before Mergepace starts a builder to fix failing CI, it reads that commit's CI
+again. It starts none while a GitHub Actions run on the commit is queued,
+running, or *waiting*. A run that waits for someone to approve a deployment
+therefore holds the fixer until it is approved, or until GitHub times it out:
+approve it (or cancel it) to let the fix start. It starts none either when
+CI failed only in a clean-up step, with every other step passed: there is no
+code to fix, so run the failed job again and check the runner (its disk). A
+clean-up step is `Complete job`, or a `Post …` step GitHub adds after an
+earlier step of the same job (`Post Run actions/setup-go` after
+`Run actions/setup-go`). Such a pull request shows in **Stuck now** as "CI on … failed … only in a clean-up step", with the fix to run the failed job again. A step your workflow itself names `Post …` (say
+`Post coverage`) is an ordinary step, so its failure starts a builder. It
+starts none when no job of the failed run got a runner (no runner name, no
+steps run: GitHub-hosted runners blocked by payments or the spending limit,
+or no self-hosted runner online): the tests never ran, so there is no code to
+fix. That pull request shows in **Stuck now** as "CI didn't run on …", with
+the next step: fix the runner or billing (Settings → Billing on GitHub, or
+bring your runner online), then run the failed run again. It starts none
+either when every failed check is from another app (not GitHub Actions: a
+website preview such as Cloudflare Pages, a linter app) and none of them is a
+required check of the pull request's base branch (by a ruleset or by branch
+protection): an agent can't fix those. That pull request shows in **Stuck
+now** as "A check from … failed on …", with the next step for a person: open
+the failed check, then fix what it reports or run it again. The check still
+counts as failing for the merge rules, as before. A check from another app
+that is still running 30 minutes after the repository's own CI finished shows
+in **Stuck now** as "A check from … has been running …"; it still counts as
+pending for the merge rules. Any other failure starts a
+builder: a failed GitHub Actions check, a failed required check, a commit
+status that isn't green, a check from an app GitHub doesn't name, steps
+Mergepace can't read, or required checks it can't read.
+
+The name **Mergepace merge rules** is reserved for this check: don't give
+a CI job or another app's check that name. Mergepace never counts its own
+check as CI. With the app set, a check of that name from anything else
+still counts (a failing one blocks the merge); without it, Mergepace can't
+tell whose a check of that name is, so it leaves every one of them out.
+
+The easy way: on the **Rules** tab, a repository admin clicks
+**Require Mergepace's check**. Mergepace adds a GitHub ruleset on the default branch
+that requires the check from the Mergepace app only. It needs the app to have
+**Administration: read and write**; without it, or when GitHub's plan doesn't
+offer required checks (private repositories on the free plan), the page says
+so and shows the steps below. The page also shows whether the check is
+already required, and warns when it's required but not tied to the app (or
+tied to another app). The button needs GitHub sign-in on the server (so
+Mergepace knows you're an admin); if a ruleset named `Mergepace merge rules`
+already exists, it fixes that one instead of adding another.
+
+The **Set up** page has the same button (**Require it**, or **Fix it** when the
+check is required but any app could post it), with the same outcomes, and
+**Undo** to stop requiring it (Mergepace removes only its own check from its
+own ruleset). When the plan doesn't offer required checks, Set up shows an
+info line under the done steps, with a link to the plan page. The Set up page's **Create the label**
+creates the task label in the repository: it is the only thing on Set up that
+writes to the repository's issues, and only when an admin presses it. Every
+Set up button is for the repository's admins only, checks the repository again
+right away, and is written to Mergepace's log with who pressed it.
+
+After GitHub refuses Mergepace's check, **Require it** stays refused on every
+server copy, not only on the copy that was refused, until GitHub accepts a
+post of the check. Mergepace tries again on the next open pull request; to
+try sooner, give the app **Checks: Read and write** on GitHub, then press
+**I accepted it, check again** on the refused check's card.
+
+**What required means:** by default the ruleset has no bypass, so nobody
+gets around it, admins included. Direct pushes to the repository's default
+branch are refused (changes go through pull requests), and while Mergepace is
+down, merges wait. To undo it: **Undo** on the Set up page, or GitHub → the
+repository's Settings → Rules → Rulesets → `Mergepace merge rules` → disable
+or delete.
+
+**Letting admins merge by hand while Mergepace is down** (off by default):
+tick **Let admins merge by hand if Mergepace is down** next to **Require it** (or
+**Fix it**, when the check is required but any app could post it), or press **Add an admin bypass** on the Set up page once the
+check is required. Ticking the box shows the line it makes looser ("Looser:
+repository admins can merge without Mergepace's check."), and the press
+counts only with that line on the page. Mergepace then lets the repository
+admin role bypass its own ruleset for merging pull requests only: pushing
+straight to the default branch stays refused for everyone. If the ruleset
+already let admins get around it for any change, ticking the choice narrows
+that to merging pull requests: admins can't push to the default branch
+directly any more. If GitHub can't keep the bypass to pull requests,
+Mergepace puts the rule back as it was and says nothing was changed (when
+admins could already push directly, they still can, and the page says how to
+remove that). When GitHub can't be reached midway, Mergepace reads the rule
+back and puts it back as it was too, so pressing again is safe. Careful: agents often run under a person's account, so
+an agent running under an admin's account could use the bypass to merge a
+pull request without Mergepace's check. To remove it: GitHub → Settings →
+Rules → Rulesets → `Mergepace merge rules` → remove the Repository admin
+bypass.
+
+By hand: make it a **required check** on the repository's default branch (GitHub → the
+repository's Settings → Rules, or Branches → branch protection → "Require
+status checks to pass" → add `Mergepace merge rules`), and **pick the
+Mergepace GitHub App as the check's source**. Pinned to the app, nothing else
+(a workflow job or a commit status with the same name, which an agent could
+add) can satisfy it. Then GitHub itself refuses any merge the rules don't
+allow, whether an agent or a person tries it. Until then, agents follow the
+rules because their instructions say so.
+
+If GitHub refuses the check (the app lacks the permission), the Merge rules
+page says so, and Mergepace tries again 10 minutes later.
+
+Each check reads the pull request from GitHub again (about 10 to 75 requests,
+from the app installation's 5,000 an hour). A very busy repository uses a
+real part of that; the server log shows each check posted.
+
+### Set up changes Mergepace opens
+
+A pull request from a `mergepace/` branch (for example
+`mergepace/usage-report`, opened when you press **Add the usage report** on
+the Set up page) is a change to your setup that a person merges. Whatever
+the rules say, it needs at least 1 person's approval (more if the rules ask
+for more), and Mergepace never merges it itself, even when its branch or
+account is on the agent lists above.
+
+### Agent rules, `.mergepace.yml` or CI from a task nobody allowed
+
+With Agents decide (agents may write tasks themselves), an agent's pull
+request for a task that no person allowed, and that adds, changes or removes
+agent rules (`AGENTS.md`, `CLAUDE.md`, `.claude/` and the like, in any
+folder), `.mcp.json`, `.mergepace.yml` or CI files (`.github/` and the like),
+needs a person: whatever the rules say, at least 1 person's approval (more
+if the rules ask for more). The check names the files ("Needs a person").
+These are the same files a task is held for before it is handed out (see
+[Tasks held for a person](tasks.md)). If not every changed file could be
+listed, it counts as touching one.
+
+The pull request shows under **Needs you** on the repository's Today tab.
+Press **Allow** there (you need write access and sign-in with GitHub), and
+its task counts as allowed for its current `Paths:` line: the pull request is
+decided by the rules as usual. If it shouldn't change those files, close it
+on GitHub. An agent's pull request that names no task Mergepace can find
+(no "Fixes #N", only "Part of #N", or a task that isn't open) needs a
+person too, since there is no task to allow: its check says to approve it
+on GitHub, and it shows under **Needs you** with no **Allow** button. Approve it on GitHub if it should change those
+files, or close it. A task allowed before it was handed out, a person's
+pull request, or one that changes none of these files, is decided by the
+rules as before. An allow Mergepace can't read counts as none. With Ask a
+person nothing changes.
+
+## Mergepace merges
+
+When the rules allow an agent's pull request, Mergepace merges it: nobody
+has to press the button, and an agent whose own tool refuses to merge
+doesn't leave it waiting. It is on by default (decided 5 Nov 2026). Each
+repository can turn it off on its **Rules** page (under **Set for you**,
+the "Mergepace merges" switch; turning it back on lists what gets looser
+first and waits for **Use it**),
+and a server can turn it off for all its repositories with
+`merging: {enabled: false}` in its `.mergepace.yml`; a repository can't
+turn it back on there.
+
+- It merges only pull requests from an agent branch (`agents.branch_prefixes`,
+  e.g. `claude/…`) or an account in `agents.authors`, never from a fork. It also merges a
+  pull request on any other branch (not from a fork) when one of its tasks was
+  claimed through Mergepace with a key made by the pull request's own author.
+  A pull request Mergepace's own GitHub App wrote counts too, but only one Mergepace
+  opened itself for a hand-off (`handoff.open_pull_request`): a builder pushed its task's
+  own branch and gave its claim back with it. No token Mergepace gives a builder can open
+  a pull request. You don't need to add the App's account to `agents.authors`. Anything else the App writes, such as a revert or a setup change on a
+  `mergepace/` branch, never counts: a person merges those.
+  Other apps' bots (Renovate, GitHub Actions …) count as agents for the
+  rules, but Mergepace doesn't merge their pull requests, and never a
+  person's.
+- It merges only pull requests for a task an agent claimed through
+  Mergepace (`next_task` or `claim_task`): the issue the pull request
+  closes ("Closes #12"), or its branch's name, must have been claimed,
+  as the recent activity or the saved claim history shows. A branch
+  named like an agent's that nobody claimed a task for isn't merged by
+  Mergepace; the rules, `can_merge`, the stats and the board treat it
+  as before, so an agent or a person can still merge it when the rules
+  allow. Keep the rules for risky files strict (people approve) if that
+  matters.
+- A claim among the server's recent events (the repository's newest
+  200 events, a limit by count, brought back after a restart when there
+  is a database) is enough, with or without a database. For a claim no
+  longer among them, Mergepace needs the saved claim history: without
+  it (no database, or it can't be read just now), Mergepace doesn't
+  merge; the server logs it at most once a minute per repository, and
+  the next check tries again.
+- It merges only when the decision says "allowed", CI passed on the head
+  commit and the pull request isn't a draft, and only that exact commit:
+  if anything is pushed after the decision, GitHub refuses the merge and
+  the next check decides again. The decision is read fresh just before
+  merging, but an approval withdrawn or a label added in those few
+  seconds isn't seen, as for an agent merging on `can_merge`'s answer.
+- It posts the merge rules check first, so a required check is green.
+- It squashes, as `can_merge` tells agents to; it uses a merge commit, then
+  rebase, when the repository doesn't allow squashing.
+- If GitHub doesn't merge it (conflicts, branch protection, a newer push),
+  it tries that commit again at most every 10 minutes, with the next check.
+  The first "not mergeable" for a commit is usually GitHub still working it
+  out right after a push, so that one is tried again after a minute.
+  "Base branch was modified" means another merge landed a moment ago: that
+  is tried again within seconds (after 2, 5 and 10 seconds), and only waits
+  for the next check if all three fail.
+- It needs the GitHub App's Contents and Pull requests permissions to be
+  "Read and write" ([github-app.md](github-app.md)). An installation made
+  before merging was added has Contents: read only: change the app's
+  permissions, then accept the new permissions on each installation
+  (GitHub asks the account's owner). Without them nothing is merged, the
+  server logs what to give, the repository's merges wait 30 minutes
+  before trying again, and by then the board lists the pull request as
+  stuck.
+- **Use the defaults** (on the Rules page, under **More**) clears a repository's "off", so
+  merging follows the server again. Changes not saved yet under
+  **Merge safety** stay on the page: **Save**
+  keeps them.
+
+Agents may still merge themselves, as the task texts say: merging the same
+commit twice changes nothing.
+
+### Why a pull request merged
+
+Every merge, by Mergepace, an agent or a person, shows on the repository's
+**Report** under **Everything that happened** (also under its **Merged**
+and **Changes and actions** filters) as one sentence, for example
+"#12 merged at a1b2c3d by Mergepace: Docs (reviewer agent approves), CI
+passed, 1 approval (octo)". It says:
+
+- the commit that was merged;
+- who merged it: Mergepace, an agent, or the person (by their login);
+- the rule that allowed it, as Mergepace last decided for that commit, or
+  "outside Mergepace's rules" when no decision of Mergepace's allowed it
+  (a person merged it anyway);
+- the approvals that counted for that commit, by login, or by login and
+  agent name (`octo/reviewer-a`) for a reviewer agent.
+
+It is kept for 400 days, like the record of settings changes, so the
+approvals behind a merge still show after Mergepace forgets the approvals
+themselves (after 30 days). Mergepace writes it from what it already
+knows when GitHub tells it about the merge, without asking GitHub again:
+what it can't tell (for example the rule, when the server restarted between
+its decision and the merge) says "isn't known" rather than a guess. After
+such a restart, a merge Mergepace made can show as made by an agent or a
+person instead.
+
+### How many pull requests Mergepace merges an hour
+
+Mergepace merges at most 30 agent pull requests an hour in each
+repository (`merge.max_per_hour`, from 1 to 1,000). Once that many merged
+in the last hour, Mergepace's own merges and agents' `can_merge` answers
+wait until the hour has room. The fix for main isn't held: while tests fail
+on main, the pull request of the claimed fix-main task (or the revert
+Mergepace opened by itself, below) merges even when the hour is full (it
+still counts). While an open agent pull request waits only
+for that (the merge rules allow it, it isn't a draft, its tests pass and
+no changes are asked on it), the repository's **Today** tab says "Merges
+wait: N merged in the last hour". People's pull requests are neither held
+nor counted.
+
+When merging can start again (main is green again, merging resumes after a
+stop, or the hour has room), Mergepace checks the pull requests it held
+again with the one that blocks the most tasks first: the pull request whose
+files the most free tasks wait for. Ones that block the same number (or none)
+go oldest held first, as before. With the merge queue on, that pull request
+is the first one added to it. If Mergepace can't tell which pull requests
+block tasks just then, every one goes oldest held first. Every pull request
+still passes every check, and the hour's limit still applies.
+
+A merge counts as a person's only when Mergepace knew it was one when it
+happened. A merge it couldn't tell (the repository's settings couldn't be
+read just then, or it was recorded by an older Mergepace) counts as an
+agent's, both here and for the stop after a bad merge below, so neither
+lets more through than it should.
+
+The count is shared: every copy of the Mergepace server counts the agent
+merges recorded in the database, from every copy, within about 4 seconds.
+Mergepace's own merges count at once, even before their event is read back.
+With the database set up, a copy that can't read the other copies' merges
+doesn't merge at all; it answers "not now" until it can. Without a database,
+run one copy: its count is kept in its memory, so a restart can lower it.
+
+### When Mergepace stops merging after a bad merge
+
+If tests start failing on main within 30 minutes after an agent's pull
+request merged, Mergepace stops its own merging in that repository
+(`merge.stop_after_break`). By default it merges again by itself once main
+has been green for 30 minutes; with `until_person` it waits for a person.
+
+The **Today** and the **Rules** tab then show "Mergepace stopped
+merging here", with the pull request whose merge was followed by red main. A repository admin
+presses **Resume merging** there to end the stop at once, whichever
+setting is used. Meanwhile people with write access can still merge on
+GitHub: the stop holds only Mergepace's own merges and agents' `can_merge`
+answers, not the merge rules check.
+
+The stop never holds the fix for main: while tests fail on main, the pull
+request of the claimed fix-main task still merges once the merge rules
+allow it, as when main is red without a stop. Mergepace knows that pull
+request only from its own records (the branch it named when the fix-main
+task was claimed, also after the claim is given back), never from what a
+pull request's text or labels say. Only a claim made for the current red
+counts: one made before main last turned green belongs to an earlier
+break. When Mergepace can't tell when main last was green, only a claim
+made since main has surely been failing counts: since the earliest of the
+failing checks' unbroken runs of failures among main's latest runs (a
+check still fails when its newest runs were only cancelled or skipped;
+below its newest failure, any finished run that didn't fail, a
+cancelled or skipped one too, breaks the run of failures; or, when
+those runs have no times, since the later of Mergepace last recording
+main turning red and main's newest failure). So a fix pull request left
+open from an earlier break stays held. If a failing check passes (or
+ends any other way than failing) and then fails again, that time moves
+forward: if the fix was
+claimed before it, the fix is held too, and a person with write access
+merges it on GitHub. Every other pull request stays held. With
+`until_green`, the 30 minutes start once the fix turns main green.
+
+With **Undo the merge by itself** on (`merge.auto_revert`, see [How to undo
+a merge](guide/how-to/undo-a-merge.md#undo-by-itself)), the revert
+Mergepace opens for the merge that broke main counts as the fix for main
+too: red main, the stop and the hour's limit don't hold it, and it merges
+once the merge rules allow it (tests, reviews, risky files), like any
+change. Mergepace knows that revert only from its own records (the revert
+it saved for the commit that broke main, and its own note that it opened
+it by itself), never from a pull request's title, body or labels. A
+revert a person opened, with **Undo this merge** or on GitHub, waits like
+every other pull request.
+
+A server run without saved repository settings keeps the stop in memory
+only: the Rules tab then offers no **Resume merging**, and a restart ends
+the stop.
+
+The stop and your saved merge rules come from Mergepace's own database, so
+the Rules tab shows them at once, as What's on now, even while GitHub is
+slow, refusing reads, or has used up its limit for the hour. The rest of the
+page fills in by itself, with a line that says it is updating from GitHub;
+when the limit is the reason, it says when it resets. **Resume merging** shows once Mergepace has already checked that
+you're an admin; until then it appears when the page has loaded.
+
+Whether a red main followed an agent's merge is decided once, when
+Mergepace first sees the red: a person's merge stays a person's even if
+main stays red for hours. When the failing commit names a pull request
+and the repository has its own saved settings, a "no agent merge" is
+saved with them, so a restart or another copy of the server doesn't
+decide it again. A repository that has no saved settings of its own
+keeps following the server's settings: the decision isn't saved there
+(that would give it settings of its own), only kept in each server
+copy's memory. Wherever it is made again (after a restart, on another
+copy, or when the saved settings can't be read), a merge Mergepace can
+no longer find counts as an agent's, so merging stops rather than goes
+on. When Mergepace couldn't tell which pull request the failing commit
+came from, a "no agent merge" isn't kept: merge decisions look again
+each time, so an agent's merge it hears about late still stops merging
+at once; Today and the Rules tab may show the previous answer for up
+to 30 seconds.
+
+### Only on a fresh base
+
+A pull request's tests ran on its commits, maybe merged with main as main
+was then. When main moved since, two pull requests that each passed alone
+can break main together. So before a pull request the rules allow merges,
+Mergepace looks at what changed on its base branch (main) since then:
+
+- Main hasn't moved, or its new commits change none of the pull request's
+  folders: it merges at once.
+- Main's new commits change a folder the pull request changes too: it
+  waits. The merge rules check and `can_merge` say "Waiting: main moved
+  under this pull request" and name the commits. **Update branch** on
+  GitHub (or merge main into the branch and push) so CI runs on the merged
+  result; it merges once that passes. For an agent's pull request Mergepace
+  starts one builder to do this (once per commit, under the same limits and
+  the same **Fix merge conflicts** switch as a conflict). Turn on **Merge
+  main into an agent's pull request when only main moved** (`branch_updates`
+  in `.mergepace.yml`, off by default because it writes to your repository)
+  and Mergepace pushes the merge commit to the branch itself instead (once
+  per commit), with no builder and no wait for other pull requests' files.
+  If GitHub refuses (a conflict, or the branch moved meanwhile), one builder
+  is started, as for a conflict. In Watch only, or while starting agents is
+  paused, Mergepace doesn't update the branch either. A pull request a
+  person opened only shows the hold.
+- Mergepace brings a pull request up to date with main (a builder, or its own
+  update above) only when that is the last thing between it and merging: its
+  review is done, or the rules need none. Before the review, an update would
+  only restart the tests and delay the reviewer, who starts once tests pass on
+  the head, even if main has moved since. A real merge conflict is fixed
+  right away, review or not.
+- Approved pull requests that are behind main are brought up to date one at
+  a time, in the order they were approved. An approved pull request that has
+  waited longer than the merge wait (`target_merge_hours`, 60 minutes when unset)
+  goes before any that hasn't, whatever blocks says. The first one is updated
+  and its tests run again; the others say "Next to merge after #N" (the pull
+  request ahead of them) and wait, so each one is tested on main as it is when
+  its turn comes, and main doesn't move under several at once. Nothing about what
+  may merge changes: each pull request still needs its own checks and
+  approvals, and a real merge conflict is still fixed at once.
+- With a merge train on (the default where your code host has no merge
+  queue: see `docs/merge-queue.md`), two or more approved pull requests
+  waiting for main are not brought up to date one by one: they go into one
+  train and are tested together, and none of them is updated on its own
+  meanwhile. Only a pull request that is the only one ready is brought up to
+  date on its own. Which pull requests are ready is saved in the database, so
+  it holds across every copy of the Mergepace server and after a restart.
+  `repo_status`'s `train` line says which train runs, or why none does
+  ("only one pull request is ready", "merge trains are off", "the code host's
+  merge queue is on" …).
+- Several pull requests in one folder are ready at once: Mergepace lets one
+  through and the others say "Waiting: #N merges first". Once #N merges,
+  main moved under them, so each is updated and tested again before it
+  merges: one pull request per folder per CI run. If #N doesn't merge, the
+  others go on after 10 minutes. This holds across every copy of the
+  Mergepace server and after a restart: which pull requests went first is
+  saved in the database.
+- Mergepace can't read what changed on main, or which pull requests went
+  first: nothing merges until it can (it reads again within a minute).
+
+Because those pull requests merge in single file, Mergepace doesn't hand out
+more work in a folder than it can merge. `next_task` hands out a task only
+while every folder its `Paths:` line changes has fewer open agent pull
+requests plus claims than **Most open pull requests per folder** (2 unless
+changed; `pace.max_open_per_folder`, on the Rules page under More limits).
+A task that waits says which folder: `folder_busy: internal/web (2 open)`.
+Among the free tasks, ones whose folders have nothing open go first.
+`repo_status` lists the full folders in `busy_folders` ("internal/web: 2
+open, 6 tasks wait") and says in `held` when they are why nothing starts.
+Markdown files and images count for no folder, and a task without a `Paths:`
+line isn't held by this. Lowering the number is stricter; raising it asks
+first ("Looser:").
+
+A folder is a file's directory (in Go, its package); a `testdata` folder
+belongs to the folder above it, a file at the top level (`go.mod`,
+`package.json` …) counts as changing every folder, and Markdown files and
+images count for none. "Since then" is where the branch last took main's
+commits (the merge base of its latest commit and main): main's commits the
+branch doesn't have yet count as new, even when your CI tested the branch
+merged with a newer main, because Mergepace can't tell whether CI ran on
+the branch alone (on push) or on the merged result. It changes when the
+branch is updated with main.
+
+It applies to people's pull requests too (the
+merge rules check waits, as while tests fail on main). It never holds the
+fix for main. Mergepace updates a branch itself only when `branch_updates`
+is on and the pull request is an agent's (see above); otherwise the agent
+or a person does it. If GitHub refuses with "no permission" (403), the GitHub
+App lacks **Contents: Read and write** (see `docs/github-app.md`): Mergepace
+tries that head once, says so in the log and on the pull request's hold, and
+leaves the update to a builder or a person until you give the App the
+permission.
+
+It is on unless a repository turns it off: untick **Wait for a fresh base
+before merging** under "Slow merging down" (below). `merge.fresh_base: false`
+in the server's `.mergepace.yml` turns it off for every repository that
+doesn't set its own. Off, a pull request the
+rules allow merges without waiting for tests on the updated branch, and
+a pull request held only for it is let through on its next check.
+Turning it off is looser, so the page lists the "Looser:" line before it
+saves, and Recent changes shows who changed it. A level above that locks
+it on, or makes it "stricter", keeps it on. When Mergepace can't read the
+settings, it counts as on.
+
+### Undo the merge by itself
+
+`merge.auto_revert: true` (off by default) lets Mergepace undo a merge of
+its own that broke main: when main's tests fail on a merge Mergepace made,
+Mergepace opens a pull request that reverts it, within a minute. It's off
+unless you turn it on, because it writes to the repository. Turn it on with
+**Undo the merge by itself** under "When a merge breaks main" in "Slow
+merging down" (below), or for every repository that doesn't set its own,
+in the server's `.mergepace.yml`. Turning it on is looser, so the page lists
+the "Looser:" line ("Mergepace may open a revert pull request by itself
+when a merge breaks main") before it saves. A level above that locks it
+off, or makes it "stricter" while off, keeps it off. A value Mergepace
+can't read counts as off.
+
+Today the setting is only saved: Mergepace doesn't open a revert pull
+request yet. That comes in a later release; the stop after a bad merge
+(above) works as before either way.
+
+### Changing them on the Rules tab
+
+Under **Merge safety**, "Slow merging down" has both as choices: "Mergepace
+merges at most [N] pull requests an hour" and "When a merge breaks main"
+(stop until a person resumes it; stop until a person resumes it or main is
+green for 30 minutes; don't stop), with **Undo the merge by itself** (see
+[Undo the merge by itself](#undo-the-merge-by-itself)) and **Wait for a
+fresh base before merging** under them (see [Only on a fresh
+base](#only-on-a-fresh-base)). A lower number, a stronger stop, unticking
+the undo or ticking the fresh base saves with **Save** at the bottom of the
+page. A higher number, a weaker stop, ticking the undo or unticking the
+fresh base is looser: nothing is saved until the page has listed the "Looser:" lines and
+you pressed **Use it** (or **Keep**). Leaving a choice as it is keeps what is saved,
+so a value the repository inherits stays inherited.
+
+### For people's pull requests
+
+Mergepace doesn't merge a person's pull request: people often want to pick
+when theirs lands. The rules still judge it, and GitHub can merge it for
+them once the rules are met:
+
+1. Make the merge rules check required (**Require Mergepace's check**, above).
+2. On their pull request, the person presses **Enable auto-merge**.
+3. GitHub merges it as soon as the check turns green, that is, once the
+   rules are met (approvals, CI, risky files…).
+
+Each person chooses for each pull request; nothing else needs setting up.
+
+When a rule sends a person's pull request to a reviewer agent ("Reviewer agent
+approves") and its tests have passed, Mergepace starts a reviewer for it, as
+it does for an agent's pull request: the same limits, and one reviewer for
+each commit. The Team tab counts it under reviewers, so it never says
+nothing waits for a review while one does. Only the review is started:
+Mergepace still doesn't merge the pull request. A draft, a pull request from
+a fork, and a pull request whose rule asks for something else get no reviewer.
+
+## In `.mergepace.yml`
+
+The server's defaults can be set in its `.mergepace.yml`:
+
+```yaml
+merge:
+  preset: people_approve
+```
+
+(`people_approve`, `small_changes`, `tests_pass` or `only_docs`; the older
+`people_only`, `low_risk` and `agents_green` still work, as above.)
+
+or in full:
+
+```yaml
+merge:
+  rules:
+    - name: Docs
+      when: {only_in: ["docs/**", "**/*.md"], max_lines: 300}
+      then: {kind: agent_merges}
+  default: {kind: people, people: 1}
+```
+
+Kinds: `agent_merges`, `reviewer_agent` (with `reviewers: N`, 1 to 5; 0 or
+left out means 1), `people` (with `people: N`), `never`. For example
+`then: {kind: reviewer_agent, reviewers: 2}`. This `reviewers` (inside an
+outcome) is a count; the list `merge: {reviewers: [...]}` at the top of
+`merge` names the trusted reviewer accounts. They are different settings.
+Conditions: `touches`, `only_in`, `labels`, `max_lines`, `max_files`,
+`ci` (`passing` / `not_passing`), `alerts` (`none` / `some`), `opened_by`
+(`agent` / `person`), `outside_paths` (`true`).
+
+`agent_checks: true` under `merge:` (with a preset, rules or alone) makes
+every pull request need the checks agents report to pass ([agent
+checks](#agent-checks)). Off by default.
+
+`needs_no_tests: [docs/**]` under `merge:` lists the folders whose changes
+may merge with no tests ([Needs no tests](#needs-no-tests)). Empty by
+default.
+
+## The server's minimum: failing tests block every merge
+
+Every server has a minimum that each repository's rules are decided with:
+**failing tests block every merge**, whatever a repository's own rules say.
+A repository whose own rules put "Risky files: the agent merges it" before
+"Tests not passing", or leave the tests line out, still can't merge while its
+tests aren't passing. Nothing needs setting up: it is on by default.
+
+A pull request may merge only if both the minimum and the repository's own
+rules allow it. When the minimum is what holds it, `can_merge` and the merge
+rules check say so: "Tests not passing" is the line, and the reason reads
+"Line 1 (Tests not passing), from this server's minimum". When both allow
+it, the repository's own line is shown.
+
+Whoever runs the server can change the minimum, or turn it off, in the
+server's `.mergepace.yml`, under `lock:`:
+
+```yaml
+lock:
+  merge:
+    mode: stricter          # open | locked | stricter
+    floor:                  # only with mode: stricter; decided with every repository's rules
+      rules:
+        - name: Tests not passing
+          when: {ci: not_passing}
+          then: {kind: never}
+      default: {kind: agent_merges}
+```
+
+- Leaving `lock:` out, or writing a `lock:` section without `merge`, keeps
+  this minimum. `mode: stricter` without a `floor` keeps it too.
+- `lock: {merge: {mode: open}}` turns it off: each repository's own rules
+  alone decide.
+- `mode: locked`: the server's own `merge:` rules are decided with every
+  repository's rules, so a repository can only add to them.
+- A `floor` takes rule lines and a default, written as the `merge:` rules
+  above (no preset), and `agent_checks: true` to make every repository
+  need [agent checks](#agent-checks) to pass. Its lines are decided with the pull request as the
+  server sees it: its risky files are the default list added to the
+  repository's, a pull request counts as an agent's when the server's
+  `agents:` or the repository's says so, and a trusted reviewer account
+  counts only when the server's `merge: {reviewers: [...]}` lists it.
+
+The other settings under `lock:` (`label`, `sources`, `agents`, `aim_hours`,
+`claim_minutes`, `instructions`, `risky_files`, `reviewers`,
+`agent_detection`, `launchers`, `start_budget`, `starts_paused`,
+`agent_rules`, `references`) each take `{mode: open | locked | stricter}`.
+They are checked when the server starts but don't change anything yet.
+`stricter` is only for settings that have a stricter direction (`agents`,
+`risky_files`, `reviewers`, `agent_detection`, `start_budget`,
+`starts_paused`); on another one the server stops with, for example,
+"lock.label can be open or locked.". A misspelt setting stops it with
+"Unknown setting under lock: "agent". Known settings: label, sources,
+agents, …", so a typo never leaves a lock out silently.

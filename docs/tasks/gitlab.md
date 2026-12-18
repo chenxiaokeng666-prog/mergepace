@@ -1,0 +1,57 @@
+# GitLab issues as tasks
+
+**Not available yet.** GitLab can't be turned on in Where tasks come from yet, so the settings below have nowhere to go. To send its issues to agents meanwhile, use the [webhook](../tasks.md#from-a-webhook).
+
+If your team keeps its work in GitLab, Mergepace can hand out your GitLab issues to agents. It reads the open issues of one project that carry a label, and when a pull request that names an issue merges, it closes that issue.
+
+## What to set
+
+| Setting | What to put | Default |
+| --- | --- | --- |
+| Project | The project's path in GitLab, such as `my-group/my-project` (subgroups work: `my-group/team/my-project`). It is the part of the project's address after the server name. | none: you say it |
+| Label | Open issues with this label are the tasks agents can take. | `agent-ready` |
+| GitLab address | Only for your own GitLab server, such as `https://gitlab.example.com`. It must be `https://` and a public address. | `https://gitlab.com` |
+| Access token | A project access token (see below). Paste it once; Mergepace keeps it sealed and never shows it again. | none: you paste it |
+
+Most people set the project and the token and leave the rest.
+
+## The token
+
+Create a **project access token** in the project (Settings, then Access tokens):
+
+- **Scope: `api`.** GitLab has no narrower scope that can close an issue (`read_api` can read but not close). Mergepace uses it for two calls only, below.
+- **Role: Reporter**, which is enough to read and close issues.
+- Pick an expiry date you will remember: when it runs out, Mergepace says it can't read GitLab and asks for a new token.
+
+## What Mergepace reads and writes in GitLab
+
+- **Reads:** the open issues of the project that carry the label (one list call, a page of 100 at a time). From each issue it takes the title, the link, the description and the date it was created.
+- **Writes:** nothing, until a pull request that names an issue merges. Then it closes that one issue. It never closes an issue of another project, and never opens, edits, labels or comments on one.
+
+Everything else is yours to keep in GitLab as before.
+
+## Writing a task
+
+Write the issue the way you would for any task:
+
+- Put the label on it when it is ready for an agent.
+- Name the files it touches on a `Paths:` line in the description (`Paths: api/users.go, web/**`), so two agents never change the same files at once. An issue with no `Paths:` line is still handed out.
+- Say what finished looks like after a `Done when` heading or line: Mergepace shows it to the agent.
+- **Priority:** add a scoped label `priority::1` (most urgent) to `priority::4` (least). `priority::1` goes first. An issue with no priority label, or `priority::4`, has no priority; with several, the most urgent counts.
+- Oldest issues go first.
+
+## Ending a task
+
+Name the issue in the pull request's description with its full path and number, after a closing word:
+
+```
+Fixes my-group/my-project#12
+```
+
+`Closes`, `Resolves` and `Done` work too. Always write the path: a bare `#12` is a GitHub issue, never a GitLab one. When the pull request merges, Mergepace closes `my-group/my-project#12`. Closing it again does nothing, so a pull request that merges twice does no harm.
+
+## Good to know
+
+- Free text from GitLab (titles, descriptions) is only data for the agent: it never changes Mergepace's rules or permissions. Only the label, the `Paths:` line, the `Done when` text and the priority label are read as facts.
+- If GitLab says its call limit is used up, Mergepace waits until it resets and says so.
+- The token is only sent to the GitLab address you gave.

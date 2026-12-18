@@ -1,0 +1,892 @@
+package levels
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/mergepace/mergepace/internal/agentrules"
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/mergerule"
+	"github.com/mergepace/mergepace/internal/settings"
+)
+
+var (
+	clientXRef = Ref{Kind: Project, ID: "0192f0a0-0000-7000-8000-000000000002", Name: "Client X"}
+	people1    = mergerule.Policy{Default: mergerule.Outcome{Kind: mergerule.People, People: 1}}
+)
+
+func linesEqual(t *testing.T, got Preview, want ...string) {
+	t.Helper()
+	if !slices.Equal(got.Lines, want) {
+		t.Errorf("lines:\n%s\nwant:\n%s", strings.Join(got.Lines, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// designMove is the design's example: fabrikam/app moves from project Client X
+// to project Mobile app.
+func designMove() Move {
+	before := Chain{
+		Org: level(orgRef, one(Merge, set(needsReviewer))),
+		Project: level(clientXRef, map[Setting]Entry{
+			Merge:      set(people1),
+			RiskyFiles: set([]string{"**/billing/**", "**/payroll/**", "**/tax/**", "**/migrations/**"}),
+			Agents:     set(AgentRange{Fewest: 1, Most: 2}),
+		}),
+		Repo: level(repoRef, map[Setting]Entry{ClaimMinutes: set(180), Instructions: set("Run make check.")}),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{
+		Agents:       set(AgentRange{Fewest: 1, Most: 3}),
+		Instructions: setLock("Read AGENTS.md.", Locked),
+	})
+	return Move{Repo: "fabrikam/app", Before: before, After: after}
+}
+
+// The design's example, in its order and words: looser lines first, then
+// the other changes, then the kept values, then the last line.
+func TestMovePreviewLooserFirst(t *testing.T) {
+	t.Parallel()
+	p, err := MovePreview(designMove(), server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		"Moving fabrikam/app from project Client X to project Mobile app changes:",
+		`Looser: "Everything else" was 1 person (from project Client X), now a reviewer agent (from organization fabrikam).`,
+		"Looser: up to 3 agents at once, instead of 2.",
+		"Looser: risky files: 3 patterns are no longer on the list (from project Client X): `**/billing/**` and 2 more.",
+		"Locked by project Mobile app: what agents are told with each task. This repository's own value is kept but won't apply.",
+		"Kept: this repository's own task time, 180 minutes.",
+		"Nothing changes until you move it.",
+	)
+	if !p.Looser {
+		t.Error("Looser is false")
+	}
+}
+
+// Moving back the other way loosens nothing: "Nothing gets looser." and
+// the other changes.
+func TestMovePreviewNothingGetsLooser(t *testing.T) {
+	t.Parallel()
+	m := designMove()
+	m.Before, m.After = m.After, m.Before
+	p, err := MovePreview(m, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Looser {
+		t.Errorf("Looser is true: %q", p.Lines)
+	}
+	if len(p.Lines) < 2 || p.Lines[1] != "Nothing gets looser." {
+		t.Fatalf("second line: %q", p.Lines)
+	}
+	for _, l := range p.Lines {
+		if strings.HasPrefix(l, "Looser:") {
+			t.Errorf("looser line %q", l)
+		}
+	}
+	for _, want := range []string{
+		"Agents at the same time: was 1 to 3 (from project Mobile app), now 1 to 2 (from project Client X).",
+		"Kept: this repository's own task time, 180 minutes.",
+		"Kept: this repository's own what agents are told with each task.",
+	} {
+		if !slices.Contains(p.Lines, want) {
+			t.Errorf("missing %q in %q", want, p.Lines)
+		}
+	}
+	// Unlocked again, the repository's own value applies: not a lock line.
+	for _, l := range p.Lines {
+		if strings.HasPrefix(l, "Locked by") {
+			t.Errorf("lock line %q", l)
+		}
+	}
+}
+
+// Moving to a project that sets nothing different changes nothing but the
+// lines that say so.
+func TestMovePreviewNoChange(t *testing.T) {
+	t.Parallel()
+	c := Chain{Org: level(orgRef, nil), Repo: level(repoRef, one(AimHours, set(4.0)))}
+	after := c
+	after.Project = level(projectRef, nil)
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: c, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		`Moving fabrikam/app from "Not in a project" to project Mobile app changes:`,
+		"Nothing gets looser.",
+		"Kept: this repository's own aim to merge within, 4 hours.",
+		"Nothing changes until you move it.",
+	)
+}
+
+// Removing a repository from a project is a move to "Not in a project":
+// the project's stricter values no longer apply.
+func TestRemovePreview(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Org: level(orgRef, nil),
+		Project: level(projectRef, map[Setting]Entry{
+			Mode:       set(settings.ModeHandOut),
+			Reviewers:  set([]string{}),
+			MaxPerHour: set(2),
+			Planner:    set(config.PlannerOff),
+		}),
+		Repo: level(repoRef, nil),
+	}
+	srv := server()
+	srv.Settings[Reviewers] = set([]string{"rev-bot"})
+	srv.Settings[Planner] = set(config.PlannerQuestions)
+	after := before
+	after.Project = nil
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		`Moving fabrikam/app from project Mobile app to "Not in a project" changes:`,
+		`Looser: an approval from rev-bot now counts as a reviewer agent's (from this server's settings).`,
+		`Looser: mode was "Hand out work" (from project Mobile app), now "Full" (from this server's settings).`,
+		`Looser: merges per hour was 2 an hour (from project Mobile app), now 30 an hour (from this server's settings).`,
+		`Looser: planner agent was "off" (from project Mobile app), now "questions" (from this server's settings).`,
+		"Nothing changes until you move it.",
+	)
+}
+
+// Deleting a project: one line for the project, then each repository's
+// lines, then the last line.
+func TestDeletePreview(t *testing.T) {
+	t.Parallel()
+	proj := level(clientXRef, map[Setting]Entry{Merge: set(people1)})
+	other := Ref{Kind: Repo, ID: "host:201", Name: "fabrikam/web"}
+	moves := []Move{
+		{Repo: "fabrikam/app", Before: Chain{Org: level(orgRef, nil), Project: proj, Repo: level(repoRef, nil)}},
+		{Repo: "fabrikam/web", Before: Chain{Org: level(orgRef, nil), Project: proj, Repo: level(other, one(Merge, set(people1)))}},
+	}
+	for i := range moves {
+		moves[i].After = moves[i].Before
+		moves[i].After.Project = nil
+	}
+	p, err := DeletePreview("Client X", moves, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		`Deleting project Client X moves its 2 repositories to "Not in a project".`,
+		"fabrikam/app changes:",
+		`Looser: new line "Outside its task's Paths" (changes files outside its task's Paths: a reviewer agent approves first) (from this server's settings); those pull requests got 1 person (from project Client X) before.`,
+		`Looser: new line "Docs" (only changes docs/** or **/*.md, at most 300 lines: the agent merges it) (from this server's settings); those pull requests got 1 person (from project Client X) before.`,
+		`Looser: "Everything else" was 1 person (from project Client X), now a reviewer agent (from this server's settings).`,
+		"fabrikam/web changes:",
+		"Nothing gets looser.",
+		"Kept: this repository's own merge rules.",
+		"Nothing changes until you delete it.",
+	)
+	if !p.Looser {
+		t.Error("Looser is false")
+	}
+	p, err = DeletePreview("Empty", nil, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p, "Deleting project Empty moves no repositories: it has none.", "Nothing changes until you delete it.")
+	p, _ = DeletePreview("Client X", moves[1:], server())
+	if p.Lines[0] != `Deleting project Client X moves its 1 repository to "Not in a project".` || p.Looser {
+		t.Errorf("one repository: %q", p.Lines)
+	}
+}
+
+// A transfer leaves the old organization's floor: the floor's rules no
+// longer decide, and that is looser. The audit entry has no last line.
+func TestTransferPreviewLeavesAFloor(t *testing.T) {
+	t.Parallel()
+	acme := Ref{Kind: Org, ID: "host:300", Name: "acme"}
+	before := Chain{
+		Org:  level(orgRef, map[Setting]Entry{Merge: setLock(needsReviewer, Stricter)}),
+		Repo: level(repoRef, one(Merge, set(agentMerges))),
+	}
+	after := Chain{Org: level(acme, nil), Repo: before.Repo}
+	p, err := TransferPreview(Move{Repo: "acme/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		"Transferring acme/app from organization fabrikam to organization acme changes:",
+		`Looser: "Everything else" was a reviewer agent (from organization fabrikam), now the agent merges it (from this repository).`,
+		"Kept: this repository's own merge rules.",
+	)
+	// Into an organization with the same floor, nothing gets looser.
+	after.Org = level(acme, map[Setting]Entry{Merge: setLock(needsReviewer, Stricter)})
+	p, err = TransferPreview(Move{Repo: "acme/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Looser || p.Lines[1] != "Nothing gets looser." {
+		t.Errorf("same floor: %q", p.Lines)
+	}
+}
+
+// A floor the move keeps still matches: the set in force alone getting
+// looser behind it is checked against every set after.
+func TestMovePreviewFloorStillDecides(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Org:     level(orgRef, map[Setting]Entry{Merge: setLock(needsReviewer, Stricter)}),
+		Project: level(clientXRef, one(Merge, set(people1))),
+		Repo:    level(repoRef, nil),
+	}
+	after := before
+	after.Project = level(projectRef, one(Merge, set(agentMerges)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Project Client X's 1 person no longer decides: looser, even though
+	// the organization's floor still needs a reviewer agent.
+	if !p.Looser || p.Lines[1] != `Looser: "Everything else" was 1 person (from project Client X), now the agent merges it (from project Mobile app).` {
+		t.Errorf("lines %q", p.Lines)
+	}
+	for _, l := range p.Lines {
+		if strings.Contains(l, "(from organization fabrikam), now") {
+			t.Errorf("the floor kept is named looser: %q", l)
+		}
+	}
+}
+
+// What each set decides with counts too: a shorter agent detection or a
+// trusted reviewer only at the new level is looser.
+func TestMovePreviewSetFacts(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Org:     level(orgRef, nil),
+		Project: level(clientXRef, map[Setting]Entry{AgentDetection: set(Detection{BranchPrefixes: []string{"bot/"}, Authors: []string{"Agent-1"}})}),
+		Repo:    level(repoRef, nil),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{Reviewers: set([]string{"rev-bot"})})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Looser: agent accounts and branch prefixes: 2 entries are no longer on the list, so their pull requests no longer count as agents' (from project Client X): `bot/` and 1 more.",
+		"Looser: an approval from rev-bot now counts as a reviewer agent's (from project Mobile app).",
+	} {
+		if !slices.Contains(p.Lines, want) {
+			t.Errorf("missing %q in\n%s", want, strings.Join(p.Lines, "\n"))
+		}
+	}
+	// Each said once.
+	seen := map[string]bool{}
+	for _, l := range p.Lines {
+		if seen[l] {
+			t.Errorf("said twice: %q", l)
+		}
+		seen[l] = true
+	}
+}
+
+// Found files turned off, and a lock that keeps the repository's own value
+// from applying but brings a looser one, are looser.
+func TestMovePreviewFoundOffAndLockedLooser(t *testing.T) {
+	t.Parallel()
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, one(StopAfterBreak, set(mergerule.StopUntilPerson)))}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{
+		RiskyFoundOff:  set([]string{"deploy/**"}),
+		StopAfterBreak: setLock(mergerule.StopOff, Locked),
+	})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := `Looser: stop after a bad merge was "` + mergerule.StopTitle(mergerule.StopUntilPerson) + `" (from this repository), now "` + mergerule.StopTitle(mergerule.StopOff) + `" (from project Mobile app).`
+	linesEqual(t, p,
+		`Moving fabrikam/app from "Not in a project" to project Mobile app changes:`,
+		"Looser: 1 found file is no longer treated as risky (from project Mobile app): `deploy/**`.",
+		stop,
+		"Locked by project Mobile app: stop after a bad merge. This repository's own value is kept but won't apply.",
+		"Nothing changes until you move it.",
+	)
+}
+
+// A setting set on one side only can't be ordered: it counts as looser.
+func TestMovePreviewUnsetCountsAsLooser(t *testing.T) {
+	t.Parallel()
+	srv := server()
+	delete(srv.Settings, Ideas)
+	before := Chain{Org: level(orgRef, nil), Project: level(clientXRef, one(Ideas, set(config.IdeasAsk))), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = nil
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Lines, `Looser: improvement ideas was "ask" (from project Client X), now not set.`) {
+		t.Errorf("lines %q", p.Lines)
+	}
+}
+
+// Merge rules on one side only: none before means nothing merged, so any
+// rules after are looser; none after is stricter.
+func TestMovePreviewMergeRulesOnOneSide(t *testing.T) {
+	t.Parallel()
+	srv := server()
+	delete(srv.Settings, Merge)
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(Merge, set(people1)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Looser || p.Lines[1] != "Looser: merge rules: none applied before, so nothing merged; now the rules from project Mobile app decide." {
+		t.Errorf("into rules: %q", p.Lines)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, srv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Looser || !slices.Contains(p.Lines, "Merge rules: none apply any more, so nothing merges.") {
+		t.Errorf("out of rules: %q", p.Lines)
+	}
+}
+
+// Merge rules the comparison can't read count as looser (fail closed).
+func TestMovePreviewUnreadableRulesAreLooser(t *testing.T) {
+	t.Parallel()
+	bad := mergerule.Policy{Default: mergerule.Outcome{Kind: "someday"}}
+	before := Chain{Org: level(orgRef, nil), Project: level(clientXRef, one(Merge, set(people1))), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(Merge, set(bad)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Looser || !strings.HasPrefix(p.Lines[1], "Looser: merge rules: the rules from project Mobile app can't be compared") {
+		t.Errorf("lines %q", p.Lines)
+	}
+}
+
+// A chain Resolve refuses gives no preview: a move is never shown as safe
+// when Mergepace can't tell.
+func TestPreviewRefusesWhatResolveRefuses(t *testing.T) {
+	t.Parallel()
+	bad := Chain{Org: level(orgRef, one(Agents, setLock("many", Locked))), Repo: level(repoRef, nil)}
+	good := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	for _, m := range []Move{{Repo: "fabrikam/app", Before: bad, After: good}, {Repo: "fabrikam/app", Before: good, After: bad}} {
+		if p, err := MovePreview(m, server()); err == nil {
+			t.Errorf("move: no error, %q", p.Lines)
+		}
+		if p, err := TransferPreview(m, server()); err == nil {
+			t.Errorf("transfer: no error, %q", p.Lines)
+		}
+		if p, err := DeletePreview("Client X", []Move{m}, server()); err == nil {
+			t.Errorf("delete: no error, %q", p.Lines)
+		}
+	}
+}
+
+// Every "Looser:" line of a move names the level each side comes from, not
+// only "was …, now …" ones: a new line, and a line that goes (#2707).
+func TestMovePreviewLooserLinesNameTheirLevels(t *testing.T) {
+	t.Parallel()
+	repoChain := func(project *Level) Chain {
+		return Chain{Org: level(orgRef, nil), Project: project, Repo: level(repoRef, nil)}
+	}
+	// A new line: the project's one-person rule becomes the server's rules.
+	p, err := MovePreview(Move{Repo: "fabrikam/app",
+		Before: repoChain(level(clientXRef, map[Setting]Entry{Merge: set(people1)})),
+		After:  repoChain(nil)}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newLine string
+	for _, l := range p.Lines {
+		if strings.HasPrefix(l, "Looser: new line") {
+			newLine = l
+		}
+	}
+	if !strings.Contains(newLine, "(from this server's settings); those pull requests got 1 person (from project Client X) before.") {
+		t.Errorf("new line: %q in\n%s", newLine, strings.Join(p.Lines, "\n"))
+	}
+	// A line that goes: the project's rules lack the server's "Risky files"
+	// line, so its pull requests can now get a looser outcome.
+	noRisky := mergerule.Default()
+	noRisky.Rules = slices.Delete(slices.Clone(noRisky.Rules), 1, 2)
+	p, err = MovePreview(Move{Repo: "fabrikam/app",
+		Before: repoChain(nil),
+		After:  repoChain(level(clientXRef, map[Setting]Entry{Merge: set(noRisky)}))}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gone string
+	for _, l := range p.Lines {
+		if strings.Contains(l, " goes;") {
+			gone = l
+		}
+	}
+	if !strings.Contains(gone, `"Risky files" (`) || !strings.Contains(gone, ") (from this server's settings) goes; those pull requests can now get: ") || !strings.HasSuffix(gone, " (from project Client X).") {
+		t.Errorf("line that goes: %q in\n%s", gone, strings.Join(p.Lines, "\n"))
+	}
+}
+
+// A trusted reviewer the new project sets is said once, with the project's
+// name, even when the merge rules in force come from another level.
+func TestMovePreviewReviewerLineOnce(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Org:     level(orgRef, nil),
+		Project: level(clientXRef, nil),
+		Repo:    level(repoRef, map[Setting]Entry{Merge: set(people1)}),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{Reviewers: set([]string{"rev-bot"})})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range p.Lines {
+		if strings.Contains(l, "rev-bot") {
+			got = append(got, l)
+		}
+	}
+	if want := []string{"Looser: an approval from rev-bot now counts as a reviewer agent's (from project Mobile app)."}; !slices.Equal(got, want) {
+		t.Errorf("reviewer lines: %q, want %q in\n%s", got, want, strings.Join(p.Lines, "\n"))
+	}
+}
+
+// A reviewer the new merge rules trust through a list set above them names
+// the level that set the list, not the level of the merge rules; and a
+// reviewer that no longer counts names the level of the list it now comes
+// from (#2707).
+func TestMovePreviewReviewerListLevel(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Org:     level(orgRef, map[Setting]Entry{Reviewers: set([]string{"rev-bot"})}),
+		Project: level(clientXRef, map[Setting]Entry{Merge: set(people1), Reviewers: set([]string{"other"})}),
+		Repo:    level(repoRef, map[Setting]Entry{Reviewers: set([]string{"mine"})}),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{Merge: set(people1)})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range p.Lines {
+		if strings.Contains(l, "rev-bot") {
+			got = append(got, l)
+		}
+	}
+	if want := []string{"Looser: an approval from rev-bot now counts as a reviewer agent's (from organization fabrikam)."}; !slices.Equal(got, want) {
+		t.Errorf("reviewer lines: %q, want %q in\n%s", got, want, strings.Join(p.Lines, "\n"))
+	}
+
+	// The repository's own list goes: its reviewer no longer counts, and the
+	// list now comes from the organization.
+	gone := before
+	gone.Repo = level(repoRef, nil)
+	gone.Project = level(clientXRef, nil)
+	before.Project = level(clientXRef, nil)
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: before, After: gone}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Stricter: an approval from mine no longer counts as a reviewer agent's (from organization fabrikam)."; !slices.Contains(p.Lines, want) {
+		t.Errorf("no %q in\n%s", want, strings.Join(p.Lines, "\n"))
+	}
+}
+
+// Moving a repository to a project with more agent starts a day, more
+// reviewers at once and no pause says each as looser, in words, naming
+// the levels: no setting's internal name on screen.
+func TestMovePreviewStartLimitsAndPause(t *testing.T) {
+	t.Parallel()
+	before := Chain{
+		Project: level(clientXRef, map[Setting]Entry{StartBudget: set(10), ReviewParallel: set(1), StartsPaused: set(true)}),
+		Repo:    level(repoRef, nil),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{StartBudget: set(50), ReviewParallel: set(3)})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Looser: reviewers at once was 1 reviewer (from project Client X), now 3 reviewers (from project Mobile app).",
+		"Looser: agent starts a day was 10 agent starts (from project Client X), now 50 agent starts (from project Mobile app).",
+		"Looser: starting agents paused was paused (from project Client X), now not paused (from this server's settings).",
+	} {
+		if !slices.Contains(p.Lines, want) {
+			t.Errorf("missing %q in:\n%s", want, strings.Join(p.Lines, "\n"))
+		}
+	}
+	for _, l := range p.Lines {
+		if strings.Contains(l, "_") {
+			t.Errorf("an internal name on screen: %q", l)
+		}
+	}
+	// Back the other way, nothing gets looser.
+	back, err := MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Looser {
+		t.Errorf("lowering and pausing counted as looser: %q", back.Lines)
+	}
+}
+
+// Raising most or fewest agents at once, or holding a task longer, is
+// looser and the preview says so; the opposite changes say nothing.
+func TestSettingLooserAgentsAndClaimMinutes(t *testing.T) {
+	t.Parallel()
+	chain := func(s Setting, v any) Chain {
+		return Chain{Project: level(projectRef, map[Setting]Entry{s: set(v)}), Repo: level(repoRef, nil)}
+	}
+	cases := []struct {
+		name   string
+		s      Setting
+		b, a   any
+		looser []string
+	}{
+		{"most up", Agents, AgentRange{Fewest: 1, Most: 3}, AgentRange{Fewest: 1, Most: 5}, []string{"Looser: up to 5 agents at once, instead of 3."}},
+		{"most down", Agents, AgentRange{Fewest: 1, Most: 5}, AgentRange{Fewest: 1, Most: 3}, nil},
+		{"fewest up", Agents, AgentRange{Fewest: 1, Most: 5}, AgentRange{Fewest: 2, Most: 5}, []string{"Looser: at least 2 agents kept working at once, instead of 1."}},
+		{"fewest down", Agents, AgentRange{Fewest: 2, Most: 5}, AgentRange{Fewest: 1, Most: 5}, nil},
+		{"hold longer", ClaimMinutes, 60, 120, []string{"Looser: a quiet agent keeps its task 120 minutes, instead of 60."}},
+		{"hold shorter", ClaimMinutes, 120, 60, nil},
+	}
+	for _, tc := range cases {
+		got, err := SettingLooser(tc.s, chain(tc.s, tc.b), chain(tc.s, tc.a), server())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !slices.Equal(got, tc.looser) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.looser)
+		}
+	}
+}
+
+// Several repositories into one project: grouped by repository, each with
+// its own "Looser:" lines first; a new project says it sets nothing.
+func TestMovesPreview(t *testing.T) {
+	t.Parallel()
+	proj := level(clientXRef, map[Setting]Entry{Merge: set(people1)})
+	other := Ref{Kind: Repo, ID: "host:201", Name: "fabrikam/web"}
+	moves := []Move{
+		{Repo: "fabrikam/app", Before: Chain{Org: level(orgRef, nil), Project: proj, Repo: level(repoRef, nil)}},
+		{Repo: "fabrikam/web", Before: Chain{Org: level(orgRef, nil), Repo: level(other, one(Merge, set(people1)))}},
+	}
+	for i := range moves {
+		moves[i].After = moves[i].Before
+		moves[i].After.Project = level(Ref{Kind: Project, Name: "Mobile app"}, nil)
+	}
+	p, err := MovesPreview("Mobile app", true, moves, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(p.Lines, "\n")
+	for _, want := range []string{
+		"Making project Mobile app with 2 repositories changes:",
+		"A new project sets nothing, so its repositories keep the organization's values until something is set on it.",
+		`fabrikam/app (now in project Client X) changes:`,
+		`fabrikam/web (now in "Not in a project") changes:`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if !p.Looser || !strings.Contains(got, "Looser:") {
+		t.Errorf("leaving Client X's one-person rule should be looser:\n%s", got)
+	}
+	if i, j := strings.Index(got, "fabrikam/app (now"), strings.Index(got, "Looser:"); j < i {
+		t.Errorf("Looser lines come under their repository:\n%s", got)
+	}
+	if last := p.Lines[len(p.Lines)-1]; last != "Nothing changes until you make it." {
+		t.Errorf("last line %q", last)
+	}
+	p, err = MovesPreview("Mobile app", false, moves[1:], server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Lines[0] != "Moving 1 repository into project Mobile app changes:" || p.Lines[len(p.Lines)-1] != "Nothing changes until you move them." {
+		t.Errorf("existing project: %q", p.Lines)
+	}
+}
+
+// One pull request at a time: a file taken off the list is looser, and its
+// "Looser:" line comes before the other lines of a move; a file added is
+// stricter, listed with the other changes.
+func TestOneAtATimePreview(t *testing.T) {
+	t.Parallel()
+	chain := func(v []string) Chain {
+		return Chain{Project: level(projectRef, one(OneAtATime, set(v))), Repo: level(repoRef, nil)}
+	}
+	removed := []string{"Looser: one pull request at a time: 1 file is no longer on the list, so several pull requests may change it at once (from project Mobile app): `go.sum`."}
+	for _, tc := range []struct {
+		name   string
+		b, a   []string
+		looser []string
+	}{
+		{"removed", []string{"go.sum", "api/*.yaml"}, []string{"api/*.yaml"}, removed},
+		{"added", []string{"api/*.yaml"}, []string{"api/*.yaml", "go.sum"}, nil},
+		{"same", []string{"go.sum"}, []string{"go.sum"}, nil},
+		{"case counts", []string{"go.sum"}, []string{"GO.SUM"}, []string{"Looser: one pull request at a time: 1 file is no longer on the list, so several pull requests may change it at once (from project Mobile app): `go.sum`."}},
+	} {
+		got, err := SettingLooser(OneAtATime, chain(tc.b), chain(tc.a), server())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !slices.Equal(got, tc.looser) {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.looser)
+		}
+	}
+	// Leaving the project: the list goes, and the line comes first.
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: chain([]string{"go.sum"}),
+		After: Chain{Repo: level(repoRef, one(OneAtATime, set([]string{"docs/index.md"})))}}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Looser || len(p.Lines) < 3 || p.Lines[1] != "Looser: one pull request at a time: 1 file is no longer on the list, so several pull requests may change it at once (from project Mobile app): `go.sum`." {
+		t.Fatalf("lines %q", p.Lines)
+	}
+	if !slices.Contains(p.Lines, "One pull request at a time: 1 file added (from this repository): `docs/index.md`.") {
+		t.Errorf("no added line: %q", p.Lines)
+	}
+}
+
+// Turning off the wait for a fresh base (#3764) is looser; on is stricter.
+func TestMovePreviewFreshBase(t *testing.T) {
+	t.Parallel()
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(FreshBase, set(false)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Looser: wait for a fresh base before merging was on (from this server's settings), now off (from project Mobile app).`
+	if !slices.Contains(p.Lines, want) {
+		t.Errorf("lines %q, want %q", p.Lines, want)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		`Moving fabrikam/app from project Mobile app to "Not in a project" changes:`,
+		"Nothing gets looser.",
+		"Wait for a fresh base before merging: was off (from project Mobile app), now on (from this server's settings).",
+		"Nothing changes until you move it.",
+	)
+}
+
+// Turning approval carry-over on (#5062) is looser; off is stricter.
+func TestMovePreviewApprovalCarriesOver(t *testing.T) {
+	t.Parallel()
+	testMovePreviewOnIsLooser(t, ApprovalCarriesOver, "carry-over",
+		`Looser: an approval counts after main is merged in was off (from this server's settings), now on (from project Mobile app).`)
+}
+
+// Turning auto-revert on (#5306) is looser; off is stricter.
+func TestMovePreviewAutoRevert(t *testing.T) {
+	t.Parallel()
+	testMovePreviewOnIsLooser(t, AutoRevert, "auto-revert",
+		`Looser: undo a merge that breaks main by itself was off (from this server's settings), now on (from project Mobile app).`)
+}
+
+// testMovePreviewOnIsLooser moves the repository into a project that turns
+// the setting on (want is the Looser line), then back (no Looser line).
+func testMovePreviewOnIsLooser(t *testing.T, setting Setting, name, want string) {
+	t.Helper()
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(setting, set(true)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Lines, want) {
+		t.Errorf("lines %q, want %q", p.Lines, want)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(p.Lines, func(l string) bool { return strings.HasPrefix(l, "Looser:") }) {
+		t.Errorf("turning %s off listed as looser: %q", name, p.Lines)
+	}
+}
+
+// A sentence about "Apply suggestions" names it so, never suggestions.apply
+// (#4962's follow-up).
+func TestNounSuggestionsApply(t *testing.T) {
+	t.Parallel()
+	if got := noun(SuggestionsApply); got != "apply suggestions" {
+		t.Errorf("noun = %q, want %q", got, "apply suggestions")
+	}
+}
+
+// A move away from a project's rules for agents and references gives agents
+// fewer of them: "Looser:" lines first, by the level they came from; the
+// new project's are other lines, and a rule both projects have isn't named.
+func TestMovePreviewDroppedRulesAreLooser(t *testing.T) {
+	t.Parallel()
+	shared := agentrules.Block{Title: "Run the tests", Text: "Run go test before every push."}
+	before := Chain{
+		Org: level(orgRef, nil),
+		Project: level(clientXRef, map[Setting]Entry{
+			AgentRules: set([]agentrules.Block{{Title: "No secrets", Text: "Never log tokens."}, {Title: "Small PRs", Text: "One change per pull request."}, shared}),
+			References: set([]agentrules.Reference{{Source: "web", Address: "https://example.com/style", Title: "Style guide"}}),
+		}),
+		Repo: level(repoRef, nil),
+	}
+	after := before
+	after.Project = level(projectRef, map[Setting]Entry{
+		AgentRules: set([]agentrules.Block{shared, {Title: "Ask first", Text: "Ask before adding a dependency."}}),
+	})
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		"Moving fabrikam/app from project Client X to project Mobile app changes:",
+		`Looser: rules for agents: 2 rules are no longer sent to agents as they were (from project Client X): "No secrets" and 1 more.`,
+		`Looser: references: 1 reference is no longer sent to agents (from project Client X): "Style guide".`,
+		`Rules for agents: 1 rule added (from project Mobile app): "Ask first".`,
+		"Nothing changes until you move it.",
+	)
+	if !p.Looser {
+		t.Error("Looser is false")
+	}
+	// Moving back drops the new project's rule: looser that way too.
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Lines) < 2 || p.Lines[1] != `Looser: rules for agents: 1 rule is no longer sent to agents as it was (from project Mobile app): "Ask first".` {
+		t.Errorf("moving back: %q", p.Lines)
+	}
+}
+
+// Rules in force that can't be read count as fewer rules sent (fail closed).
+func TestRulesLinesUnreadableIsLooser(t *testing.T) {
+	t.Parallel()
+	var c change
+	rulesLines(&c, Resolved{Set: true, Value: "not rules", From: orgRef}, Resolved{})
+	referencesLines(&c, Resolved{}, Resolved{Set: true, Value: 3, From: orgRef})
+	if len(c.looser) != 2 || !strings.HasPrefix(c.looser[0], "Looser: rules for agents:") || !strings.HasPrefix(c.looser[1], "Looser: references:") {
+		t.Errorf("looser: %q", c.looser)
+	}
+}
+
+// Linking a code account to an organization previews what each of its
+// repositories gets from the organization, "Looser:" lines first: an
+// organization that merges more freely than the code account's old one
+// is looser there.
+func TestLinkPreview(t *testing.T) {
+	t.Parallel()
+	fabrikamOrg := Ref{Kind: Org, ID: "0192f0a0-0000-7000-8000-00000000000a", Name: "FABRIKAM"}
+	before := Chain{
+		Org:  level(orgRef, map[Setting]Entry{Merge: setLock(needsReviewer, Stricter)}),
+		Repo: level(repoRef, nil),
+	}
+	after := Chain{Org: level(fabrikamOrg, one(Merge, set(agentMerges))), Repo: before.Repo}
+	p, err := LinkPreview("GitLab group fabrikam", "FABRIKAM", []Move{{Repo: "fabrikam/app", Before: before, After: after}}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linesEqual(t, p,
+		"Linking GitLab group fabrikam to organization FABRIKAM changes 1 repository:",
+		"fabrikam/app changes:",
+		`Looser: "Everything else" was a reviewer agent (from organization fabrikam), now the agent merges it (from organization FABRIKAM).`,
+		"Nothing changes until you link it.",
+	)
+	if !p.Looser {
+		t.Error("Looser is false")
+	}
+	// Into an organization with the same floor, nothing gets looser.
+	after.Org = level(fabrikamOrg, map[Setting]Entry{Merge: setLock(needsReviewer, Stricter)})
+	p, err = LinkPreview("GitLab group fabrikam", "FABRIKAM", []Move{{Repo: "fabrikam/app", Before: before, After: after}}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Looser || p.Lines[2] != "Nothing gets looser." {
+		t.Errorf("same floor: %q", p.Lines)
+	}
+	p, _ = LinkPreview("GitLab group fabrikam", "FABRIKAM", nil, server())
+	linesEqual(t, p, "Linking GitLab group fabrikam to organization FABRIKAM changes no repositories: Mergepace serves none of its repositories yet.",
+		"Nothing changes until you link it.")
+}
+
+// Turning the triage agent on (#5594) is looser, off is stricter, and a
+// level's "stricter" lock at off allows only off below it: a repository's
+// "on" stays off, and the preview names nothing looser.
+func TestMovePreviewTriage(t *testing.T) {
+	t.Parallel()
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(Triage, set(config.TriageOn)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Looser: triage agent was "off" (from this server's settings), now "on" (from project Mobile app).`
+	if !slices.Contains(p.Lines, want) {
+		t.Errorf("lines %q, want %q", p.Lines, want)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(p.Lines, func(l string) bool { return strings.HasPrefix(l, "Looser:") }) {
+		t.Errorf("turning triage off listed as looser: %q", p.Lines)
+	}
+
+	locked := Chain{Org: level(orgRef, one(Triage, setLock(config.TriageOff, Stricter))), Repo: level(repoRef, nil)}
+	moved := locked
+	moved.Project = level(projectRef, one(Triage, set(config.TriageOn)))
+	moved.Repo = level(repoRef, one(Triage, set(config.TriageOn)))
+	if got := resolveOK(t, moved, server()).Get(Triage).Value; got != config.TriageOff {
+		t.Errorf("under a stricter off: %v, want off", got)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: locked, After: moved}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Lines, "Nothing gets looser.") || slices.ContainsFunc(p.Lines, func(l string) bool { return strings.HasPrefix(l, "Looser:") }) {
+		t.Errorf("a stricter off above: lines %q, want nothing looser", p.Lines)
+	}
+	off, _ := rank(Triage, config.TriageOff)
+	if on, _ := rank(Triage, config.TriageOn); on >= off {
+		t.Errorf("rank: on %d, off %d, want off the strictest", on, off)
+	}
+}
+
+// Turning off folders with nothing open first (#6680) is looser; on is
+// stricter.
+func TestMovePreviewFoldersFirst(t *testing.T) {
+	t.Parallel()
+	before := Chain{Org: level(orgRef, nil), Repo: level(repoRef, nil)}
+	after := before
+	after.Project = level(projectRef, one(FoldersFirst, set(false)))
+	p, err := MovePreview(Move{Repo: "fabrikam/app", Before: before, After: after}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Looser: folders with nothing open first was on (from this server's settings), now off (from project Mobile app).`
+	if !slices.Contains(p.Lines, want) {
+		t.Errorf("lines %q, want %q", p.Lines, want)
+	}
+	p, err = MovePreview(Move{Repo: "fabrikam/app", Before: after, After: before}, server())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Lines, "Nothing gets looser.") {
+		t.Errorf("lines %q, want nothing looser", p.Lines)
+	}
+}

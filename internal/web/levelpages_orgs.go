@@ -1,0 +1,1163 @@
+package web
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/access"
+	"github.com/mergepace/mergepace/internal/auth"
+	"github.com/mergepace/mergepace/internal/codehost"
+	"github.com/mergepace/mergepace/internal/orglimits"
+	"github.com/mergepace/mergepace/internal/orgs"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// The organization made in Mergepace on its page (#5094;
+// docs/design/orgs/README.md, "The organization's page"): its address
+// /o/{slug} (the old one redirects for 90 days), the Linked tab (its code
+// accounts, Link code and Unlink), its name and address changed in place
+// by its Owner, and Delete organization at the bottom of Rules › More.
+// The pages under /o/ read a level through one code account's login
+// (levelSpot.owner); orgAddress turns the slug into the login of one of
+// the organization's code accounts the person can see, and the page
+// lists the repositories of every code account linked to it.
+
+// orgTabLinked is the Linked tab.
+const orgTabLinked = "linked"
+
+// Sentences of the organization's own forms.
+const (
+	orgOwnerOnlyText     = "Only an owner of this organization can do this. Ask one of its owners."
+	orgDeleteOwnsAllText = "Deleting an organization deletes the data of each code account linked to it, so only someone who owns every one of them on the code host can do it. Ask an owner of each, or unlink the ones you don't own first."
+	orgDeleteTypeText    = "Nothing was deleted: type the organization's name exactly as it is shown, then press Delete organization again."
+	orgDeleteNoDBText    = "Deleting an organization needs Mergepace's database, and this server can't delete one. Ask whoever runs it."
+	orgChangeFailedText  = "Mergepace couldn't make this change just now, so nothing changed. Try again in a minute."
+	orgAccountGoneText   = "That code account isn't one Mergepace can link here. Reload the page and pick it again."
+)
+
+// orgAtKey is the context key of the organization orgAddress found at
+// the address.
+type orgAtKey struct{}
+
+// orgAddress resolves the first part of an address under /o/: the slug
+// of an organization made in Mergepace is turned into the login of one
+// of its code accounts the person can see (the pages read the level
+// through it), and a slug the organization had before a rename, less
+// than 90 days ago, redirects a page to its address now, for someone who
+// can see it. Anything else
+// (a code account's login, as before organizations had slugs) goes on as
+// it is. A failed read goes on as it is too: the page then checks the
+// login as before (nothing is shown that the login wouldn't show).
+func (s *Server) orgAddress(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seg, tail, hasTail := strings.Cut(strings.TrimPrefix(r.URL.Path, "/o/"), "/")
+		ostore, ok := orgsStoreOf(s.levelsStore())
+		if seg == "" || !ok || !s.levelsOn(r.Context()) || orgs.CheckSlug(strings.ToLower(seg)) != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		svc := orgs.Service{Store: ostore, Now: s.Now}
+		o, moved, err := svc.BySlug(r.Context(), seg)
+		if err != nil {
+			if !errors.Is(err, orgs.ErrNotFound) {
+				s.Log.Warn("organization page: couldn't read the address", "err", err)
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		rest := ""
+		if hasTail {
+			rest = "/" + tail
+		}
+		accounts, err := svc.Accounts(r.Context(), o.ID)
+		if err != nil {
+			s.Log.Warn("organization page: couldn't list its code accounts", "err", err)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if len(accounts) == 0 {
+			s.noCodeOrgAddress(w, r, next, &levelOrg{org: o, svc: svc}, seg, moved, rest)
+			return
+		}
+		// Only for someone who can see it: nobody else learns that the
+		// address is an organization's, or where it went.
+		login := s.orgAnchorIn(r, accounts)
+		if login == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if (moved || seg != o.Slug) && orgRead(r) {
+			// An old slug, or this one in another letter case: one
+			// address answers, the other redirects to it.
+			orgMoved(w, r, o, rest)
+			return
+		}
+		r2 := r.Clone(context.WithValue(r.Context(), orgAtKey{}, o))
+		r2.URL.Path, r2.URL.RawPath = orgPageOf("", login)+rest, ""
+		next.ServeHTTP(w, r2)
+	})
+}
+
+// orgAnchor is the login of the first of o's code accounts the person on
+// r can see (ownerSeen), "" when none.
+func (s *Server) orgAnchor(r *http.Request, svc orgs.Service, o orgs.Org) string {
+	accounts, err := svc.Accounts(r.Context(), o.ID)
+	if err != nil {
+		s.Log.Warn("organization page: couldn't list its code accounts", "err", err)
+		return ""
+	}
+	return s.orgAnchorIn(r, accounts)
+}
+
+// orgAnchorIn is orgAnchor with the organization's code accounts read.
+func (s *Server) orgAnchorIn(r *http.Request, accounts []orgs.Account) string {
+	mine := map[string]string{}
+	for _, repo := range s.levelRepos(r, s.myRepos(r)) {
+		if owner, _, _ := strings.Cut(repo, "/"); mine[strings.ToLower(owner)] == "" {
+			mine[strings.ToLower(owner)] = owner
+		}
+	}
+	for _, a := range accounts {
+		if login := mine[strings.ToLower(a.Login)]; login != "" {
+			return login
+		}
+	}
+	// A role given in Mergepace may show the level without any repository
+	// of it (ownerSeen): only for the first few code accounts.
+	for i, a := range accounts {
+		if i >= maxOrgListed {
+			break
+		}
+		if a.Login != "" {
+			if login := s.ownerSeen(r, a.Login); login != "" {
+				return login
+			}
+		}
+	}
+	return ""
+}
+
+// orgRead says whether r reads a page (GET or HEAD).
+func orgRead(r *http.Request) bool {
+	return r.Method == http.MethodGet || r.Method == http.MethodHead
+}
+
+// orgMoved redirects a page at an organization's old slug to the same
+// page (rest, query kept) at its slug now.
+func orgMoved(w http.ResponseWriter, r *http.Request, o orgs.Org, rest string) {
+	to := orgSlugPath(o.Slug) + rest
+	if r.URL.RawQuery != "" {
+		to += "?" + r.URL.RawQuery
+	}
+	// Not permanent: after 90 days the old slug may be another
+	// organization's.
+	http.Redirect(w, r, to, http.StatusFound)
+}
+
+// An organization with no code account linked yet (#5507;
+// docs/design/orgs, "First run and New project": New organization opens
+// its Linked tab with Link code filled). It has no level to read through
+// a code account and no code host to ask who may see it, so its page
+// opens for its own members as internal/orgs records them (its maker, who
+// is its Owner: orgPageRole with no level; without sign-in, whoever may
+// edit repository settings, #5782), on the Linked tab; its other
+// tabs say to link a code account first. For anyone else the address goes
+// on as one no organization has (the answer is the same as today), so
+// nobody learns it exists. Only its tabs and its own forms (Linked, its
+// name, Delete organization) answer there: nothing reads or changes
+// settings without a code account.
+
+// noCodeOrgKey is the context key of the organization with no code
+// account orgAddress opened for one of its members.
+type noCodeOrgKey struct{}
+
+// noCodeOrgOf is the organization with no code account at r's address,
+// as orgAddress found it for one of its members; nil for any other.
+func noCodeOrgOf(r *http.Request) *levelOrg {
+	mo, _ := r.Context().Value(noCodeOrgKey{}).(*levelOrg)
+	return mo
+}
+
+// noCodeOrgReads are the pages of an organization with no code account
+// (what follows /o/{slug}; "" is the page itself), and noCodeOrgForms its
+// forms.
+var (
+	noCodeOrgReads = []string{"", "/" + orgTabProjects, "/" + orgTabLinked, "/" + orgTabPeople, "/" + orgTabRules, "/" + orgTabHowMuch}
+	noCodeOrgForms = []string{"/" + orgTabLinked, "/name", "/delete"}
+)
+
+// noCodeOrgAddress is orgAddress for mo, an organization with no code
+// account linked: for one of its members, its pages and forms go on to
+// next with mo kept (noCodeOrgOf) and the address as it is, a page at an
+// old slug redirects, and anything else under it is not found; for anyone
+// else the address goes on as it is.
+func (s *Server) noCodeOrgAddress(w http.ResponseWriter, r *http.Request, next http.Handler, mo *levelOrg, seg string, moved bool, rest string) {
+	if s.orgPageRole(r.Context(), r, nil, mo, false) == access.None {
+		next.ServeHTTP(w, r)
+		return
+	}
+	switch {
+	case (moved || seg != mo.org.Slug) && orgRead(r):
+		orgMoved(w, r, mo.org, rest)
+		return
+	case orgRead(r) && slices.Contains(noCodeOrgReads, rest), r.Method == http.MethodPost && slices.Contains(noCodeOrgForms, rest):
+	default:
+		s.notFound(w, r)
+		return
+	}
+	ctx := context.WithValue(context.WithValue(r.Context(), orgAtKey{}, mo.org), noCodeOrgKey{}, mo)
+	next.ServeHTTP(w, r.Clone(ctx))
+}
+
+// noCodeOrgText is what the tabs of an organization with no code account
+// say, but Linked.
+const noCodeOrgText = "Its projects, people, rules and limits are for the repositories of the code accounts linked to it, and none is linked yet."
+
+// renderNoCodeOrg shows the page of mo, an organization with no code
+// account, on tab with what a change to it did (res): Linked lists what
+// Link code offers; every other tab says to link a code account first,
+// with the one button that goes there.
+func (s *Server) renderNoCodeOrg(w http.ResponseWriter, r *http.Request, mo *levelOrg, tab string, code int, res *orgResult) {
+	ctx := r.Context()
+	sp := levelSpot{owner: mo.org.Slug, slug: mo.org.Slug}
+	v := &levelPage{Owner: mo.org.Name, Tab: tab, Nav: "Organization", Heading: "Organization: " + mo.org.Name, Place: "organization " + mo.org.Name}
+	v.Page, v.Post = sp.base()+"/rules", sp.base()+"/rules"
+	v.Tabs = orgTabs(sp, tab, true)
+	if tab == orgTabLinked {
+		v.Linked = s.buildLinked(ctx, r, nil, mo, sp, res)
+		v.Answer = v.Linked.Answer
+	} else {
+		v.Answer = "Link a code account first"
+		v.State = &levelState{Text: noCodeOrgText, Link: sp.base() + "/linked", LinkText: "Link code"}
+	}
+	s.fillOrgOwn(ctx, r, v, nil, mo, sp, tab, res)
+	if code != http.StatusOK {
+		w.WriteHeader(code)
+	}
+	s.render(w, "levels", "layout.html", s.page(r, pageData{Title: v.Heading, Level: v}))
+}
+
+// renderOrgOwn answers a form of the organization itself (Linked, its
+// name, Delete organization) with its page on tab and what it did (res).
+func (s *Server) renderOrgOwn(w http.ResponseWriter, r *http.Request, mo *levelOrg, sp levelSpot, tab string, code int, res *orgResult) {
+	if noCodeOrgOf(r) != nil {
+		s.renderNoCodeOrg(w, r, mo, tab, code, res)
+		return
+	}
+	s.renderLevelTab(w, r, sp, tab, code, nil, "", nil, nil, res)
+}
+
+// orgServed is the code host c's page reads through, or fallback with no
+// level (an organization with no code account, #5507).
+func orgServed(c *levelCall, fallback string) string {
+	if c == nil {
+		return fallback
+	}
+	return c.orgHost
+}
+
+// levelOrg is the organization made in Mergepace a page's level is in,
+// with its code accounts.
+type levelOrg struct {
+	org      orgs.Org
+	accounts []orgs.Account
+	svc      orgs.Service
+}
+
+// levelOrgOf is the organization c's code account is linked to, nil when
+// it is linked to none, there's no organizations' store, or it can't be
+// read (the page then shows as before organizations were made in
+// Mergepace, with nothing of the organization's own).
+func (s *Server) levelOrgOf(ctx context.Context, c *levelCall) *levelOrg {
+	ostore, ok := orgsStoreOf(c.db)
+	if !ok || c.orgHost == "" || c.orgOwnerID == "" {
+		return nil
+	}
+	svc := orgs.Service{Store: ostore, Now: s.Now}
+	o, linked, err := svc.ForRepo(ctx, c.orgHost, c.orgOwnerID)
+	if err != nil {
+		s.Log.Warn("organization page: couldn't read the organization", "err", err)
+		return nil
+	}
+	if !linked {
+		return nil
+	}
+	accounts, err := svc.Accounts(ctx, o.ID)
+	if err != nil {
+		s.Log.Warn("organization page: couldn't list its code accounts", "err", err)
+		return nil
+	}
+	return &levelOrg{org: o, accounts: accounts, svc: svc}
+}
+
+// orgPageRepos is the repositories of c's organization the person can
+// see: those of every code account linked to it (docs/design/orgs: one
+// organization may hold several), or of c's own when it is linked to
+// none.
+func (s *Server) orgPageRepos(ctx context.Context, r *http.Request, c *levelCall) []string {
+	mo := s.levelOrgOf(ctx, c)
+	if mo == nil || len(mo.accounts) < 2 {
+		return s.ownerRepos(r, c.target.Owner)
+	}
+	logins := map[string]bool{strings.ToLower(c.target.Owner): true}
+	for _, a := range mo.accounts {
+		if a.Login != "" {
+			logins[strings.ToLower(a.Login)] = true
+		}
+	}
+	var out []string
+	for _, repo := range s.levelRepos(r, s.myRepos(r)) {
+		if o, _, _ := strings.Cut(repo, "/"); logins[strings.ToLower(o)] {
+			out = append(out, repo)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return slices.Compact(out)
+}
+
+// sameOrg says whether owner is the login of a code account linked to
+// the same organization as c's: a project of the organization is found
+// under any of its code accounts' addresses.
+func (s *Server) sameOrg(ctx context.Context, c *levelCall, owner string) bool {
+	mo := s.levelOrgOf(ctx, c)
+	if mo == nil {
+		return false
+	}
+	for _, a := range mo.accounts {
+		if a.Login != "" && strings.EqualFold(a.Login, owner) {
+			return true
+		}
+	}
+	return false
+}
+
+// orgHostRoles is orgs.HostRoles for the person u on r, through c's code
+// account and one repository of each other code account of mo.
+func (s *Server) orgHostRoles(ctx context.Context, r *http.Request, u *auth.User, c *levelCall, mo *levelOrg) webHostRoles {
+	target := orgs.Account{Host: c.orgHost, OwnerID: c.orgOwnerID, Login: c.target.Owner}
+	h := webHostRoles{s: s, r: r, u: u, host: c.orgHost, via: map[orgs.Account]string{}, known: map[orgs.Account]bool{}}
+	if validRepo(c.target.Repo) {
+		h.via[accountKey(target)] = c.target.Repo
+	}
+	if len(mo.accounts) > 1 && len(mo.accounts) <= maxOrgListed {
+		s.orgLevelRepos(ctx, mo.accounts, target, c.target.Repo, h.via)
+		// A code account the App's list gave no repository of is asked
+		// through one of the person's own.
+		var mine []string
+		for _, a := range mo.accounts {
+			if _, ok := h.via[accountKey(a)]; ok || a.Login == "" {
+				continue
+			}
+			if mine == nil {
+				mine = s.levelRepos(r, s.myRepos(r))
+			}
+			for _, repo := range mine {
+				if o, _, _ := strings.Cut(repo, "/"); strings.EqualFold(o, a.Login) {
+					h.via[accountKey(a)] = repo
+					break
+				}
+			}
+		}
+	}
+	return h
+}
+
+// orgPageRole is the person's role at mo (docs/design/orgs, "Roles"): its
+// maker or an owner of a linked code account on its host is Owner, as is
+// an Owner given in Mergepace; an Admin given in Mergepace, or someone
+// who may change the level's settings (admin on every repository it
+// applies to), is Admin. fresh asks the code host again, for a change.
+// Anyone else, or a read that fails, is no role here (fail closed).
+// With no level (c nil: no code account is linked, #5507) only its own
+// members as internal/orgs records them have a role: its maker, Owner.
+// Without sign-in nobody is its maker, so there whoever may edit
+// repository settings (noSignInEditor) is its Owner (docs/design/orgs,
+// "Server file": they may make organizations and link code accounts).
+func (s *Server) orgPageRole(ctx context.Context, r *http.Request, c *levelCall, mo *levelOrg, fresh bool) access.Role {
+	if c == nil && s.noSignInEditor(ctx, r, fresh) {
+		return access.Owner
+	}
+	u := s.orgRoleUser(r, fresh)
+	if u == nil {
+		return access.None
+	}
+	who := orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}
+	if c == nil {
+		return orgs.Role(ctx, mo.org, nil, nil, who, nil, fresh)
+	}
+	role := access.None
+	if len(mo.accounts) <= maxOrgListed {
+		role = orgs.Role(ctx, mo.org, mo.accounts, nil, who, s.orgHostRoles(ctx, r, u, c, mo), fresh)
+	} else if orgs.IsMaker(mo.org, who) {
+		role = access.Owner
+	}
+	if role >= access.Owner {
+		return role
+	}
+	if level, known := grantLevel(c); known {
+		if yes, err := s.grantCan(ctx, r, level, access.GrantAdmins, c.target.Repo); err == nil && yes {
+			return access.Owner
+		}
+		if role < access.Admin {
+			if yes, err := s.grantCan(ctx, r, level, access.GrantMembers, c.target.Repo); err == nil && yes {
+				role = access.Admin
+			}
+		}
+	}
+	if role < access.Admin && s.canEditLevel(ctx, r, c.target, fresh).OK {
+		role = access.Admin
+	}
+	return role
+}
+
+// noSignInEditor says whether, on a server without sign-in with GitHub,
+// the person on r may edit repository settings (canEdit: whoever reaches
+// its pages; never a call with an access key). With sign-in on it is
+// false: the roles decide. fresh is as editAccess's.
+func (s *Server) noSignInEditor(ctx context.Context, r *http.Request, fresh bool) bool {
+	if s.Auth != nil || agentCall(r) {
+		return false
+	}
+	ok, err := s.editAccess(ctx, r, "", fresh)
+	return err == nil && ok
+}
+
+// orgPerson is u as internal/orgs records who made a change: nobody (the
+// zero Person) without sign-in.
+func orgPerson(u *auth.User) orgs.Person {
+	if u == nil {
+		return orgs.Person{}
+	}
+	return orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}
+}
+
+// ownsEveryAccount says whether the person on r owns every code account
+// linked to mo on its host, asked fresh: what deleting the organization
+// (which deletes each one's data) needs. One that can't be read is no.
+func (s *Server) ownsEveryAccount(ctx context.Context, r *http.Request, c *levelCall, mo *levelOrg) bool {
+	u := s.orgRoleUser(r, true)
+	if u == nil || len(mo.accounts) > maxOrgListed {
+		return false
+	}
+	if len(mo.accounts) == 0 {
+		return true // none to own
+	}
+	who := orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}
+	h := s.orgHostRoles(ctx, r, u, c, mo)
+	for _, a := range mo.accounts {
+		got, err := h.AccountRole(ctx, a, who, true)
+		if err != nil || got != codehost.RoleOwner {
+			return false
+		}
+	}
+	return true
+}
+
+// accountWords is a code account as the page names it: the host's title
+// and noun with its login ("GitHub organization acme"), "your GitHub
+// account octo" for the person's own (docs/design/orgs, "Words on
+// screen"). served is the code host this server serves (the host of the
+// code account the page reads through); a code account of another host
+// is named by its host.
+func accountWords(a orgs.Account, served string, userID int64) string {
+	login := cmp.Or(a.Login, a.OwnerID)
+	if a.Host != served {
+		return a.Host + " account " + login
+	}
+	if userID > 0 && a.OwnerID == strconv.FormatInt(userID, 10) {
+		return "your " + hostName + " account " + login
+	}
+	return hostName + " " + hostOrgNoun + " " + login
+}
+
+// orgResult is what a change to the organization itself did, for the
+// page that answers it.
+type orgResult struct {
+	done, failed string
+	// unlink is the question Unlink asks first: what unlinking does.
+	unlink *orgUnlinkAsk
+	// rename: failed is the rename's refusal, and name and slug what was
+	// typed, shown again.
+	rename     bool
+	name, slug string
+}
+
+// orgUnlinkAsk is Unlink's question.
+type orgUnlinkAsk struct {
+	Account orgs.Account
+	Title   string
+	Lines   []string
+}
+
+// linkedView is the Linked tab: "Code and work linked to FABRIKAM".
+type linkedView struct {
+	Answer string
+	Post   string
+	// Accounts are the linked code accounts, each with Unlink for those
+	// who may.
+	Accounts []uiRow
+	// Ask is Unlink's question, with its two buttons.
+	Ask *uiLooser
+	// Link is Link code: the code accounts of the person's repositories
+	// not linked here, each with Link to FABRIKAM for its owners, or who to
+	// ask; Install is the link to install the app on another one.
+	Link []uiRow
+	// Unlinked are the code accounts unlinked in the last 30 days, each
+	// saying how to link it again; empty shows nothing.
+	Unlinked  []uiRow
+	LinkTitle string
+	// LinkNone is what Link code says when it has no row.
+	LinkNone string
+	// LinkWhat says what Link to <organization> does and how to undo it,
+	// above its buttons; empty when there's nothing to link.
+	LinkWhat    string
+	Install     string
+	InstallText string
+	// Done and Failed are what the last change did.
+	Done, Failed string
+	// Work is the line about work sources.
+	Work string
+}
+
+// orgNameView is the organization's name and address at the top of its
+// page, for its Owner to change in place.
+type orgNameView struct {
+	// Name and Slug are the organization's, or what was typed when a
+	// change was refused (Failed says why).
+	Name, Slug, Post string
+	Failed           string
+}
+
+// orgDeleteOwnView is "Delete organization" at the bottom of Rules ›
+// More, for the organization's Owner.
+type orgDeleteOwnView struct {
+	Name, Post string
+	// Lines are what goes, in the design's words.
+	Lines  []string
+	Failed string
+}
+
+// orgPageRoutes adds the organization's own tab and forms.
+func (s *Server) orgPageRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /o/{owner}/linked", s.orgUI(s.ownerPage(orgTabLinked)))
+	mux.Handle("POST /o/{owner}/linked", s.settingsUI(s.orgLinkedPost))
+	mux.Handle("POST /o/{owner}/name", s.settingsUI(s.orgNamePost))
+	mux.Handle("POST /o/{owner}/delete", s.settingsUI(s.orgDeletePost))
+}
+
+// fillOrgOwn fills what the organization's own page shows on every tab
+// (its name and address, for its Owner to change) and, on Rules, Delete
+// organization for its Owner. c is nil for an organization with no code
+// account (orgPageRole).
+func (s *Server) fillOrgOwn(ctx context.Context, r *http.Request, v *levelPage, c *levelCall, mo *levelOrg, sp levelSpot, tab string, res *orgResult) {
+	role := s.orgPageRole(ctx, r, c, mo, false)
+	if role < access.Owner {
+		return
+	}
+	n := &orgNameView{Name: mo.org.Name, Slug: mo.org.Slug, Post: sp.base() + "/name"}
+	if res != nil && res.rename {
+		n.Name, n.Slug, n.Failed = res.name, res.slug, res.failed
+	}
+	v.OrgName = n
+	if tab != orgTabRules || s.Auth == nil {
+		// Without sign-in nobody can be checked as owning every code
+		// account linked to it, which deleting it needs.
+		return
+	}
+	d := &orgDeleteOwnView{Name: mo.org.Name, Post: sp.base() + "/delete", Lines: []string{
+		"Its projects, its settings and every setting below it, and their history",
+		"Its people's roles, connections and launchers, and their secrets",
+	}}
+	if len(mo.accounts) > 0 {
+		d.Lines = append(d.Lines, "What Mergepace keeps about the repositories of its "+plural(len(mo.accounts), "code account", "code accounts")+", which are unlinked")
+	}
+	if res != nil && !res.rename && res.failed != "" {
+		d.Failed = res.failed
+	}
+	v.OrgDelete = d
+}
+
+// buildLinked is the Linked tab; c is nil for an organization with no
+// code account (#5507), which has none to list and nothing to count.
+func (s *Server) buildLinked(ctx context.Context, r *http.Request, c *levelCall, mo *levelOrg, sp levelSpot, res *orgResult) *linkedView {
+	lv := &linkedView{Answer: "Code and work linked to " + mo.org.Name, Post: sp.base() + "/linked"}
+	if res != nil {
+		lv.Done, lv.Failed = res.done, res.failed
+	}
+	_, uid := s.userID(r)
+	role := s.orgPageRole(ctx, r, c, mo, false)
+	counts := map[string]int{}
+	if c == nil {
+		// Nothing linked to count.
+	} else if rc, ok := unkept(c.db).(orgRepoCounter); ok {
+		if got, err := rc.OrgProjectRepoCounts(ctx, mo.org.ID); err == nil {
+			counts = got
+		} else {
+			s.Log.Warn("organization page: couldn't count the repositories in projects", "err", err)
+		}
+	}
+	u := s.orgRoleUser(r, false)
+	var h webHostRoles
+	if u != nil && c != nil {
+		h = s.orgHostRoles(ctx, r, u, c, mo)
+	}
+	linked := map[orgs.Account]bool{}
+	for _, a := range mo.accounts {
+		linked[accountKey(a)] = true
+		row := uiRow{Title: accountWords(a, orgServed(c, a.Host), uid), Line: plural(counts[strings.ToLower(a.Login)], "repository in projects", "repositories in projects")}
+		may := role >= access.Admin
+		if !may && u != nil {
+			got, err := h.AccountRole(ctx, a, orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}, false)
+			may = err == nil && got == codehost.RoleOwner
+		}
+		if may {
+			row.Action = &uiAction{Label: "Unlink from " + mo.org.Name, Post: lv.Post, Plain: true,
+				Aria:   "Unlink " + row.Title + " from " + mo.org.Name,
+				Fields: []uiField{{Name: "act", Value: "unlink"}, {Name: "host", Value: a.Host}, {Name: "owner_id", Value: a.OwnerID}}}
+		}
+		lv.Accounts = append(lv.Accounts, row)
+	}
+	if res != nil && res.unlink != nil {
+		a := res.unlink.Account
+		fields := []uiField{{Name: "act", Value: "unlink"}, {Name: "host", Value: a.Host}, {Name: "owner_id", Value: a.OwnerID}, {Name: "confirm", Value: "yes"}}
+		lv.Ask = &uiLooser{ID: "unlink", Title: res.unlink.Title, Lines: res.unlink.Lines,
+			Use:  &uiAction{Label: "Unlink", Post: lv.Post, Fields: fields, Plain: true, Primary: true},
+			Keep: &uiAction{Label: "Keep it linked", Href: lv.Post}}
+	}
+	lv.Unlinked = s.unlinkedRows(ctx, mo)
+	lv.LinkTitle = "Link code"
+	if s.GitHub != nil {
+		lv.LinkTitle = "Link code from " + hostName
+	}
+	lv.Link = s.linkCandidates(ctx, r, mo, role, linked, orgServed(c, ""), uid, lv.Post)
+	if len(lv.Link) > 0 {
+		lv.LinkWhat = "Linking puts a code account's repositories in " + mo.org.Name + ": they join its projects and follow its rules, and the people who have access to " + mo.org.Name + " can see them. To undo it, press Unlink from " + mo.org.Name + " above."
+	}
+	lv.LinkNone = "Every code account of your repositories here is linked already."
+	if len(mo.accounts) == 0 {
+		lv.LinkNone = "Mergepace can't see a repository of yours yet."
+		if s.GitHub != nil {
+			lv.LinkNone += " Install it on a " + hostName + " account or organization of yours, then link it here."
+		}
+	}
+	if url := s.installURL(ctx); url != "" {
+		lv.Install, lv.InstallText = url, "Install on another "+hostName+" account ↗"
+	}
+	lv.Work = "Work sources (a Jira site, a Linear workspace) are connected on each repository for now; Connect work for the whole organization comes later."
+	return lv
+}
+
+// unlinkedRows is the code accounts unlinked from the organization in the
+// last 30 days (docs/design/orgs, "On a shared server"), one row each in
+// the audit entry's words, with the one next step. A list that can't be
+// read shows nothing (the page works without it).
+func (s *Server) unlinkedRows(ctx context.Context, mo *levelOrg) []uiRow {
+	list, err := mo.svc.Unlinked(ctx, mo.org.ID)
+	if err != nil {
+		if !errors.Is(err, orgs.ErrNoUnlinkedList) {
+			s.Log.Warn("organization page: couldn't read the unlinked code accounts", "err", err)
+		}
+		return nil
+	}
+	rows := make([]uiRow, 0, len(list))
+	for _, u := range list {
+		title := u.Text
+		if !u.ByCodeHost {
+			title += " (" + u.At.UTC().Format("2 Jan 2006") + ")"
+		}
+		rows = append(rows, uiRow{Title: title, Line: "To link it again, an owner of that code account and an admin here link it under Link code."})
+	}
+	return rows
+}
+
+// unkept is db without the server's settings kept with it (keptChains):
+// the store itself, for what only it does.
+func unkept(db LevelsStore) LevelsStore {
+	if k, ok := db.(keptChains); ok {
+		return k.LevelsStore
+	}
+	return db
+}
+
+// orgRepoCounter counts the repositories of an organization's projects
+// by code account (store.DB).
+type orgRepoCounter interface {
+	OrgProjectRepoCounts(ctx context.Context, id string) (map[string]int, error)
+}
+
+// maxLinkCandidates is the most code accounts Link code lists.
+const maxLinkCandidates = 20
+
+// linkCandidate is a code account Link code may offer, with one of the
+// person's repositories under it to ask its owners through.
+type linkCandidate struct {
+	a    orgs.Account
+	repo string
+}
+
+// linkCandidatesOf is the code accounts of the person's repositories
+// (as the level reads them) not linked to the organization yet, at most
+// maxLinkCandidates, by login.
+func (s *Server) linkCandidatesOf(ctx context.Context, r *http.Request, linked map[orgs.Account]bool) []linkCandidate {
+	seen := map[string]bool{}
+	var out []linkCandidate
+	for _, repo := range s.levelRepos(r, s.myRepos(r)) {
+		owner, _, _ := strings.Cut(repo, "/")
+		if seen[strings.ToLower(owner)] || len(out) >= maxLinkCandidates {
+			continue
+		}
+		seen[strings.ToLower(owner)] = true
+		sr, err := s.levelsRepo(ctx, repo, s.readRepoID(ctx, repo))
+		if err != nil || sr.Host == "" || sr.OwnerID == "" {
+			continue
+		}
+		a := orgs.Account{Host: sr.Host, OwnerID: sr.OwnerID, Login: cmp.Or(sr.OwnerLogin, owner)}
+		if linked[accountKey(a)] {
+			continue
+		}
+		out = append(out, linkCandidate{a: a, repo: repo})
+	}
+	slices.SortFunc(out, func(x, y linkCandidate) int {
+		return strings.Compare(strings.ToLower(x.a.Login), strings.ToLower(y.a.Login))
+	})
+	return out
+}
+
+// linkCandidates is Link code's rows: each code account of the person's
+// repositories not linked here, with Link to FABRIKAM for its owners who are
+// Admin here, or the sentence saying who can (docs/design/orgs: "Ask an
+// owner of GitHub organization acme to link it"); one linked to another
+// organization says so, naming it only to its owners. served is the code
+// host the page reads through; "" (no code account linked yet) names each
+// by its own.
+func (s *Server) linkCandidates(ctx context.Context, r *http.Request, mo *levelOrg, role access.Role, linked map[orgs.Account]bool, served string, uid int64, post string) []uiRow {
+	u := s.orgRoleUser(r, false)
+	// Without sign-in, whoever may edit repository settings links them.
+	noSignIn := u == nil && s.noSignInEditor(ctx, r, false)
+	var rows []uiRow
+	for _, lc := range s.linkCandidatesOf(ctx, r, linked) {
+		name := accountWords(lc.a, cmp.Or(served, lc.a.Host), uid)
+		row := uiRow{Title: name}
+		owner := noSignIn
+		if u != nil {
+			h := webHostRoles{s: s, r: r, u: u, host: lc.a.Host, via: map[orgs.Account]string{accountKey(lc.a): lc.repo}, known: map[orgs.Account]bool{}}
+			got, err := h.AccountRole(ctx, lc.a, orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}, false)
+			owner = err == nil && got == codehost.RoleOwner
+		}
+		other, elsewhere, err := mo.svc.ForRepo(ctx, lc.a.Host, lc.a.OwnerID)
+		switch {
+		case err != nil:
+			s.Log.Warn("organization page: couldn't read a code account's organization", "err", err)
+			row.Line = orgChangeFailedText
+		case elsewhere:
+			row.Line = orgs.LinkedElsewhereText(other.Name, owner)
+		case !owner:
+			row.Line = "Ask an owner of " + name + " to link it."
+		case role < access.Admin:
+			row.Line = orgs.ErrLinkNeedsAdmin.Error()
+		default:
+			row.Action = &uiAction{Label: "Link to " + mo.org.Name, Post: post, Plain: true, Primary: true,
+				Aria:   "Link " + name + " to " + mo.org.Name,
+				Fields: []uiField{{Name: "act", Value: "link"}, {Name: "host", Value: lc.a.Host}, {Name: "owner_id", Value: lc.a.OwnerID}}}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// orgPost reads the level an organization's form posts to, as its page
+// does: false, after answering, when it can't be read or isn't an
+// organization made in Mergepace. An organization with no code account
+// (#5507) has no level: c is nil and each form checks the role itself.
+func (s *Server) orgPost(w http.ResponseWriter, r *http.Request) (*levelCall, *levelOrg, levelSpot, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, levelPageForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "This form is too large to read.", http.StatusRequestEntityTooLarge)
+		return nil, nil, levelSpot{}, false
+	}
+	if mo := noCodeOrgOf(r); mo != nil {
+		return nil, mo, levelSpot{owner: mo.org.Slug, slug: mo.org.Slug}, true
+	}
+	seen := s.ownerSeen(r, r.PathValue("owner"))
+	if seen == "" {
+		s.notFound(w, r)
+		return nil, nil, levelSpot{}, false
+	}
+	sp := levelSpot{owner: seen}
+	c, _, state, missing := s.readLevelPageCall(r.Context(), r, sp)
+	if missing {
+		s.notFound(w, r)
+		return nil, nil, sp, false
+	}
+	if c == nil {
+		http.Error(w, state.Text, http.StatusServiceUnavailable)
+		return nil, nil, sp, false
+	}
+	mo := s.levelOrgOf(r.Context(), c)
+	if mo == nil {
+		s.notFound(w, r)
+		return nil, nil, sp, false
+	}
+	sp.slug = mo.org.Slug
+	return c, mo, sp, true
+}
+
+// orgLinkedPost is POST /o/{slug}/linked: Link to FABRIKAM (act=link) for an
+// owner of the code account on its host who is Admin of the
+// organization, both read fresh; Unlink (act=unlink) for either, asked
+// first with what it does (confirm=yes then unlinks). The answer is the
+// Linked tab with what happened.
+func (s *Server) orgLinkedPost(w http.ResponseWriter, r *http.Request) {
+	c, mo, sp, ok := s.orgPost(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	show := func(code int, res orgResult) {
+		s.renderOrgOwn(w, r, mo, sp, orgTabLinked, code, &res)
+	}
+	u := s.orgRoleUser(r, true)
+	// Without sign-in, whoever may edit repository settings links the
+	// first code account of an organization with none (docs/design/orgs,
+	// "Server file"; orgPageRole). One with a code account stays
+	// read-only without sign-in, as levels are.
+	noSignIn := u == nil && c == nil && s.noSignInEditor(ctx, r, true)
+	if u == nil && !noSignIn {
+		show(http.StatusForbidden, orgResult{failed: levelSignInText})
+		return
+	}
+	who := orgPerson(u)
+	a := orgs.Account{Host: r.PostFormValue("host"), OwnerID: r.PostFormValue("owner_id")}
+	_, uid := s.userID(r)
+	switch r.PostFormValue("act") {
+	case "link":
+		// Only a code account of the person's own repositories, as Link
+		// code listed it: its login and a repository to ask its owners
+		// through come from there, never from the form.
+		var lc *linkCandidate
+		linked := map[orgs.Account]bool{}
+		for _, l := range mo.accounts {
+			linked[accountKey(l)] = true
+		}
+		for _, x := range s.linkCandidatesOf(ctx, r, linked) {
+			if accountKey(x.a) == accountKey(a) {
+				lc = &x
+				break
+			}
+		}
+		if lc == nil {
+			show(http.StatusBadRequest, orgResult{failed: orgAccountGoneText})
+			return
+		}
+		name := accountWords(lc.a, orgServed(c, lc.a.Host), uid)
+		role := s.orgPageRole(ctx, r, c, mo, true)
+		var may error
+		switch {
+		case noSignIn && role < access.Admin:
+			may = orgs.ErrLinkNeedsAdmin
+		case noSignIn:
+			// Nobody to ask the code host about: whoever may edit
+			// repository settings links any code account listed.
+		default:
+			h := webHostRoles{s: s, r: r, u: u, host: lc.a.Host, via: map[orgs.Account]string{accountKey(lc.a): lc.repo}, known: map[orgs.Account]bool{}}
+			may = orgs.MayLink(ctx, lc.a, name, role, who, h)
+		}
+		if may != nil {
+			show(http.StatusForbidden, orgResult{failed: may.Error()})
+			return
+		}
+		err := mo.svc.Link(ctx, mo.org.ID, lc.a, who)
+		switch {
+		case errors.Is(err, orgs.ErrLinkedElsewhere):
+			other, _, _ := mo.svc.ForRepo(ctx, lc.a.Host, lc.a.OwnerID)
+			show(http.StatusConflict, orgResult{failed: orgs.LinkedElsewhereText(other.Name, true)})
+			return
+		case errors.Is(err, orgs.ErrTooManyAccounts):
+			show(http.StatusConflict, orgResult{failed: err.Error()})
+			return
+		case err != nil:
+			s.Log.Warn("organization page: couldn't link a code account", "err", err)
+			show(http.StatusServiceUnavailable, orgResult{failed: orgChangeFailedText})
+			return
+		}
+		s.Log.Info("organization: code account linked", "org", mo.org.ID, "host", lc.a.Host, "owner_id", lc.a.OwnerID, "by", who.Login)
+		if c == nil {
+			// Its first code account: its page reads through it now, so
+			// it opens again at the same address (Post/Redirect/Get).
+			http.Redirect(w, r, sp.base()+"/"+orgTabLinked, http.StatusSeeOther)
+			return
+		}
+		show(http.StatusOK, orgResult{done: "Linked " + name + " to " + mo.org.Name + ". Its repositories take " + mo.org.Name + "'s rules now."})
+	case "unlink":
+		var held *orgs.Account
+		for _, l := range mo.accounts {
+			if accountKey(l) == accountKey(a) {
+				held = &l
+				break
+			}
+		}
+		if held == nil {
+			show(http.StatusConflict, orgResult{failed: orgs.ErrNotLinked.Error()})
+			return
+		}
+		name := accountWords(*held, orgServed(c, held.Host), uid)
+		h := s.orgHostRoles(ctx, r, u, c, mo)
+		if err := orgs.MayUnlink(ctx, *held, s.orgPageRole(ctx, r, c, mo, true), who, h); err != nil {
+			show(http.StatusForbidden, orgResult{failed: err.Error()})
+			return
+		}
+		if r.PostFormValue("confirm") != "yes" {
+			// Asked first: its repositories stop taking the
+			// organization's rules, which may make them looser.
+			show(http.StatusOK, orgResult{unlink: &orgUnlinkAsk{Account: *held, Title: "Unlink " + name + " from " + mo.org.Name + "?",
+				Lines: []string{
+					"Looser: its repositories stop taking the rules and limits of " + mo.org.Name + " and its projects; each keeps only its own and this server's.",
+					"An owner of it and an admin of " + mo.org.Name + " can link it again later.",
+				}}})
+			return
+		}
+		err := mo.svc.Unlink(ctx, mo.org.ID, *held, who)
+		switch {
+		case errors.Is(err, orgs.ErrNotLinked):
+			show(http.StatusConflict, orgResult{failed: err.Error()})
+			return
+		case err != nil:
+			s.Log.Warn("organization page: couldn't unlink a code account", "err", err)
+			show(http.StatusServiceUnavailable, orgResult{failed: orgChangeFailedText})
+			return
+		}
+		s.Log.Info("organization: code account unlinked", "org", mo.org.ID, "host", held.Host, "owner_id", held.OwnerID, "by", who.Login)
+		if len(mo.accounts) == 1 {
+			// Its last code account: the page was read through it, so
+			// nothing of the organization shows here any more.
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		show(http.StatusOK, orgResult{done: "Unlinked " + name + " from " + mo.org.Name + "."})
+	default:
+		show(http.StatusBadRequest, orgResult{failed: "Nothing was changed: press Link or Unlink on one of the rows."})
+	}
+}
+
+// orgNamePost is POST /o/{slug}/name: the organization's Owner changes
+// its name and address in place. The old address redirects for 90 days
+// (RenameOrg keeps it), and the answer goes to the new one.
+func (s *Server) orgNamePost(w http.ResponseWriter, r *http.Request) {
+	c, mo, sp, ok := s.orgPost(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	name, slug := strings.TrimSpace(r.PostFormValue("name")), strings.ToLower(strings.TrimSpace(r.PostFormValue("slug")))
+	tab := r.PostFormValue("tab")
+	if !slices.Contains([]string{orgTabProjects, orgTabLinked, orgTabPeople, orgTabRules, orgTabHowMuch}, tab) {
+		tab = orgTabRules
+	}
+	refuse := func(code int, why string) {
+		s.renderOrgOwn(w, r, mo, sp, tab, code, &orgResult{failed: why, rename: true, name: name, slug: r.PostFormValue("slug")})
+	}
+	// Without sign-in nobody is signed in: whoever may edit repository
+	// settings is its Owner while it has no code account (orgPageRole).
+	u := s.orgRoleUser(r, true)
+	if s.orgPageRole(ctx, r, c, mo, true) < access.Owner {
+		refuse(http.StatusForbidden, orgOwnerOnlyText)
+		return
+	}
+	if slug == "" {
+		slug = orgs.SlugFrom(name)
+	}
+	if _, err := orgs.CheckName(name); err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := orgs.CheckSlug(slug); err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	o, err := mo.svc.Store.RenameOrg(ctx, mo.org.ID, name, slug, orgPerson(u), s.Now())
+	switch {
+	case errors.Is(err, orgs.ErrNameTaken), errors.Is(err, orgs.ErrSlugTaken):
+		refuse(http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		s.Log.Warn("organization page: couldn't rename the organization", "err", err)
+		refuse(http.StatusServiceUnavailable, orgChangeFailedText)
+		return
+	}
+	s.Log.Info("organization: renamed", "org", o.ID, "by", orgPerson(u).Login)
+	// The page again at its new address (Post/Redirect/Get).
+	http.Redirect(w, r, levelSpot{owner: sp.owner, slug: o.Slug}.base()+"/"+tab, http.StatusSeeOther)
+}
+
+// orgDeleteStore is what Delete organization needs (store.DB).
+type orgDeleteStore interface {
+	DeleteOrgWithData(ctx context.Context, id string, by orgs.Person, now time.Time) ([]store.OrgAccountDelete, error)
+}
+
+// orgDeletePost is POST /o/{slug}/delete: Delete organization, for its
+// Owner who owns every code account linked to it on the code host (each
+// one's data is deleted), read fresh with the session the database
+// confirms, after typing its name. Its code accounts' data is deleted in
+// batches as "Delete this organization's data" does; the organization
+// itself goes at once. The answer is the home page.
+func (s *Server) orgDeletePost(w http.ResponseWriter, r *http.Request) {
+	c, mo, sp, ok := s.orgPost(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	refuse := func(code int, why string) {
+		s.renderOrgOwn(w, r, mo, sp, orgTabRules, code, &orgResult{failed: why})
+	}
+	u := s.orgRoleUser(r, true)
+	if u == nil || s.orgPageRole(ctx, r, c, mo, true) < access.Owner {
+		refuse(http.StatusForbidden, orgOwnerOnlyText)
+		return
+	}
+	if !s.ownsEveryAccount(ctx, r, c, mo) {
+		refuse(http.StatusForbidden, orgDeleteOwnsAllText)
+		return
+	}
+	if strings.TrimSpace(r.PostFormValue("name")) != mo.org.Name {
+		refuse(http.StatusBadRequest, orgDeleteTypeText)
+		return
+	}
+	ldb := s.levelsStore()
+	if c != nil {
+		ldb = c.db
+	}
+	db, ok := unkept(ldb).(orgDeleteStore)
+	if !ok {
+		refuse(http.StatusServiceUnavailable, orgDeleteNoDBText)
+		return
+	}
+	asked, err := db.DeleteOrgWithData(ctx, mo.org.ID, orgs.Person{ID: strconv.FormatInt(u.ID, 10), Login: u.Login}, s.Now())
+	switch {
+	case errors.Is(err, store.ErrNoAccountLogin):
+		refuse(http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		s.Log.Warn("organization page: couldn't delete the organization", "err", err)
+		refuse(http.StatusServiceUnavailable, orgChangeFailedText)
+		return
+	}
+	s.Log.Info("organization: deleted", "org", mo.org.ID, "accounts", len(asked), "by", u.Login)
+	s.kickOrgDeletes()
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// newOrgPath is New organization (#5095; docs/design/orgs, "First run and
+// New project"): one field, its name. It is not under /o/ so that no
+// organization's address can take its place.
+const newOrgPath = "/organizations/new"
+
+// newOrgView is New organization's page.
+type newOrgView struct {
+	Answer, Post, Name, Failed string
+	// CanMake is false when the person can't make one (Failed says what to
+	// do), so the form is left out.
+	CanMake bool
+}
+
+const (
+	newOrgNeedsSignInText = "Sign in to make an organization."
+	newOrgNotAllowedText  = "Only people who may change this server's settings can make an organization here. Ask one of them to make it for you."
+	newOrgOffText         = "Organizations aren't on for this server yet. Ask whoever runs it to turn them on."
+)
+
+// newOrgMaker is who is making an organization on r (read fresh) and
+// whether they may: a person signed in; without sign-in, whoever may
+// edit repository settings (docs/design/orgs, "Server file, API and
+// MCP"). Access keys never make one.
+func (s *Server) newOrgMaker(r *http.Request) (orgs.Person, bool) {
+	if agentCall(r) {
+		return orgs.Person{}, false
+	}
+	if s.Auth == nil {
+		return orgs.Person{}, s.noSignInEditor(r.Context(), r, true)
+	}
+	u := s.orgRoleUser(r, true)
+	return orgPerson(u), u != nil
+}
+
+// renderNewOrg answers with New organization's page, code as its status.
+func (s *Server) renderNewOrg(w http.ResponseWriter, r *http.Request, code int, v *newOrgView) {
+	v.Post = newOrgPath
+	if v.Answer == "" {
+		v.Answer = "Name your organization"
+	}
+	if code != http.StatusOK {
+		w.WriteHeader(code)
+	}
+	s.render(w, "levels", "layout.html", s.page(r, pageData{Title: "New organization", Level: &levelPage{NewOrg: v}}))
+}
+
+// newOrgPage is GET /organizations/new.
+func (s *Server) newOrgPage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.newOrgMaker(r); !ok {
+		text := newOrgNotAllowedText
+		if s.Auth != nil && s.orgRoleUser(r, false) == nil {
+			text = newOrgNeedsSignInText
+		}
+		s.renderNewOrg(w, r, http.StatusForbidden, &newOrgView{Failed: text})
+		return
+	}
+	if _, ok := orgsStoreOf(s.levelsStore()); !ok || !s.levelsOn(r.Context()) {
+		s.renderNewOrg(w, r, http.StatusNotFound, &newOrgView{Failed: newOrgOffText})
+		return
+	}
+	s.renderNewOrg(w, r, http.StatusOK, &newOrgView{CanMake: true})
+}
+
+// newOrgPost is POST /organizations/new: it makes the organization with
+// the name (its address from the name; the daily cap and the cap per
+// person apply, refused with what to do) and opens its Linked tab, where
+// Link code is filled. A name that is empty or taken shows the form
+// again with what to change.
+func (s *Server) newOrgPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, levelPageForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "This form is too large to read.", http.StatusRequestEntityTooLarge)
+		return
+	}
+	by, ok := s.newOrgMaker(r)
+	if !ok {
+		s.renderNewOrg(w, r, http.StatusForbidden, &newOrgView{Failed: newOrgNotAllowedText})
+		return
+	}
+	ostore, ok := orgsStoreOf(s.levelsStore())
+	if !ok || !s.levelsOn(r.Context()) {
+		s.renderNewOrg(w, r, http.StatusNotFound, &newOrgView{Failed: newOrgOffText})
+		return
+	}
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	refuse := func(code int, why string) {
+		s.renderNewOrg(w, r, code, &newOrgView{CanMake: true, Name: name, Failed: why})
+	}
+	if _, err := orgs.CheckName(name); err != nil {
+		refuse(http.StatusBadRequest, err.Error())
+		return
+	}
+	o, err := orgs.Service{Store: ostore, Now: s.Now}.Make(r.Context(), name, by)
+	var full *orglimits.FullError
+	switch {
+	case errors.Is(err, orgs.ErrNameTaken), errors.Is(err, orgs.ErrSlugTaken):
+		refuse(http.StatusConflict, err.Error())
+		return
+	case errors.As(err, &full):
+		refuse(http.StatusTooManyRequests, full.Error())
+		return
+	case err != nil:
+		s.Log.Warn("new organization: couldn't make the organization", "err", err)
+		refuse(http.StatusServiceUnavailable, orgChangeFailedText)
+		return
+	}
+	s.Log.Info("organization: made", "org", o.ID, "by", by.Login)
+	http.Redirect(w, r, orgSlugPath(o.Slug)+"/linked", http.StatusSeeOther)
+}

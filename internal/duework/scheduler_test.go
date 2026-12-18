@@ -1,0 +1,232 @@
+package duework
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// A run's context ends no later than its lease, so a copy that is slow
+// never runs a pair another copy may take (#4911).
+func TestRunEndsWithItsLease(t *testing.T) {
+	t.Parallel()
+
+	db := testStore(t)
+	ctx := context.Background()
+	// Copy-a's clock moves 20 seconds on every read, so the time between
+	// taking the lease and starting the run is known, not a few nanoseconds.
+	var mu sync.Mutex
+	at := time.Now()
+	stepping := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		at = at.Add(20 * time.Second)
+		return at
+	}
+	mk := func(holder string, now func() time.Time) *Scheduler {
+		s, err := New(db, Options{Holder: holder, Lease: time.Minute, Now: now, Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a, b := mk("copy-a", stepping), mk("copy-b", time.Now)
+	started, release := make(chan time.Time), make(chan struct{})
+	register(t, a, Job{Name: "sweep", Repos: repos("acme/app"), Run: func(ctx context.Context, _ string, now time.Time) (time.Time, error) {
+		d, ok := ctx.Deadline()
+		if !ok {
+			t.Error("a run has no deadline: nothing ends it with its lease")
+		}
+		started <- d
+		<-release
+		return now.Add(time.Hour), nil
+	}})
+	bRuns := 0
+	register(t, b, Job{Name: "sweep", Repos: repos("acme/app"), Run: func(context.Context, string, time.Time) (time.Time, error) {
+		bRuns++
+		return time.Time{}, nil
+	}})
+	// Save the pair first: RunDue reads what is due before it syncs, so
+	// on a real clock a pair it saves itself isn't due yet.
+	if err := a.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := a.RunDue(ctx, time.Hour); err != nil {
+			t.Error(err)
+		}
+	}()
+	var deadline time.Time
+	select {
+	case deadline = <-started:
+	case <-done:
+		t.Fatal("copy-a didn't run the pair")
+	}
+	p, ok, err := db.DuePairOf(ctx, "sweep", "acme/app")
+	if err != nil || !ok || p.Holder != "copy-a" {
+		t.Fatalf("pair while copy-a runs it: %+v %v %v", p, ok, err)
+	}
+	// The lease is a minute from when it was taken; the clock has moved on
+	// since, so what is left of it is shorter. A run given a whole lease
+	// would still have a minute.
+	if left := time.Until(deadline); left > 45*time.Second {
+		t.Fatalf("the run may go on for %v: past its lease, which has at most 40s left", left)
+	}
+	// While copy-a runs it, copy-b doesn't.
+	if rep, err := b.RunDue(ctx, time.Hour); err != nil || len(rep.Ran) != 0 || bRuns != 0 {
+		t.Fatalf("copy-b ran a pair copy-a holds: %+v %v", rep.Ran, err)
+	}
+	close(release)
+	<-done
+}
+
+// The failures in a row are those saved when the lease was taken, not those
+// DueWork read before another copy failed the pair (#4911).
+func TestFailureCountIsReadUnderTheLease(t *testing.T) {
+	t.Parallel()
+
+	db := testStore(t)
+	ctx := context.Background()
+	c := newClock()
+	st := &afterReadStore{Store: db}
+	s := newScheduler(t, st, c, "copy-a", Options{})
+	register(t, s, Job{Name: "sweep", Repos: repos("acme/app"), Run: func(context.Context, string, time.Time) (time.Time, error) {
+		return time.Time{}, errors.New("the code host answered 502")
+	}})
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Between DueWork and TakeDueWork, copy-b fails the pair five times.
+	st.between = func() {
+		now := c.Now()
+		if ok, _, err := db.TakeDueWork(ctx, "sweep", "acme/app", "copy-b", now, now.Add(time.Minute)); !ok || err != nil {
+			t.Errorf("copy-b take: %v %v", ok, err)
+		}
+		if ok, err := db.DoneDueWork(ctx, "sweep", "acme/app", "copy-b", now, now, 5); !ok || err != nil {
+			t.Errorf("copy-b done: %v %v", ok, err)
+		}
+	}
+	rep, err := s.RunDue(ctx, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Ran) != 1 || rep.Ran[0].Failures != 6 {
+		t.Fatalf("ran %+v, want its failures 6 (five saved, one more)", rep.Ran)
+	}
+	if p, _, _ := db.DuePairOf(ctx, "sweep", "acme/app"); p.Failures != 6 {
+		t.Fatalf("saved failures %d, want 6", p.Failures)
+	}
+}
+
+// afterReadStore runs between once, right after the first DueWork read.
+type afterReadStore struct {
+	Store
+	between func()
+}
+
+func (a *afterReadStore) TakeDueWork(ctx context.Context, job, repo, holder string, now, until time.Time) (bool, int, error) {
+	if f := a.between; f != nil {
+		a.between = nil
+		f()
+	}
+	return a.Store.TakeDueWork(ctx, job, repo, holder, now, until)
+}
+
+// Waking a repository the job has no pair for makes none (#4911).
+func TestWakeOfAnUnknownRepositoryMakesNoRow(t *testing.T) {
+	t.Parallel()
+
+	db := testStore(t)
+	ctx := context.Background()
+	s := newScheduler(t, db, newClock(), "copy-a", Options{})
+	register(t, s, Job{Name: "sweep", Repos: repos("acme/app"), Run: func(context.Context, string, time.Time) (time.Time, error) {
+		return time.Time{}, nil
+	}})
+	if err := s.Wake(ctx, "sweep", "acme/other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := db.DuePairOf(ctx, "sweep", "acme/other"); ok {
+		t.Fatal("waking an unknown repository made a row")
+	}
+	if rep, err := s.RunDue(ctx, time.Hour); err != nil || len(rep.Ran) != 1 || rep.Ran[0].Repo != "acme/app" {
+		t.Fatalf("ran %+v %v, want only acme/app", rep.Ran, err)
+	}
+}
+
+// A run can read when its pair last ended a run, as saved by the run before
+// it (any copy), so its own timers needn't start again at each cold start
+// (#5036).
+func TestRunSeesTheSavedLastRun(t *testing.T) {
+	t.Parallel()
+	db := testStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return at }
+	s, err := New(db, Options{Holder: "copy-a", Now: clock, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []time.Time
+	register(t, s, Job{Name: "sweep", Repos: repos("acme/app"), Run: func(ctx context.Context, _ string, now time.Time) (time.Time, error) {
+		seen = append(seen, LastRun(ctx))
+		return now.Add(time.Minute), nil
+	}})
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := at
+	for i := 0; i < 2; i++ {
+		if _, err := s.RunDue(ctx, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		at = at.Add(2 * time.Minute)
+		mu.Unlock()
+	}
+	if len(seen) != 2 || !seen[0].IsZero() || !seen[1].Equal(first) {
+		t.Fatalf("saw last runs %v, want zero then %v", seen, first)
+	}
+}
+
+// A repository list cut off by the run's context comes back empty without
+// an error (a list cache does that): it must not be synced, or every pair of
+// the job is dropped until the next sync.
+func TestCutOffRepoListIsNotSynced(t *testing.T) {
+	t.Parallel()
+
+	st := &syncCounter{}
+	s := newScheduler(t, st, newClock(), "copy-a", Options{})
+	// The run's context ends while the list is read: cancel it from the read
+	// itself, so no real time is involved.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	register(t, s, Job{Name: "sweep", Repos: func(ctx context.Context) ([]string, error) {
+		cancel()
+		<-ctx.Done()
+		return nil, nil
+	}, Run: func(context.Context, string, time.Time) (time.Time, error) { return time.Time{}, nil }})
+	if err := s.sync(ctx, true); err == nil {
+		t.Fatal("a cut-off list read synced without an error")
+	}
+	if st.calls.Load() != 0 {
+		t.Fatal("a cut-off list was synced: the job's pairs would be dropped")
+	}
+}
+
+// syncCounter is a Store that only counts SyncDueWork calls.
+type syncCounter struct {
+	Store
+	calls atomic.Int32
+}
+
+func (c *syncCounter) SyncDueWork(context.Context, string, []string, time.Time) (int64, int64, error) {
+	c.calls.Add(1)
+	return 0, 0, nil
+}

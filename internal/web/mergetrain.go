@@ -1,0 +1,1043 @@
+package web
+
+// Mergepace's own merge train, the green path (#5870; docs/design/launch,
+// "Merge train when the code host has no queue"). With merge.train on and
+// the code host's queue off (TrainAllowed), an agent's pull request that
+// the merge rules allow but the fresh-base rule holds (its base branch moved
+// under it: freshbase.go) doesn't wait for a branch update of its own: it
+// joins the repository's train (mergeAllowed, after every hold Mergepace's
+// own merge has). Once two or more are ready, Mergepace builds a train
+// branch from the base branch's head with their exact heads merged in
+// (mergequeue.Train.Build), and CI tests them together in one run. Which
+// pull requests are held and ready is saved (train marks:
+// mergetrain_marks.go, #6452), so checks on different server copies, or
+// before a restart, still meet in one train; while two or more are ready,
+// none is brought up to date on its own (mayCatchUp).
+//
+// Everything after that acts on events, never on a timer:
+//   - CI finishing on the train's branch (noteTrainEvent): a green train
+//     merges its pull requests one by one, in train order, each decided
+//     again and through the same holds (mergeOwn, mergeInTrain), then
+//     checks that the base branch holds the train's files after each
+//     (mergequeue.Train.Land). If the base branch moved by anything else,
+//     the train stops and the pull requests left go into a new one. A red
+//     train merges nothing: it splits in halves, each tested as its own
+//     train, to find the pull request that breaks it (mergetrain_split.go).
+//   - A new push, changes asked, a lost approval or a close on a pull
+//     request in the train takes it out: the train ends and the rest build
+//     a new one (trainOut).
+//
+// The running train is saved (MergeTrainStore: its number, branch, commits
+// and pull requests with their heads), so a restart or another server copy
+// lands or ends it without building it again; only one train runs per
+// repository, and only one copy lands it (the saved state moves from
+// testing to landing once). A train's branch is deleted when it ends.
+// Pull requests in a train get no branch updates (mayCatchUp).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/codehost"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/integration"
+	"github.com/mergepace/mergepace/internal/listcache"
+	"github.com/mergepace/mergepace/internal/mergequeue"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// MergeTrainStore keeps each repository's running merge train (store.DB's,
+// #5870). The MergeHolds store keeps it when it has these methods, as the
+// database's does (cmd/mergepace); without them no train runs: a train
+// that only one copy's memory knows could be landed twice, or never ended.
+type MergeTrainStore interface {
+	StartMergeTrain(ctx context.Context, repo string, at, staleBefore time.Time) (n int, ok bool, err error)
+	SaveMergeTrain(ctx context.Context, repo string, t store.MergeTrain, at time.Time) error
+	MergeTrainRunning(ctx context.Context, repo string) (store.MergeTrain, bool, error)
+	MoveMergeTrain(ctx context.Context, repo string, n int, from, to string, at time.Time) (bool, error)
+	EndMergeTrain(ctx context.Context, repo string, n int, why string, at time.Time) error
+	NextMergeTrain(ctx context.Context, repo string, n int, why string, next store.MergeTrain, at time.Time) (int, error)
+	MergeTrainFailed(ctx context.Context, repo string, pr int, head string) (bool, error)
+	// The pull requests a train left out, with why, so their builder
+	// starts after a restart too (#5975: mergetrain_fixstart.go).
+	SaveMergeTrainLeft(ctx context.Context, repo string, l store.MergeTrainLeft, staleBefore time.Time) error
+	MergeTrainLeftOut(ctx context.Context, repo string, since time.Time) ([]store.MergeTrainLeft, error)
+}
+
+const (
+	// trainReadyFor is how long a pull request that joined counts as ready
+	// for the next train without word from a new check: its next check
+	// marks it again.
+	trainReadyFor = 30 * time.Minute
+	// trainStaleFor is how long a running train may go unsaved before the
+	// next start ends it (a copy that stopped mid-train, or CI that never
+	// reported): longer than a train's CI takes.
+	trainStaleFor = 6 * time.Hour
+	// trainCIDelay gathers a burst of CI events on a train's branch (each
+	// job finishing) into one read of its CI.
+	trainCIDelay = 15 * time.Second
+	// trainWorkFor bounds building or landing one train.
+	trainWorkFor = 5 * time.Minute
+	// trainSavedFor bounds one read or save of the running train.
+	trainSavedFor = 5 * time.Second
+	// trainKnownFor is how long this copy reuses what it read of a
+	// repository's running train for words and branch updates (never to
+	// merge: landing reads it again).
+	trainKnownFor = 30 * time.Second
+	// trainMarksMax and trainMarksPerRepo bound the pull requests this copy
+	// remembers for trains when marks aren't saved (memTrainMarks).
+	trainMarksMax     = 20000
+	trainMarksPerRepo = 500
+)
+
+// trainMark is what this copy knows of one pull request for trains, on one
+// head (a new head starts a new mark), when marks aren't saved
+// (memTrainMarks; saved, it is a store.TrainMark: mergetrain_marks.go).
+type trainMark struct {
+	head string
+	// held is the fresh-base hold's title on head (freshHold): only a pull
+	// request held by it may join a train.
+	held string
+	// ready is when it passed every hold and joined; zero when it hasn't.
+	ready time.Time
+	// left: a train left it out, or its train failed, on this head: it
+	// merges on its own, as before trains, and doesn't join again.
+	left bool
+}
+
+// trainKnown is a repository's running train as this copy last read it.
+type trainKnown struct {
+	run     mergequeue.Running
+	state   string
+	running bool
+	at      time.Time
+}
+
+// trainOps are the reads and the merge a train makes outside the code host
+// adapter: the server's own (serverTrainOps), or a test's.
+type trainOps interface {
+	// allowed says whether a train may run for repo now.
+	allowed(ctx context.Context, repo string) bool
+	// baseHead reads branch's head in repo.
+	baseHead(ctx context.Context, repo, branch string) (string, error)
+	// ci is CI's state on the train's head sha (github.ChecksPassing …),
+	// as a merge into base reads it, and the name of a check that failed
+	// ("" when none is named).
+	ci(ctx context.Context, repo, base, sha string) (state, failed string, err error)
+	// halted says whether repo's merges are held now (brakeHolds): main's
+	// tests failing or unread, the stop after a bad merge, or the hourly
+	// cap reached. A split stops then.
+	halted(ctx context.Context, repo string) bool
+	// land merges p as part of a green train: decided again, through every
+	// hold, at exactly p.Head.
+	land(ctx context.Context, repo string, p mergequeue.TrainPull) error
+	// size is merge.train_size in force for repo.
+	size(repo string) int
+}
+
+// trainState is one server's trains: what it knows of pull requests and
+// running trains, and which repositories it is building or landing for.
+type trainState struct {
+	mu      sync.Mutex
+	marks   *listcache.LRU[string, trainMark]  // "repo#pr" → mark
+	known   *listcache.LRU[string, trainKnown] // lower-case repo → running train
+	files   *listcache.LRU[string, []string]   // "repo#pr@head" → changed paths (mergetrain_files.go)
+	busy    map[string]bool                    // lower-case repo → building or landing here
+	landing map[string]mergequeue.TrainPull    // lower-case repo → the train's pull request this copy merges now
+	ciWait  map[string]bool                    // lower-case repo → a CI read is coming
+	ciDelay time.Duration
+	// Set by tests; nil is the server's own.
+	ops       trainOps
+	store     MergeTrainStore
+	markStore TrainMarkStore
+	host      codehost.Host
+	waiting   func(ctx context.Context, repo string) map[int]int // pull request → tasks waiting for its files (mergetrain_priority.go)
+}
+
+// trainStates holds each server's trainState (Server has no field for it).
+var trainStates sync.Map // *Server → *trainState
+
+func (s *Server) train() *trainState {
+	if st, ok := trainStates.Load(s); ok {
+		return st.(*trainState)
+	}
+	st, _ := trainStates.LoadOrStore(s, &trainState{
+		marks:   listcache.NewLRU[string, trainMark](trainMarksMax, trainMarksPerRepo, trainMarkRepo),
+		known:   listcache.NewLRU[string, trainKnown](trainMarksMax, 1, func(k string) string { return k }),
+		files:   listcache.NewLRU[string, []string](trainFilesMax, trainFilesPerRepo, trainMarkRepo),
+		busy:    map[string]bool{},
+		landing: map[string]mergequeue.TrainPull{},
+		ciWait:  map[string]bool{},
+		ciDelay: trainCIDelay,
+	})
+	return st.(*trainState)
+}
+
+// trainMarkRepo is the repository of a mark's key ("repo#pr").
+func trainMarkRepo(k string) string {
+	repo, _, _ := strings.Cut(k, "#")
+	return repo
+}
+
+func (st *trainState) opsFor(s *Server) trainOps {
+	if st.ops != nil {
+		return st.ops
+	}
+	return serverTrainOps{s}
+}
+
+// trainStore is where trains are saved; nil when nowhere (no train runs).
+func (s *Server) trainStore() MergeTrainStore {
+	st := s.train()
+	if st.store != nil {
+		return st.store
+	}
+	ts, _ := s.MergeHolds.(MergeTrainStore)
+	return ts
+}
+
+// trainHost is the code host adapter a train's branch calls go through.
+func (s *Server) trainHost() codehost.Host {
+	if h := s.train().host; h != nil {
+		return h
+	}
+	return s.revertHost()
+}
+
+// serverTrainOps are the server's own train reads and merge.
+type serverTrainOps struct{ s *Server }
+
+func (o serverTrainOps) allowed(ctx context.Context, repo string) bool {
+	return o.s.TrainAllowed(ctx, repo)
+}
+
+func (o serverTrainOps) baseHead(ctx context.Context, repo, branch string) (string, error) {
+	if o.s.GitHub == nil {
+		return "", errors.New("no code host")
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	return o.s.GitHub.BranchHead(integration.WithCaller(ctx, "merge train"), owner, name, branch)
+}
+
+// ci reads CI on a train's head as a merge into base does (every check
+// required on base must be there and green), as main's CI is read: the
+// train's commits are Mergepace's own merges.
+func (o serverTrainOps) ci(ctx context.Context, repo, base, sha string) (string, string, error) {
+	if o.s.GitHub == nil {
+		return "", "", errors.New("no code host")
+	}
+	owner, name, _ := strings.Cut(repo, "/")
+	ci, err := o.s.GitHub.CommitCIFor(integration.WithCaller(ctx, "merge train"), owner, name, sha, CheckName, o.s.appID(), base, nil, nil)
+	failed := ""
+	if len(ci.Failed) > 0 {
+		failed = ci.Failed[0].Name
+	}
+	return ci.State, failed, err
+}
+
+func (o serverTrainOps) halted(ctx context.Context, repo string) bool {
+	return o.s.brakeHolds(ctx, repo)
+}
+
+func (o serverTrainOps) land(ctx context.Context, repo string, p mergequeue.TrainPull) error {
+	return o.s.landPull(ctx, repo, p)
+}
+
+func (o serverTrainOps) size(repo string) int {
+	if cfg, ok := o.s.plannerSettingOf(repo); ok {
+		return cfg.TrainSize()
+	}
+	return 0 // unknown: Build refuses it
+}
+
+// trainOn says whether a train may run for repo now: merge.train is on,
+// the host's queue off, CI runs on train branches and branches needn't be
+// up to date (TrainAllowed), trains can be saved, and the code host can
+// build a train's branch. Anything not known says no.
+func (s *Server) trainOn(ctx context.Context, repo string) bool {
+	if s.trainStore() == nil {
+		return false
+	}
+	h := s.trainHost()
+	if h == nil || !h.Caps().Has(codehost.CapTrain) {
+		return false
+	}
+	return s.train().opsFor(s).allowed(ctx, repo)
+}
+
+// trainNoteHeld remembers that the fresh-base rule held pull request pr on
+// head with title (freshHold), so the merge that follows may join a train
+// (trainCandidate); title "" forgets it (let through, or held for something
+// a train can't settle).
+//
+// The mark is saved (trainMarkStore), so the copy whose check joins it to a
+// train needn't be the one whose check held it. Nothing is noted where no
+// train can be saved, or the repository's trains are off (merge.train off,
+// or the code host's queue on): no train runs there, and a later check
+// notes it again once one may.
+func (s *Server) trainNoteHeld(repo string, pr int, head, title string) {
+	if repo == "" || pr <= 0 || head == "" || s.trainStore() == nil {
+		return
+	}
+	if possible, known := s.trainPossible(repo); known && !possible {
+		return
+	}
+	_, _, err := s.trainMarkEdit(context.Background(), repo, pr, func(m store.TrainMark, ok bool) (store.TrainMark, store.TrainMarkEdit) {
+		if !ok || m.Head != head {
+			if title == "" {
+				return m, store.TrainMarkSame
+			}
+			m = store.TrainMark{Head: head}
+		} else if m.Held == title {
+			return m, store.TrainMarkSame
+		}
+		m.Held = title
+		return m, store.TrainMarkSave
+	})
+	if err != nil {
+		// Not noted: it doesn't join a train with this check (fail closed),
+		// and is brought up to date as without trains.
+		s.trainMarksWarn(repo, "merge train: couldn't save that the fresh-base rule held a pull request; it doesn't join a train until it can", err)
+	}
+}
+
+// trainCandidate says whether ans, held only by the fresh-base rule on its
+// head (and allowed by the merge rules before it), may join a train
+// instead of waiting for a branch update: not one a train left out on this
+// head, and only while a train may run.
+func (s *Server) trainCandidate(ctx context.Context, ans mergeAnswer) bool {
+	if ans.Allowed || !ans.wasAllowed || ans.Head == "" || ans.brake == "" || ans.fixMain || ans.sharedHeld {
+		return false
+	}
+	if s.trainStore() == nil {
+		return false
+	}
+	m, ok, err := s.trainMarkOf(ctx, ans.Repo, ans.PR)
+	if err != nil {
+		s.trainMarksWarn(ans.Repo, "merge train: couldn't read a pull request's train mark; it doesn't join a train now", err)
+		return false
+	}
+	if !ok || m.Head != ans.Head || m.Held != ans.brake || m.Left {
+		return false
+	}
+	if !s.trainOn(ctx, ans.Repo) {
+		// It could have joined one: why none runs is a flow fact
+		// (flowfacts.go, #6464).
+		if code := s.trainOffCode(ctx, ans.Repo); code != "" {
+			s.noteTrainSkipped(ans.Repo, code)
+		}
+		return false
+	}
+	return true
+}
+
+// trainRunning reads repo's running train from the store (never from this
+// copy's memory) and keeps it for trainKnown. A train nobody saved for
+// trainStaleFor (its CI never reported, or a copy stopped while building or
+// landing it) ends here, unmerged, and its pull requests are checked
+// again: a lost event never keeps trains off.
+func (s *Server) trainRunning(ctx context.Context, repo string) (mergequeue.Running, string, bool, error) {
+	ts := s.trainStore()
+	if ts == nil {
+		return mergequeue.Running{}, "", false, errors.New("trains aren't saved here")
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trainSavedFor)
+	t, ok, err := ts.MergeTrainRunning(rctx, repo)
+	cancel()
+	if err != nil {
+		return mergequeue.Running{}, "", false, err
+	}
+	run := runningOf(t)
+	if ok && s.Now().Sub(t.Updated) >= trainStaleFor {
+		s.Log.Info("merge train: nothing heard from it for hours, so it ends unmerged", "repo", repo, "train", t.Number, "state", t.State)
+		s.trainEnd(ctx, repo, run, "stale")
+		s.trainRequeue(repo, run.AllPulls())
+		return mergequeue.Running{}, "", false, nil
+	}
+	st := s.train()
+	st.mu.Lock()
+	st.known.Put(strings.ToLower(repo), trainKnown{run: run, state: t.State, running: ok, at: s.Now()})
+	st.mu.Unlock()
+	return run, t.State, ok, nil
+}
+
+// trainKnownOf is repo's running train as this copy read it in the last
+// trainKnownFor, else as read now; ok is false when none runs, or it can't
+// be read. Only for words and branch updates: landing reads it again.
+func (s *Server) trainKnownOf(repo string) (mergequeue.Running, bool) {
+	if !s.trainOn(context.Background(), repo) {
+		return mergequeue.Running{}, false // no train runs: nothing read
+	}
+	st := s.train()
+	st.mu.Lock()
+	k, found := st.known.Get(strings.ToLower(repo))
+	st.mu.Unlock()
+	if found && s.Now().Sub(k.at) < trainKnownFor {
+		return k.run, k.running
+	}
+	run, _, ok, err := s.trainRunning(context.Background(), repo)
+	return run, ok && err == nil
+}
+
+// forgetTrainKnown drops what this copy read of repo's running train: it
+// just changed it.
+func (s *Server) forgetTrainKnown(repo string) {
+	st := s.train()
+	st.mu.Lock()
+	st.known.Delete(strings.ToLower(repo))
+	st.mu.Unlock()
+}
+
+// runningOf is a saved train as the train kind reads it.
+func runningOf(t store.MergeTrain) mergequeue.Running {
+	r := mergequeue.Running{Number: t.Number, Branch: t.Branch, BaseBranch: t.BaseBranch, Base: t.Base, Head: t.Head, Started: t.Started,
+		RetryCheck: t.RetryCheck, RetryBase: t.RetryBase, RetryHead: t.RetryHead, SplitOf: t.SplitOf}
+	if len(t.Pulls) > 0 {
+		r.Pulls = trainPulls(t.Pulls)
+	}
+	for _, h := range t.Halves {
+		if len(h) > 0 {
+			r.Halves = append(r.Halves, trainPulls(h))
+		}
+	}
+	for _, b := range t.Blamed {
+		r.Blamed = append(r.Blamed, mergequeue.Blamed{TrainPull: mergequeue.TrainPull{Number: b.PR, Head: b.Head}, Check: b.Check})
+	}
+	return r
+}
+
+// savedOf is a train to save, in state.
+func savedOf(r mergequeue.Running, state string) store.MergeTrain {
+	t := store.MergeTrain{Number: r.Number, State: state, Branch: r.Branch, BaseBranch: r.BaseBranch, Base: r.Base, Head: r.Head, Started: r.Started,
+		RetryCheck: r.RetryCheck, RetryBase: r.RetryBase, RetryHead: r.RetryHead, SplitOf: r.SplitOf}
+	if len(r.Pulls) > 0 {
+		t.Pulls = savedPulls(r.Pulls)
+	}
+	t.Halves = savedHalves(r.Halves)
+	for _, b := range r.Blamed {
+		t.Blamed = append(t.Blamed, store.MergeTrainBlamed{PR: b.Number, Head: b.Head, Check: b.Check})
+	}
+	return t
+}
+
+// trainRefs writes a train's pull requests, e.g. "#1, #2 and #3".
+func trainRefs(prs []int) string {
+	return issueRefs(prs)
+}
+
+// The words a train puts on its pull requests (repo_status's held lines).
+func inTrainWhy(r mergequeue.Running) string {
+	if r.SplitOf > 0 {
+		return fmt.Sprintf("In merge train #%d (%s), a part of merge train #%d, which failed its tests: Mergepace merges them once their tests pass on %s.", r.Number, trainRefs(r.Numbers()), r.SplitOf, r.Branch)
+	}
+	return fmt.Sprintf("In merge train #%d (%s): Mergepace merges them once their tests pass together on %s.", r.Number, trainRefs(r.Numbers()), r.Branch)
+}
+
+func waitsTrainWhy(r mergequeue.Running) string {
+	return fmt.Sprintf("Waits for merge train #%d (%s) to finish: it goes in the next train.", r.Number, trainRefs(r.Numbers()))
+}
+
+func readyTrainWhy() string {
+	return "Ready for a merge train: Mergepace tests it with the next pull request that is ready to merge, or brings it up to date on its own."
+}
+
+func trainFailedWhy(n int) string {
+	if n <= 0 {
+		return "A merge train with this commit failed its tests, so this pull request merges on its own, as before trains."
+	}
+	return fmt.Sprintf("Merge train #%d failed its tests, so this pull request merges on its own again, as before trains.", n)
+}
+
+func trainLeftWhy(why string) string {
+	return fmt.Sprintf("Left out of the merge train: it %s. It merges on its own once that is fixed.", why)
+}
+
+// trainJoin adds ans's pull request, which passed every hold of
+// Mergepace's own merge, to repo's train: it is marked ready on its head,
+// and with no train running and two or more ready, a train is built. With
+// a train running it waits for the next one, unless it is in it already;
+// in it at another head (a new push), it takes it out first.
+func (s *Server) trainJoin(ctx context.Context, ans mergeAnswer) {
+	now := s.Now()
+	// A train that failed with this head (saved, so a restart knows it):
+	// it merges on its own, as before trains. One that can't be read
+	// doesn't join either (fail closed): it is brought up to date as
+	// without trains.
+	if ts := s.trainStore(); ts != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trainSavedFor)
+		failed, err := ts.MergeTrainFailed(rctx, ans.Repo, ans.PR, ans.Head)
+		cancel()
+		if err != nil {
+			s.Log.Warn("merge train: couldn't read whether a train failed with this commit, so it doesn't join one now", "repo", ans.Repo, "pr", ans.PR, "err", err)
+			return
+		}
+		if failed {
+			if _, _, err := s.trainMarkEdit(ctx, ans.Repo, ans.PR, func(store.TrainMark, bool) (store.TrainMark, store.TrainMarkEdit) {
+				return store.TrainMark{Head: ans.Head, Held: ans.brake, Left: true}, store.TrainMarkSave
+			}); err != nil {
+				s.trainMarksWarn(ans.Repo, "merge train: couldn't save that a pull request merges on its own", err)
+			}
+			s.holdMerge(ans, trainFailedWhy(0), time.Time{})
+			return
+		}
+	}
+	// Ready on its head, saved, so a check on any copy builds the train
+	// once two or more are ready.
+	if _, _, err := s.trainMarkEdit(ctx, ans.Repo, ans.PR, func(m store.TrainMark, ok bool) (store.TrainMark, store.TrainMarkEdit) {
+		if !ok || m.Head != ans.Head {
+			m = store.TrainMark{Head: ans.Head, Held: ans.brake}
+		}
+		if m.Ready.IsZero() || now.Sub(m.Ready) >= trainReadyFor {
+			m.Ready = now
+		} else if ok {
+			return m, store.TrainMarkSame
+		}
+		return m, store.TrainMarkSave
+	}); err != nil {
+		s.trainMarksWarn(ans.Repo, "merge train: couldn't save that a pull request is ready for a train; trying again with the next check", err)
+		s.holdMergeSoon(ans, "Mergepace couldn't save that this pull request is ready for a merge train, so it doesn't merge until it can.")
+		return
+	}
+
+	run, _, running, err := s.trainRunning(ctx, ans.Repo)
+	if err != nil {
+		s.Log.Warn("merge train: couldn't read the running train; trying again with the next check", "repo", ans.Repo, "pr", ans.PR, "err", err)
+		s.holdMergeSoon(ans, "Mergepace couldn't read this repository's merge train, so it doesn't merge until it can.")
+		return
+	}
+	if running {
+		p, in := trainHas(run, ans.PR)
+		_, now := run.Pull(ans.PR)
+		switch {
+		case in && p.Head == ans.Head && now:
+			s.holdMerge(ans, inTrainWhy(run), time.Time{})
+			return
+		case in && p.Head == ans.Head:
+			s.holdMerge(ans, halfWaitsWhy(run), time.Time{})
+			return
+		case !in:
+			s.holdMerge(ans, waitsTrainWhy(run), time.Time{})
+			return
+		}
+		// In the train at an older head: it moved on, so the train ends
+		// and a new one is built with this head.
+		if !s.trainOut(ctx, ans.Repo, ans.PR, "it moved on to a new commit") {
+			s.holdMerge(ans, waitsTrainWhy(run), time.Time{})
+			return
+		}
+	}
+	if !s.trainBuild(ctx, ans.Repo, ans.base) {
+		s.holdMerge(ans, readyTrainWhy(), time.Time{})
+	}
+}
+
+// trainReady is repo's pull requests ready for a train now: joined on
+// their head in the last trainReadyFor, and not left out on it.
+// They are read from the saved marks (readyMarks), so pull requests whose
+// checks ran on other copies count too; none when they can't be read.
+func (s *Server) trainReady(repo string, now time.Time) []mergequeue.Ready {
+	out, err := s.readyMarks(context.Background(), repo, now)
+	if err != nil {
+		s.trainMarksWarn(repo, "merge train: couldn't read which pull requests are ready; no train now", err)
+		return nil
+	}
+	return out
+}
+
+// trainBusy marks repo as building or landing on this copy; false when it
+// already is.
+func (s *Server) trainBusy(repo string) bool {
+	st := s.train()
+	k := strings.ToLower(repo)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.busy[k] {
+		return false
+	}
+	st.busy[k] = true
+	return true
+}
+
+func (s *Server) trainDone(repo string) {
+	st := s.train()
+	st.mu.Lock()
+	delete(st.busy, strings.ToLower(repo))
+	st.mu.Unlock()
+}
+
+// trainBuild builds repo's next train from the pull requests ready now,
+// on baseBranch's head, when two or more are ready and no train runs (the
+// saved number is taken first, so no other copy builds one meanwhile). It
+// says whether a train runs now with them.
+func (s *Server) trainBuild(ctx context.Context, repo, baseBranch string) bool {
+	now := s.Now()
+	ready := s.trainReady(repo, now)
+	if len(ready) < 2 || baseBranch == "" || !s.trainBusy(repo) {
+		return false
+	}
+	defer s.trainDone(repo)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trainWorkFor)
+	defer cancel()
+	ts, h, ops := s.trainStore(), s.trainHost(), s.train().opsFor(s)
+	if ts == nil || h == nil {
+		return false
+	}
+	n, ok, err := ts.StartMergeTrain(ctx, repo, now, now.Add(-trainStaleFor))
+	if err != nil || !ok {
+		if err != nil {
+			s.Log.Warn("merge train: couldn't take the next train's number; the next check tries again", "repo", repo, "err", err)
+		}
+		return false
+	}
+	end := func(why string) bool {
+		s.noteTrainSkipped(repo, why) // why is a skip code: unread, not_built or unsaved
+		if err := ts.EndMergeTrain(ctx, repo, n, why, s.Now()); err != nil {
+			s.Log.Warn("merge train: couldn't save that a train ended; the next train ends it once it is stale", "repo", repo, "train", n, "err", err)
+		}
+		s.forgetTrainKnown(repo)
+		return false
+	}
+	base, err := ops.baseHead(ctx, repo, baseBranch)
+	if err != nil {
+		s.Log.Warn("merge train: couldn't read the base branch; no train now", "repo", repo, "err", err)
+		return end("unread")
+	}
+	info, err := h.Repo(ctx, repo)
+	if err != nil || info.ID == "" {
+		s.Log.Warn("merge train: couldn't read the repository on the code host; no train now", "repo", repo, "err", err)
+		return end("unread")
+	}
+	s.trainFillFiles(ctx, h, repo, info.ID, ready)
+	s.trainFillWaiting(ctx, repo, ready)
+	t := s.trainFix(repo, readyPulls(ready), "")
+	t.Order = mergequeue.HoldersFirst
+	built, err := t.Build(ctx, info.ID, n, base, ops.size(repo), ready)
+	if err != nil || built.Branch == "" {
+		if err != nil {
+			s.Log.Warn("merge train: couldn't build the train", "repo", repo, "train", n, "err", err)
+		}
+		return end("not_built")
+	}
+	run := built.Running(baseBranch, now)
+	if err := ts.SaveMergeTrain(ctx, repo, savedOf(run, store.MergeTrainTesting), s.Now()); err != nil {
+		s.Log.Warn("merge train: couldn't save the train, so it ends", "repo", repo, "train", n, "err", err)
+		t.End(ctx, info.ID, built.Branch)
+		return end("unsaved")
+	}
+	s.forgetTrainKnown(repo)
+	s.noteTrainFormed(repo, n, len(run.Pulls))
+	for _, p := range run.Pulls {
+		s.holdMerge(mergeAnswer{Repo: repo, PR: p.Number, Head: p.Head}, inTrainWhy(run), time.Time{})
+	}
+	s.Log.Info("merge train: built; its CI tests the pull requests together", "repo", repo, "train", n, "branch", run.Branch, "prs", run.Numbers())
+	return true
+}
+
+// trainLeftOut marks pull request pr of repo as left out of trains on head
+// (the one it was in the train with; "" for the one it joined with), with
+// why on it: it merges on its own, and a builder is started to fix it
+// (trainSaveLeft), for check when it failed alone ("" for a conflict).
+func (s *Server) trainLeftOut(ctx context.Context, repo string, pr int, head, check, why string) {
+	marked := head
+	if _, _, err := s.trainMarkEdit(ctx, repo, pr, func(m store.TrainMark, ok bool) (store.TrainMark, store.TrainMarkEdit) {
+		switch {
+		case head == "" && ok:
+			marked = m.Head
+		case head != "" && (!ok || m.Head != head):
+			m, ok = store.TrainMark{Head: head}, true
+		}
+		if !ok {
+			return m, store.TrainMarkSame
+		}
+		m.Left, m.Ready = true, time.Time{}
+		return m, store.TrainMarkSave
+	}); err != nil {
+		s.trainMarksWarn(repo, "merge train: couldn't save that a train left a pull request out", err)
+	}
+	head = marked
+	if head == "" {
+		return
+	}
+	s.holdMerge(mergeAnswer{Repo: repo, PR: pr, Head: head}, trainLeftWhy(why), time.Time{})
+	s.trainSaveLeft(ctx, repo, pr, head, check, why)
+}
+
+// trainOut takes pull request pr out of repo's running train, for why
+// (a new push, changes asked, a lost approval, closed): the train ends, its
+// branch is deleted, and the others are checked again, so they build a new
+// train. It says whether the train ended (false: pr isn't in a train that
+// is still testing; a train landing decides each one again anyway).
+func (s *Server) trainOut(ctx context.Context, repo string, pr int, why string) bool {
+	run, state, running, err := s.trainRunning(ctx, repo)
+	if err != nil || !running {
+		return false
+	}
+	if splitting(run) {
+		return s.trainOutOfSplit(ctx, repo, run, state, pr, why)
+	}
+	if state != store.MergeTrainTesting {
+		return false
+	}
+	if _, in := run.Pull(pr); !in {
+		return false
+	}
+	s.trainEnd(ctx, repo, run, "out")
+	s.trainUnready(repo, pr)
+	s.Log.Info("merge train: a pull request left it, so it ends and the rest build a new one", "repo", repo, "train", run.Number, "pr", pr, "why", why)
+	for _, n := range run.Numbers() {
+		if n != pr {
+			s.queueCheck(repo, n)
+		}
+	}
+	return true
+}
+
+// trainEnd ends train run of repo (saved, why) and deletes its branch.
+func (s *Server) trainEnd(ctx context.Context, repo string, run mergequeue.Running, why string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trainWorkFor)
+	defer cancel()
+	if ts := s.trainStore(); ts != nil {
+		if err := ts.EndMergeTrain(ctx, repo, run.Number, why, s.Now()); err != nil {
+			s.Log.Warn("merge train: couldn't save that a train ended; the next train ends it once it is stale", "repo", repo, "train", run.Number, "err", err)
+		}
+	}
+	s.forgetTrainKnown(repo)
+	s.trainDropBranch(ctx, repo, run.Branch)
+}
+
+// trainUnready forgets that pull request pr joined: it joins again with
+// its next check, if it is still ready.
+func (s *Server) trainUnready(repo string, pr int) {
+	s.trainUnreadyUnless(repo, pr, "")
+}
+
+// trainUnreadyUnless is trainUnready, unless the pull request joined on
+// head (a push's event names the head it moved to: one that joined on
+// another head joins again with its next check).
+func (s *Server) trainUnreadyUnless(repo string, pr int, head string) {
+	if _, _, err := s.trainMarkEdit(context.Background(), repo, pr, func(m store.TrainMark, ok bool) (store.TrainMark, store.TrainMarkEdit) {
+		if !ok || m.Ready.IsZero() || (head != "" && m.Head == head) {
+			return m, store.TrainMarkSame
+		}
+		m.Ready = time.Time{}
+		return m, store.TrainMarkSave
+	}); err != nil {
+		s.trainMarksWarn(repo, "merge train: couldn't save that a pull request is no longer ready", err)
+	}
+}
+
+// noteTrainEvent acts on a delivery about a train: CI finishing on a train
+// branch (read once the burst settles: trainCISoon), and a pull request in
+// the running train that moved on, closed, or lost its approval (trainOut).
+func (s *Server) noteTrainEvent(ctx context.Context, event string, p *webhookPayload) {
+	repo := repoName(p.Repository)
+	if !validRepo(repo) {
+		return
+	}
+	switch event {
+	case "check_suite", "workflow_run":
+		ev := p.CheckSuite
+		if event == "workflow_run" {
+			ev = p.WorkflowRun
+		}
+		if p.Action == "completed" && ev != nil && strings.HasPrefix(ev.HeadBranch, mergequeue.TrainPrefix) && mergequeue.FullSHA(ev.HeadSHA) {
+			s.trainCISoon(repo)
+		}
+	case "pull_request":
+		pr := p.PullRequest
+		if pr == nil || pr.Number <= 0 {
+			return
+		}
+		switch p.Action {
+		case "synchronize":
+			if run, ok := s.trainKnownOf(repo); ok && run.Moved(pr.Number, pr.Head.SHA) {
+				s.trainOut(ctx, repo, pr.Number, "it moved on to a new commit")
+			}
+			// Ready on its old head: not any more, on any copy. It joins
+			// again with the new head's check.
+			if pr.Head.SHA != "" && s.trainStore() != nil {
+				if possible, _ := s.trainPossible(repo); possible {
+					s.trainUnreadyUnless(repo, pr.Number, pr.Head.SHA)
+				}
+			}
+		case "closed", "converted_to_draft":
+			if run, ok := s.trainKnownOf(repo); ok {
+				if _, in := trainHas(run, pr.Number); in {
+					s.trainOut(ctx, repo, pr.Number, "it was "+strings.ReplaceAll(p.Action, "_", " "))
+				}
+			}
+		}
+	case "pull_request_review":
+		pr, rv := p.PullRequest, p.Review
+		if pr == nil || rv == nil {
+			return
+		}
+		if (p.Action == "submitted" && strings.EqualFold(rv.State, "changes_requested")) || p.Action == "dismissed" {
+			if run, ok := s.trainKnownOf(repo); ok {
+				if _, in := trainHas(run, pr.Number); in {
+					s.trainOut(ctx, repo, pr.Number, "a review asked for changes or was dismissed")
+				}
+			}
+		}
+	}
+}
+
+// trainCISoon reads CI on repo's running train once the current burst of
+// CI events settles (trainCIDelay): events meanwhile join that read, and an
+// event after it began asks for another, so none is lost.
+func (s *Server) trainCISoon(repo string) {
+	st := s.train()
+	k := strings.ToLower(repo)
+	st.mu.Lock()
+	if st.ciWait[k] {
+		st.mu.Unlock()
+		return
+	}
+	st.ciWait[k] = true
+	delay := st.ciDelay
+	st.mu.Unlock()
+	run := func() {
+		st.mu.Lock()
+		delete(st.ciWait, k)
+		st.mu.Unlock()
+		s.trainCIDone(context.Background(), repo)
+	}
+	if delay <= 0 {
+		run()
+		return
+	}
+	time.AfterFunc(delay, run)
+}
+
+// trainCIDone acts on CI on repo's running train, as read now: green lands
+// it (once, by one copy), red ends it and its pull requests merge on their
+// own again, anything else (still running) waits for the next event.
+func (s *Server) trainCIDone(ctx context.Context, repo string) {
+	ctx, cancel := context.WithTimeout(ctx, trainWorkFor)
+	defer cancel()
+	run, state, running, err := s.trainRunning(ctx, repo)
+	if err != nil || !running || state != store.MergeTrainTesting || run.Head == "" {
+		if err != nil {
+			s.Log.Warn("merge train: couldn't read the running train after its CI changed; the next CI event tries again", "repo", repo, "err", err)
+		}
+		return
+	}
+	if !s.trainOn(ctx, repo) {
+		// Trains were turned off (or the host's queue on) meanwhile:
+		// nothing merges from it, and its pull requests go on as before.
+		s.trainEnd(ctx, repo, run, "off")
+		s.trainRequeue(repo, run.AllPulls())
+		return
+	}
+	ops := s.train().opsFor(s)
+	ci, failed, err := ops.ci(ctx, repo, run.BaseBranch, run.Head)
+	if err != nil {
+		s.Log.Warn("merge train: couldn't read CI on the train; the next CI event tries again", "repo", repo, "train", run.Number, "err", err)
+		return
+	}
+	switch ci {
+	case github.ChecksPassing:
+		s.trainLand(ctx, repo, run)
+	case github.ChecksFailing:
+		run.RetryCheck = trainRetryCheck(run) // a stopped first try isn't a failed one
+		s.trainRed(ctx, repo, run, failed)
+	case github.ChecksStopped:
+		s.trainStopped(ctx, repo, run)
+	}
+}
+
+// trainLand merges a green train (mergequeue.Train.Land), once: only the
+// copy that moves the saved train from testing to landing does it. The
+// train ends whatever happens; the pull requests left are checked again,
+// so they build a new train.
+func (s *Server) trainLand(ctx context.Context, repo string, run mergequeue.Running) {
+	ts, h := s.trainStore(), s.trainHost()
+	if ts == nil || h == nil || !s.trainBusy(repo) {
+		return
+	}
+	defer s.trainDone(repo)
+	ok, err := ts.MoveMergeTrain(ctx, repo, run.Number, store.MergeTrainTesting, store.MergeTrainLanding, s.Now())
+	if err != nil || !ok {
+		return // another copy lands it, or it ended
+	}
+	info, err := h.Repo(ctx, repo)
+	if err != nil || info.ID == "" {
+		s.Log.Warn("merge train: couldn't read the repository on the code host, so the train ends unmerged", "repo", repo, "train", run.Number, "err", err)
+		s.trainEnd(ctx, repo, run, "unread")
+		s.trainRequeue(repo, run.Pulls)
+		return
+	}
+	landed := mergequeue.Train{Host: h}.Land(ctx, info.ID, run, true, trainLander{s: s, repo: repo, base: run.BaseBranch})
+	if len(landed.Merged) > 0 {
+		merged := make([]int, 0, len(landed.Merged))
+		for _, p := range landed.Merged {
+			merged = append(merged, p.Number)
+		}
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), trainSavedFor)
+		if err := s.trainMarkStore().DropTrainMarks(dctx, repo, merged); err != nil {
+			s.trainMarksWarn(repo, "merge train: couldn't forget the marks of merged pull requests; they go when the pull requests close", err)
+		}
+		dcancel()
+	}
+	if landed.Stop == mergequeue.StopNone {
+		// Every one merged: a split goes on with its next half.
+		s.Log.Info("merge train: landed", "repo", repo, "train", run.Number, "merged", len(landed.Merged), "halves", len(run.Halves))
+		if next := run.Green(); next.Flaky != nil && trainRetryCheck(run) != "" {
+			s.trainFlaky(repo, run, *next.Flaky)
+		}
+		// Land deleted its branch already (its deferred End): no second
+		// read of the repository and DELETE for it (#5981).
+		landedRun := run
+		landedRun.Branch = ""
+		s.trainNext(ctx, repo, landedRun, "landed", mergequeue.Running.Green)
+		return
+	}
+	why := string(landed.Stop)
+	if err := ts.EndMergeTrain(ctx, repo, run.Number, why, s.Now()); err != nil {
+		s.Log.Warn("merge train: couldn't save that a train ended; the next train ends it once it is stale", "repo", repo, "train", run.Number, "err", err)
+	}
+	s.forgetTrainKnown(repo)
+	s.Log.Info("merge train: landed", "repo", repo, "train", run.Number, "merged", len(landed.Merged), "left", len(landed.Left), "stop", why, "err", landed.Err)
+	// A split stops too: the halves still waiting go back as well.
+	s.trainRequeue(repo, slices.Concat(append([][]mergequeue.TrainPull{landed.Left}, run.Halves...)...))
+}
+
+// trainRequeue checks again the pull requests a train left, so the ones
+// still ready build a new train.
+func (s *Server) trainRequeue(repo string, left []mergequeue.TrainPull) {
+	for _, p := range left {
+		s.trainUnready(repo, p.Number)
+		s.queueCheck(repo, p.Number)
+	}
+}
+
+// trainLander lands a train's pull requests on the base branch.
+type trainLander struct {
+	s    *Server
+	repo string
+	base string
+}
+
+func (l trainLander) BaseHead(ctx context.Context) (string, error) {
+	return l.s.train().opsFor(l.s).baseHead(ctx, l.repo, l.base)
+}
+
+// Merge merges p. While it does, p's merge rules check may pass on
+// exactly p.Head (trainLandingPull), so a required check doesn't refuse
+// the merge; only p's, and only until this merge is done: the pull
+// requests after it stay held until their turn, and the ones a stopped
+// train leaves are checked again, held as before.
+func (l trainLander) Merge(ctx context.Context, p mergequeue.TrainPull) error {
+	l.s.trainLandingSet(l.repo, &p)
+	defer l.s.trainLandingSet(l.repo, nil)
+	return l.s.train().opsFor(l.s).land(ctx, l.repo, p)
+}
+
+// Why a pull request in a green train didn't merge.
+var (
+	errTrainMoved   = errors.New("it moved on since it joined the train")
+	errTrainRules   = errors.New("the merge rules don't allow it now")
+	errTrainMainRed = errors.New("the base branch's tests are failing")
+	errTrainQueueOn = errors.New("the code host's merge queue is on now")
+	errTrainCheck   = errors.New("its merge rules check didn't pass on its head")
+)
+
+// landPull merges pull request p of repo as part of a green train: decided
+// again now, on exactly p.Head, with main's state (tests failing on main
+// stop the train) and every hold of Mergepace's own merge (the stop after
+// a bad merge, a pause, the mode, changes asked, claims, the hourly cap).
+// Only the fresh-base rule isn't asked: the train's CI tested it on the
+// base branch (freshHold lets a landing train's heads through).
+//
+// Its merge rules check is posted first, through the same check as every
+// other (postCheck: the principles, main, the mode), and it merges only
+// once that check passed on exactly p.Head: a repository that requires
+// the check would refuse the merge while it still says "in merge train".
+func (s *Server) landPull(ctx context.Context, repo string, p mergequeue.TrainPull) error {
+	s.postCheck(ctx, repo, p.Number, 0, false)
+	ans, err := s.decideMerge(ctx, repo, p.Number)
+	if err != nil {
+		return err
+	}
+	if ans.Head != p.Head {
+		return errTrainMoved
+	}
+	if s.mainHold(ctx, &ans) {
+		return errTrainMainRed
+	}
+	if !ans.Allowed {
+		return errTrainRules
+	}
+	if !s.postedPass(ctx, repo, p.Number, p.Head) {
+		return errTrainCheck
+	}
+	return s.mergeOwn(ctx, ans, mergeInTrain)
+}
+
+// trainLandingSet records the pull request of a green train this copy is
+// merging in repo now (trainLander.Merge), or that it is done when p is
+// nil.
+func (s *Server) trainLandingSet(repo string, p *mergequeue.TrainPull) {
+	st := s.train()
+	k := strings.ToLower(repo)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if p == nil {
+		delete(st.landing, k)
+		return
+	}
+	st.landing[k] = *p
+}
+
+// trainLandingPull says whether pull request pr of repo is the one of a
+// green train this copy is merging now, on exactly head. Only then does
+// the fresh-base rule let it through (freshHold): the train's CI tested
+// that head on the base branch, and landing checked that the base branch
+// holds the train's files just before. Only the copy that lands knows it,
+// so a train another copy lands, or one that ended, never loosens it.
+func (s *Server) trainLandingPull(repo string, pr int, head string) bool {
+	st := s.train()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	p, ok := st.landing[strings.ToLower(repo)]
+	return ok && head != "" && p.Number == pr && p.Head == head
+}
+
+// trainHeldPull says whether pull request pr of repo is in its running
+// train, as this copy knows it (trainKnownOf): it gets no branch update
+// then (#5116's catch-up applies only outside a train), and n is the
+// train's number.
+func (s *Server) trainHeldPull(repo string, pr int) (n int, in bool) {
+	run, ok := s.trainKnownOf(repo)
+	if !ok {
+		return 0, false
+	}
+	_, in = trainHas(run, pr)
+	return run.Number, in
+}
+
+// trainHoldWords are the fresh-base hold's words for ans (title, why,
+// needs), or the train's when ans's pull request is in the running train
+// on its head: then moved is false, so it gets no branch update and no
+// builder is started to update it.
+func (s *Server) trainHoldWords(ans *mergeAnswer, title, why, needs string) (string, string, string, bool) {
+	run, ok := s.trainKnownOf(ans.Repo)
+	if !ok {
+		return title, why, needs, true
+	}
+	p, in := trainHas(run, ans.PR)
+	if !in || p.Head != ans.Head {
+		return title, why, needs, true
+	}
+	words := inTrainWhy(run)
+	if _, now := run.Pull(ans.PR); !now {
+		words = halfWaitsWhy(run)
+	}
+	return fmt.Sprintf("Waiting: in merge train #%d", run.Number), words,
+		"Nothing to do: Mergepace merges it once the train's tests pass.", false
+}

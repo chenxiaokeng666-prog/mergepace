@@ -1,0 +1,48 @@
+# Contributor agreement: an outside pull request must tick the CLA box in
+# its description (CLA.md). Owners, members, collaborators and bots are
+# covered already. Uses pull_request (no write token, no secrets) and reads
+# only the event, so it is safe on pull requests from forks.
+name: cla
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+# contents: read only, to ask whether the author already has write access.
+permissions:
+  contents: read
+
+jobs:
+  agreement:
+    name: Contributor agreement
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check the box
+        env:
+          ASSOC: ${{ github.event.pull_request.author_association }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$ASSOC" in
+            OWNER|MEMBER|COLLABORATOR)
+              echo "$AUTHOR is $ASSOC: no agreement needed."; exit 0 ;;
+          esac
+          # The event can say CONTRIBUTOR for a member whose membership is
+          # private, so also ask GitHub for the author's access.
+          perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || true)
+          case "$perm" in
+            admin|maintain|write)
+              echo "$AUTHOR has $perm access: no agreement needed."; exit 0 ;;
+          esac
+          if [ "$AUTHOR_TYPE" = "Bot" ]; then
+            echo "$AUTHOR is a bot: no agreement needed."; exit 0
+          fi
+          if printf '%s' "$BODY" | grep -qiE '^[[:space:]]*[-*][[:space:]]*\[x\][[:space:]]*(J.accepte l.\[?Accord de licence de contribution|I agree to the \[?Contributor License Agreement)'; then
+            echo "$AUTHOR agreed to the Contributor License Agreement."; exit 0
+          fi
+          echo "::error::Please read CLA.fr.md or CLA.md and tick the contributor agreement box (J'accepte / I agree) in the pull request description. The check runs again when you edit it."
+          exit 1

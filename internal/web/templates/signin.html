@@ -1,0 +1,49 @@
+{{define "signin"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in or sign up · Mergepace</title>
+{{template "headcommon"}}
+</head>
+<body class="plain signin">
+<main>
+    <div class="brand"><img src="{{static "favicon.svg"}}" alt="" width="24" height="24"> Mergepace</div>
+    {{if .SignedOut}}{{if .Everywhere}}{{template "notice" (.Notice "Signed out everywhere: agent apps need connecting again.")}}{{else}}{{template "notice" (.Notice "You're signed out.")}}{{end}}{{end}}
+    {{if .SignedInCompany}}{{template "notice" (.Notice (printf "You're signed in with your company (%s). Repositories open with a GitHub sign-in: sign in with GitHub to see yours." .SignedInCompany))}}
+    <p class="lede"><a href="/o/{{.SignedInCompany}}">Open your organization's page</a></p>{{end}}
+    <h1>Sign in or sign up</h1>
+    {{if .GitHub}}
+    <p class="lede">Uses your GitHub account. Reads which repositories you can see; changes nothing.</p>
+    <a class="button primary github" href="{{.GitHubURL}}">Sign in with GitHub</a>
+    {{end}}
+    {{if and .CompanyProblem (not .Company)}}{{template "notice" (.Bad .CompanyProblem)}}{{end}}
+    {{if .Company}}
+    <details class="company-signin"{{if .CompanyOpen}} open{{end}}>
+      <summary>Sign in with your company</summary>
+      <form method="post" action="/login/company" hx-boost="true">
+        {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+        {{if .CompanyProblem}}<div id="co-err">{{template "notice" (.Bad .CompanyProblem)}}</div>{{end}}
+        <label>Your organization's name on Mergepace
+          <input name="org" maxlength="100" autocomplete="organization" required value="{{.CompanyOrg}}"{{if .CompanyProblem}} aria-describedby="co-err" aria-invalid="true"{{end}}></label>
+        <button type="submit">Sign in with your company</button>
+      </form>
+    </details>
+    {{end}}
+    {{if .Password}}
+    <p class="lede">This server uses one shared password, set by whoever runs it.</p>
+    {{/* Boosted (#3106): signing in with the password swaps in the next page without a reload. Sign in with GitHub isn't: it leaves Mergepace's pages, so the browser opens it itself. */}}
+    <form method="post" action="/login" hx-boost="true">
+      {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+      {{if .Problem}}<div id="pw-err">{{template "notice" (.Bad .Problem)}}</div>{{end}}
+      <label>Password
+        <input type="password" name="password" autocomplete="current-password"{{if .Problem}} aria-describedby="pw-err" aria-invalid="true"{{end}}></label>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+    {{end}}
+    {{if .SignedInCompany}}<form method="post" action="/logout" hx-boost="true"><button type="submit">Sign out</button></form>{{end}}
+    {{if or (legalOn "privacy") (legalOn "terms")}}<p class="hint" hx-boost="true">{{if legalOn "privacy"}}<a href="/privacy">Privacy</a>{{end}}{{if and (legalOn "privacy") (legalOn "terms")}} · {{end}}{{if legalOn "terms"}}<a href="/terms">Terms</a>{{end}}</p>{{end}}
+</main>
+</body>
+</html>
+{{end}}

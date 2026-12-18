@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: setup</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">mergepace/mergepace</h1>
+      <a href="https://github.com/mergepace/mergepace" style="font-size: 14px">Open on GitHub ↗</a>
+    </div>
+    <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+      <a href="Main.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Overview</a>
+      <a href="Rules.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Rules</a>
+      <a href="Connect.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Agents</a>
+      <a href="Setup.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C">Setup <span style="font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: {{badgeBg}}; color: {{badgeFg}}">{{todoBadge}}</span></a>
+    </nav>
+
+    <sc-if value="{{ro}}" hint-placeholder-val="{{ false }}">
+      <div role="note" style="margin-top: 16px; padding: 14px 16px; border-radius: 10px; background: #F2F1ED; font-size: 15px">You can see the setup but not change it. People with admin access to the repository can fix these.</div>
+    </sc-if>
+    <h2 tabindex="-1" style="margin: 24px 0 0; font-size: 22px; font-weight: 700">{{headline}}</h2>
+    <p style="margin: 4px 0 0; font-size: 15px; color: #5F5E5A">Mergepace checks this by itself every 15 minutes. When it can fix something, there's a button. When only you can, the steps are right here.</p>
+    <div role="progressbar" aria-label="Setup" aria-valuemin="0" aria-valuemax="9" aria-valuenow="{{done}}" aria-valuetext="{{progressText}}" style="height: 8px; border-radius: 99px; background: #E4E2DC; margin-top: 16px; overflow: hidden">
+      <div style="height: 8px; border-radius: 99px; background: #1F6F5C; width: {{barWidth}}"></div>
+    </div>
+
+    <section aria-labelledby="todo" style="margin-top: 24px">
+      <h3 id="todo" style="margin: 0 0 12px; font-size: 18px">To do</h3>
+
+      <sc-if value="{{dbDown}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #E8B4B0; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #8C1D18">Changes aren't being saved</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">Mergepace can't reach its database. It keeps working and tries again every minute, but tasks taken, rules and history are lost if it restarts. Whoever runs this server can check its logs and its DATABASE_URL setting.</div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{pChecks}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #E8B4B0; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #8C1D18">Every merge into main is blocked</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">GitHub requires Mergepace&#39;s check, but Mergepace is no longer allowed to post it (the Checks permission was removed). Accept it again on GitHub, or undo the requirement until then.</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 10px"><a href="https://github.com/settings/installations" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Review on GitHub ↗</a><button type="button" style="margin-top: 14px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">I accepted it, check again</button><button type="button" style="margin-top: 14px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Undo the requirement</button></div>
+        </div>
+      </sc-if>
+      <sc-if value="{{pHooks}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #E8C98A; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #6B4600">GitHub can&#39;t reach Mergepace</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">12 updates from GitHub failed today. Mergepace still re-checks pull requests every 15 minutes, so things are slower but nothing is lost. Whoever runs this server should check that it&#39;s online.</div>
+          <a href="https://github.com/settings/apps" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">See what GitHub sent ↗</a>
+        </div>
+      </sc-if>
+      <sc-if value="{{pLabel}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #C79A3F; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #1D1D1B">Give agents something to do</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">Agents take open issues labelled agent-ready, and none have it yet. Mergepace can create the label; then add it to the issues agents may work on.</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 10px"><button type="button" style="margin-top: 14px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 0; background: #1F6F5C; color: #FFFFFF">Create the label</button><a href="https://github.com/mergepace/mergepace/issues" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Open issues on GitHub ↗</a></div><div style="margin-top: 8px; font-size: 14px; color: #5F5E5A">Creating it needs "Let Mergepace manage labels" below. Without it: on GitHub, open Issues, then Labels, then New label, and name it agent-ready.</div>
+        </div>
+      </sc-if>
+      <sc-if value="{{pTests}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #C79A3F; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #1D1D1B">Run your tests on pull requests</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">Mergepace hasn't seen test results on any of the last 10 pull requests here. The merge rules wait for tests to pass, so nothing can be merged until tests run. Add a step to your test system that runs your tests on every pull request, then push a commit to an open pull request. This turns green by itself once results arrive.</div>
+          <a href="https://github.com/mergepace/mergepace/blob/main/docs/ci.md" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Show me how ↗</a>
+        </div>
+      </sc-if>
+      <sc-if value="{{pAgent}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #C79A3F; border-radius: 12px; padding: 20px; margin-bottom: 12px">
+          <div style="font-size: 17px; font-weight: 600; color: #1D1D1B">Connect your first agent</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">No agent has asked for work here yet.</div>
+          <a href="Connect.dc.html" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Add an agent</a>
+        </div>
+      </sc-if>
+      <sc-if value="{{showRequire}}" hint-placeholder-val="{{ true }}">
+        <div style="background: #FFFFFF; border: 1px solid #C79A3F; border-radius: 12px; padding: 20px">
+          <div style="font-size: 17px; font-weight: 600">Make GitHub require Mergepace's check</div>
+          <div style="font-size: 15px; color: #3D3C39; margin-top: 6px">Then pull requests into main can't merge until Mergepace says yes, whoever presses merge.</div>
+
+          <sc-if value="{{isPlan}}" hint-placeholder-val="{{ true }}">
+            <div style="margin-top: 16px; padding: 16px; border-radius: 10px; background: #FDF3E1">
+              <div style="font-size: 15px; font-weight: 600; color: #6B4600">Your GitHub plan doesn't allow this on a private repository</div>
+              <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">It needs GitHub Team for an organization, or GitHub Pro for a personal account. Until then, agents that follow their instructions still ask Mergepace before they merge.</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px">
+                <a href="https://github.com/organizations/mergepace/settings/billing" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">GitHub Team for this organization ↗</a>
+                <a href="https://github.com/settings/billing" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">GitHub Pro for a personal account ↗</a>
+                <button type="button" onClick="{{putOff}}" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Not now</button>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{isPerm}}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top: 16px; padding: 16px; border-radius: 10px; background: #F2F1ED">
+              <div style="font-size: 15px; font-weight: 600">Mergepace needs to be allowed to manage rules</div>
+              <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">GitHub shows you the permission Mergepace asks for (Administration). Accept it, then come back here.</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px">
+                <a href="https://github.com/settings/installations" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Review on GitHub ↗</a>
+                <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">I accepted it, check again</button>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{isChecks}}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top: 16px; padding: 16px; border-radius: 10px; background: #FCEBEA">
+              <div style="font-size: 15px; font-weight: 600; color: #8C1D18">GitHub refuses Mergepace's check</div>
+              <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">Mergepace isn't allowed to post checks here. Requiring it now would block every merge. Accept the Checks permission on GitHub first.</div>
+              <a href="https://github.com/settings/installations" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Review on GitHub ↗</a>
+            </div>
+          </sc-if>
+          <sc-if value="{{isOther}}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top: 16px; padding: 16px; border-radius: 10px; background: #FCEBEA">
+              <div style="font-size: 15px; font-weight: 600; color: #8C1D18">Another rule requires a check with the same name</div>
+              <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">It's not in Mergepace's own ruleset, so Mergepace won't change it. Merges may wait for a check that never comes. Remove that requirement on GitHub (Settings, then Rules or Branches), then check again.</div>
+              <a href="https://github.com/mergepace/mergepace/settings/rules" class="tap" style="margin-top: 14px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Open the rules on GitHub ↗</a>
+            </div>
+          </sc-if>
+          <sc-if value="{{isUnpinned}}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top: 16px; padding: 16px; border-radius: 10px; background: #FDF3E1">
+              <div style="font-size: 15px; font-weight: 600; color: #6B4600">The check is required, but any app could post it</div>
+              <div style="font-size: 15px; color: #3D3C39; margin-top: 4px">Mergepace can tie it to itself so nothing else can stand in for it.</div>
+              <button type="button" onClick="{{fix}}" style="margin-top: 14px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 0; background: #1F6F5C; color: #FFFFFF">Fix it</button>
+            </div>
+          </sc-if>
+          <sc-if value="{{isReady}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px">
+              <button type="button" onClick="{{fix}}" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 18px; border-radius: 8px; border: 0; background: #1F6F5C; color: #FFFFFF">Require it</button>
+              <span style="font-size: 14px; color: #5F5E5A">You can undo it here. If Mergepace is down, merges into main wait until it's back.</span>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{showManual}}" hint-placeholder-val="{{ false }}">
+            <details style="margin-top: 16px">
+              <summary style="font-size: 15px; font-weight: 600; cursor: pointer">Do it by hand on GitHub instead</summary>
+              <ol style="margin: 8px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 6px; color: #3D3C39">
+                <li>On GitHub, open the repository's Settings, then Rules, then Rulesets, and choose New branch ruleset.</li>
+                <li>Name it "Mergepace merge rules", set Enforcement to Active, and under Target branches add the default branch.</li>
+                <li>Tick "Require status checks to pass", add the check "Mergepace merge rules", and pick Mergepace as its source.</li>
+                <li>Press Create, then come back here.</li>
+              </ol>
+            </details>
+          </sc-if>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{isPutOff}}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 16px 20px">
+          <span style="flex: 1 1 300px; font-size: 15px">Put off: make GitHub require Mergepace's check.</span>
+          <button type="button" onClick="{{showAgain}}" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Show it again</button>
+        </div>
+      </sc-if>
+      <sc-if value="{{nothingToDo}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px; font-size: 15px; color: #5F5E5A">Nothing to do. If something breaks, it shows up here and on the Overview.</div>
+      </sc-if>
+    </section>
+
+    <section aria-labelledby="done" style="margin-top: 24px">
+      <details style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 16px 20px">
+        <summary style="cursor: pointer; font-size: 17px; font-weight: 600"><span id="done">{{doneSummary}}</span></summary>
+        <div style="margin-top: 8px">
+          <sc-for list="{{doneRows}}" as="row" hint-placeholder-count="7">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid #EFEDE8">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F6F5C" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M7.5 12.5l3 3 6-6"></path></svg>
+              <div style="flex: 1 1 320px">
+                <div style="font-size: 15px; font-weight: 500">{{row.title}}</div>
+                <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">{{row.detail}}</div>
+              </div>
+              <sc-if value="{{row.link}}" hint-placeholder-val="{{ true }}"><a href="{{row.href}}" style="font-size: 14px">{{row.link}}</a></sc-if>
+              <sc-if value="{{row.undo}}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{undo}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Undo</button></sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </details>
+    </section>
+
+    <section aria-labelledby="opt" style="margin-top: 24px">
+      <h3 id="opt" style="margin: 0 0 12px; font-size: 18px">Optional</h3>
+      <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 4px 20px">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 0; border-bottom: 1px solid #EFEDE8">
+          <div style="flex: 1 1 360px">
+            <div style="font-size: 15px; font-weight: 600">Skip test runs a newer push replaces</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">Agents push often. A small first step in your test workflow skips a run when a newer commit already has one, and never fails your tests.</div>
+          </div>
+          <a href="https://github.com/mergepace/mergepace/blob/main/docs/ci.md" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Show me how ↗</a>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 0; border-bottom: 1px solid #EFEDE8">
+          <div style="flex: 1 1 360px">
+            <div style="font-size: 15px; font-weight: 600">Let Mergepace manage labels</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">It can then create the task label for you and tag issues for Jules. GitHub asks you to accept one more permission: Issues, read and write.</div>
+          </div>
+          <a href="https://github.com/settings/installations" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Review on GitHub ↗</a>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 0; border-bottom: 1px solid #EFEDE8">
+          <div style="flex: 1 1 360px">
+            <div style="font-size: 15px; font-weight: 600">A reviewer with its own GitHub account</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">The safest kind of review: a second account or a review bot can't be mistaken for the agent that wrote the code.</div>
+          </div>
+          <a href="Rules.dc.html#reviewers" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Add one</a>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 16px 0">
+          <div style="flex: 1 1 360px">
+            <div style="font-size: 15px; font-weight: 600">Scan your own code for security problems</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">Dependabot checks the packages you use. Checking your own code needs GitHub's code scanning, which is paid on private repositories.</div>
+          </div>
+          <a href="https://docs.github.com/en/code-security/code-scanning" style="font-size: 14px">About code scanning ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"requireState":{"editor":"enum","options":["plan","permission","checks_refused","other_app","unpinned","ready"],"default":"plan","section":"Example state"},"databaseDown":{"editor":"boolean","default":false,"section":"Example state"},"problem":{"editor":"enum","options":["none","checks_permission_removed","github_cant_reach","no_task_label","no_agent_yet","no_tests"],"default":"none","section":"Example state"},"readOnly":{"editor":"boolean","default":false,"section":"Example state"},"$preview":{"width":1280,"height":1460}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { putOff: false, fixed: false }; }
+  renderVals() {
+    const st = this.props.requireState ?? 'plan';
+    const db = this.props.databaseDown ?? false;
+    const pr = this.props.problem ?? 'none';
+    const ro = this.props.readOnly ?? false;
+    const rows = [
+      { title: 'Mergepace is installed on GitHub', detail: 'It can read pull requests, issues and test results here.', link: 'App settings ↗', href: 'https://github.com/settings/installations' },
+      { title: 'It can post its check', detail: 'GitHub shows "Mergepace merge rules" on every pull request.', link: '', href: '' },
+      { title: 'Tests run on pull requests', detail: 'Test results arrived on the last 10 pull requests.', link: '', href: '' },
+      { title: 'Security alerts are on', detail: 'Dependabot alerts are on. 0 open.', link: 'Open on GitHub ↗', href: 'https://github.com/mergepace/mergepace/security' },
+      { title: 'Tasks have a label', detail: 'Open issues labelled agent-ready are handed to agents.', link: 'Change it', href: 'Rules.dc.html#pace' },
+      { title: 'GitHub reaches Mergepace', detail: 'Last update from GitHub 2 minutes ago. None failed today.', link: '', href: '' },
+      { title: 'An agent is connected', detail: 'The builder asked for work 4 minutes ago.', link: 'Agents', href: 'Connect.dc.html' }
+    ];
+    const drop = { checks_permission_removed: 'It can post its check', github_cant_reach: 'GitHub reaches Mergepace', no_task_label: 'Tasks have a label', no_agent_yet: 'An agent is connected', no_tests: 'Tests run on pull requests' }[pr];
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].title === drop) rows.splice(i, 1);
+    if (!db) rows.splice(rows.findIndex((r) => r.title === 'Security alerts are on') + 2, 0, { title: 'Nothing is lost on restart', detail: 'Tasks taken, rules and history are saved.', link: '', href: '' });
+    if (this.state.fixed) rows.unshift({ title: 'GitHub requires Mergepace’s check', detail: 'Pull requests into main wait for Mergepace to say yes.', link: '', href: '', undo: true });
+    const open = !this.state.fixed && !this.state.putOff;
+    const todo = (open ? 1 : 0) + (db ? 1 : 0) + (pr !== 'none' ? 1 : 0);
+    const done = rows.length;
+    return {
+      done,
+      todoBadge: todo ? todo + ' to do' : (this.state.putOff ? '1 put off' : 'Done'),
+      badgeBg: todo || this.state.putOff ? '#FDF3E1' : '#E6F2EE', badgeFg: todo || this.state.putOff ? '#8A5A00' : '#1F6F5C',
+      headline: todo ? (todo === 1 ? 'One thing left' : todo + ' things left') : (this.state.putOff ? 'All set, with one step put off' : 'All set'),
+      progressText: done + ' of 9 done' + (this.state.putOff ? ', 1 put off' : ''),
+      barWidth: Math.round(done / 9 * 100) + '%',
+      dbDown: db, ro,
+      pChecks: pr === 'checks_permission_removed', pHooks: pr === 'github_cant_reach', pLabel: pr === 'no_task_label', pAgent: pr === 'no_agent_yet', pTests: pr === 'no_tests',
+      showRequire: open && !ro, isPutOff: this.state.putOff, nothingToDo: !open && !this.state.putOff && !db,
+      isPlan: st === 'plan', isPerm: st === 'permission', isChecks: st === 'checks_refused', isOther: st === 'other_app', isUnpinned: st === 'unpinned', isReady: st === 'ready',
+      showManual: st === 'ready' || st === 'permission',
+      doneSummary: done + ' things already done',
+      doneRows: rows.map((r) => Object.assign({ undo: false }, r)),
+      putOff: () => this.setState({ putOff: true }),
+      showAgain: () => this.setState({ putOff: false }),
+      fix: () => this.setState({ fixed: true }),
+      undo: () => this.setState({ fixed: false })
+    };
+  }
+}
+</script>
+</body>
+</html>

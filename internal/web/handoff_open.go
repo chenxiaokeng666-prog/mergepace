@@ -1,0 +1,259 @@
+package web
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/listcache"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// Opening a pending hand-off's pull request (#6283, part 4 of #6213). A
+// builder pushed its work but couldn't open the pull request, and gave its
+// claim back with the branch (handoff_pending.go). With
+// handoff.open_pull_request on for the repository (off by default: it
+// writes to the git host), Mergepace opens that pull request itself, from
+// the branch it saved for the task to the default branch, through the
+// same code host calls as a setup change (repochange.go's changeHost).
+//
+// When: at once when the hand-off is saved (release_claim), and again on
+// the decisions that follow the repository's events (the router tells
+// OnHandoffsWaiting the hand-offs still waiting). No timer of its own:
+// the decisions Mergepace already makes are the backstop, and a try
+// without an event since the last one waits handoffOpenBackstop. Each try
+// is counted in the database with the hand-off (HandoffTryStore), so a
+// restart or another server copy never tries sooner or more than
+// handoffOpenMost times; after that the Today line (#6264) stays, with its
+// one next action.
+//
+// What: the title is the task's title, the body "Fixes #N" (or the task's
+// ref) and one line saying Mergepace opened it for the builder that pushed
+// the branch. The builder's why line is outside text and never copied in.
+// A pull request someone else opened from the branch first is taken as
+// the one. Once the pull request is open, the hand-off ends as before: the
+// open pull requests' list shows it.
+//
+// Off, unreadable settings, no code host or no saved tries: nothing is
+// written (fail closed).
+
+// HandoffTryStore counts the tries at opening the hand-offs' pull requests
+// (*store.DB is one).
+type HandoffTryStore interface {
+	TakeHandoffTry(ctx context.Context, repo, task, branch string, t store.HandoffTry) (bool, error)
+	NoteHandoffError(ctx context.Context, repo, task, branch, why string) error
+}
+
+const (
+	// handoffOpenMost is how many tries a hand-off's pull request gets.
+	handoffOpenMost = 5
+	// handoffOpenBackstop is the least time between two tries with no
+	// event in between.
+	handoffOpenBackstop = 10 * time.Minute
+	// handoffOpenBurst is the least time between two tries, so a burst of
+	// events makes one.
+	handoffOpenBurst = time.Minute
+	// handoffLooksMax bounds the hand-offs this copy remembers looking at.
+	handoffLooksMax = 2000
+)
+
+// handoffLook is one hand-off this copy looked at.
+type handoffLook struct{ repo, task string }
+
+func handoffLookOwner(k handoffLook) string { return ownerOf(k.repo) }
+
+// handoffLooksBy holds each Server's looks (*Server → *listcache.LRU):
+// when this copy last started a try for each hand-off, so the decisions in
+// a burst start one, not one each, before the database is asked.
+var handoffLooksBy sync.Map
+
+func (s *Server) handoffLooks() *listcache.LRU[handoffLook, time.Time] {
+	v, ok := handoffLooksBy.Load(s)
+	if !ok {
+		v, _ = handoffLooksBy.LoadOrStore(s, listcache.NewLRU[handoffLook, time.Time](handoffLooksMax, handoffLooksMax/10, handoffLookOwner))
+	}
+	return v.(*listcache.LRU[handoffLook, time.Time])
+}
+
+// handoffTryStore is where the tries are counted: the router's hand-off
+// store when it counts them, else the database; nil when there is none.
+func (s *Server) handoffTryStore() HandoffTryStore {
+	if s.Router != nil {
+		if t, ok := s.Router.Handoffs.(HandoffTryStore); ok {
+			return t
+		}
+	}
+	if t, ok := s.handoffs().(HandoffTryStore); ok {
+		return t
+	}
+	return nil
+}
+
+// handoffOpenOn says whether Mergepace opens repo's hand-offs' pull
+// requests: handoff.open_pull_request is on. Settings that can't be read
+// count as off (fail closed) for what is written now.
+func (s *Server) handoffOpenOn(repo string) bool {
+	on, err := s.handoffOpenSetting(repo)
+	return err == nil && on
+}
+
+// handoffOpenSetting is handoffOpenOn with the read's error kept, so a
+// setting that can't be read is not told as "off" (#6573): the hand-off
+// stays saved and the next decision tries again.
+func (s *Server) handoffOpenSetting(repo string) (bool, error) {
+	if s.Router == nil {
+		return false, nil
+	}
+	cfg, err := s.Router.ConfigOf(repo)
+	if err != nil {
+		return false, err
+	}
+	return cfg.Handoff.OpenPullRequest, nil
+}
+
+// handoffSaved starts a try at opening the pull request of h, just saved
+// for repo (release_claim's pushed_branch). title is the task's title as
+// the branch was checked against it (the claim's release drops the cached
+// list before the try runs).
+func (s *Server) handoffSaved(repo string, h route.Handoff, title string) {
+	on, err := s.handoffOpenSetting(repo)
+	if err != nil {
+		// The hand-off is saved: the next decision's handoffsWaiting
+		// tries once the setting can be read.
+		s.Log.Warn("hand-off: couldn't read handoff.open_pull_request, its pull request waits", "repo", repo, "task", h.Task, "err", err)
+		return
+	}
+	if !on {
+		return
+	}
+	s.handoffLooks().Put(handoffLook{strings.ToLower(repo), strings.ToLower(h.Task)}, s.Now())
+	s.goBackground("hand-off pull request", func() { s.openHandoff(context.Background(), repo, h, time.Time{}, title) })
+}
+
+// handoffsWaiting is the router's OnHandoffsWaiting: after a decision,
+// repo's hand-offs still waiting, and when its last event arrived. It
+// starts a try for each this copy didn't look at in the last
+// handoffOpenBurst; the database says whether one is due.
+func (s *Server) handoffsWaiting(repo string, waiting []route.Handoff, event time.Time) {
+	if !s.handoffOpenOn(repo) {
+		return
+	}
+	looks, now := s.handoffLooks(), s.Now()
+	for _, h := range waiting {
+		k := handoffLook{strings.ToLower(repo), strings.ToLower(h.Task)}
+		if at, ok := looks.Get(k); ok && now.Sub(at) < handoffOpenBurst && !now.Before(at) {
+			continue
+		}
+		looks.Put(k, now)
+		s.goBackground("hand-off pull request", func() { s.openHandoff(context.Background(), repo, h, event, "") })
+	}
+}
+
+// openHandoff makes one try at opening h's pull request in repo, when the
+// setting is on and the saved tries allow one (event: when the
+// repository's last event arrived, zero for none; title: the task's, ""
+// to look it up), and saves how it went.
+func (s *Server) openHandoff(ctx context.Context, repo string, h route.Handoff, event time.Time, title string) {
+	if !s.handoffOpenOn(repo) || h.Branch == "" || h.Task == "" {
+		return
+	}
+	host, tries := s.changeHostOf(), s.handoffTryStore()
+	if host == nil || tries == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
+	now := s.Now()
+	ok, err := tries.TakeHandoffTry(ctx, repo, h.Task, h.Branch, store.HandoffTry{Now: now, Most: handoffOpenMost,
+		Backstop: now.Add(-handoffOpenBackstop), Event: event, Burst: now.Add(-handoffOpenBurst)})
+	if err != nil {
+		s.Log.Warn("hand-off: couldn't count a try at opening its pull request", "repo", repo, "task", h.Task, "err", err)
+		return
+	}
+	if !ok {
+		return // not due, tried enough, taken by another copy, or ended
+	}
+	why := s.openHandoffPull(ctx, host, repo, h, title)
+	if err := tries.NoteHandoffError(ctx, repo, h.Task, h.Branch, why); err != nil {
+		s.Log.Warn("hand-off: couldn't save how opening its pull request went", "repo", repo, "task", h.Task, "err", err)
+	}
+}
+
+// openHandoffPull opens the pull request from h's branch to repo's default
+// branch, or finds the one already open from it: "" when one is open, else
+// why not in plain words (no secret).
+func (s *Server) openHandoffPull(ctx context.Context, host changeHost, repo string, h route.Handoff, title string) string {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return "the repository's name can't be read"
+	}
+	if pr, open, err := host.OpenPullFrom(ctx, owner, name, h.Branch); err != nil {
+		return changeErrorLine(err)
+	} else if open {
+		s.Log.Info("hand-off: its pull request is open already", "repo", repo, "task", h.Task, "pr", pr.Number)
+		return ""
+	}
+	base, _, err := host.DefaultHead(ctx, owner, name)
+	if err != nil {
+		return changeErrorLine(err)
+	}
+	if base == h.Branch {
+		return "the branch is the default branch"
+	}
+	title, body := s.handoffPullText(repo, h.Task, title)
+	pr, err := host.CreatePull(ctx, owner, name, h.Branch, base, title, body)
+	if err != nil {
+		// Opened meanwhile (by the builder, a person or another copy).
+		if p, found, ferr := host.OpenPullFrom(ctx, owner, name, h.Branch); ferr == nil && found {
+			s.Log.Info("hand-off: its pull request is open already", "repo", repo, "task", h.Task, "pr", p.Number)
+			return ""
+		}
+		s.Log.Warn("hand-off: couldn't open its pull request", "repo", repo, "task", h.Task, "err", err)
+		return changeErrorLine(err)
+	}
+	s.Log.Info("hand-off: pull request opened", "repo", repo, "task", h.Task, "pr", pr.Number)
+	if s.Events != nil {
+		// Only a pull request Mergepace opened itself, never one it found
+		// open, counts as an agent's when the App wrote it (appagent.go).
+		s.Events.Add(events.Event{Repo: repo, Kind: events.HandoffPROpened, PR: pr.Number, Task: h.Task, Detail: h.Branch})
+	}
+	return ""
+}
+
+// handoffIssue is a task ref that is an issue.
+var handoffIssue = regexp.MustCompile(`^#[1-9][0-9]{0,9}$`)
+
+// handoffOpenedLine is the body's line saying who opened it.
+const handoffOpenedLine = "Mergepace opened this pull request for the builder that pushed this branch but couldn't open it (handoff.open_pull_request)."
+
+// maxHandoffTitle is the longest title taken from the task.
+const maxHandoffTitle = 200
+
+// handoffPullText is the title and body of task's pull request: the task's
+// title (title, or as the cached list has it; one line of plain text, else
+// one made from the ref), and "Fixes #N" (or the task's ref) with
+// handoffOpenedLine. Nothing the builder sent is in them.
+func (s *Server) handoffPullText(repo, task, title string) (string, string) {
+	ref := task
+	if title == "" && s.Router != nil {
+		if t, ok := s.Router.HandedOutTask(repo, task); ok {
+			ref, title = t.Ref, t.Title
+		}
+	}
+	title = strings.Join(strings.Fields(title), " ")
+	if r := []rune(title); len(r) > maxHandoffTitle {
+		title = string(r[:maxHandoffTitle-1]) + "…"
+	}
+	if title == "" || !route.PlainText(title) {
+		title = "Finish " + ref
+	}
+	link := "Task " + ref + "."
+	if handoffIssue.MatchString(ref) {
+		link = "Fixes " + ref
+	}
+	return title, link + "\n\n" + handoffOpenedLine + "\n"
+}

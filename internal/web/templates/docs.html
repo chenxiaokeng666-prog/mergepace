@@ -1,0 +1,55 @@
+{{define "content"}}
+{{with .Doc}}
+{{if .Off}}
+<h1>Help isn't available</h1>
+<p class="lede">Help isn't available on this server. Ask whoever runs it to check the server log.</p>
+{{else if .Missing}}
+<h1>Page not found</h1>
+<p class="lede">There's no help page at this address. <a href="/docs">See all help pages</a>.</p>
+{{else if .Page}}
+<p class="hint"><a href="/docs">All help pages</a></p>
+<div class="docs">
+  {{if .Page.Contents}}
+  <nav class="docs-contents card" aria-label="On this page">
+    <p class="docs-contents-title">On this page</p>
+    <ul>{{range .Page.Contents}}<li{{if .Sub}} class="sub"{{end}}><a href="#{{.ID}}">{{.Text}}</a></li>{{end}}</ul>
+  </nav>
+  {{end}}
+  <div class="docs-main">
+    <div class="docs-find" hidden>
+      <label for="docs-find">Search this page</label>
+      <input type="search" id="docs-find" autocomplete="off" aria-describedby="docs-found">
+      <p class="hint" id="docs-found" role="status"></p>
+    </div>
+    <article class="docs-body" id="docs-body">{{.Page.Body}}</article>
+  </div>
+</div>
+{{else}}
+<h1>Help</h1>
+<p class="lede">How Mergepace works and what to do when something goes wrong.</p>
+<p><a class="button" href="/start">Setup</a> <span class="hint">The steps from installing to an agent's first task, with where each one stands.</span></p>
+<form class="inline" method="get" action="/docs" role="search">
+  <label for="help-q">Search help</label>
+  <input type="search" id="help-q" name="q" value="{{.Query}}" maxlength="100" autocomplete="off">
+  <button type="submit">Search</button>
+</form>
+{{if .Search}}
+{{if .Results}}
+<ul class="rows" aria-label="Search results">
+  {{range .Results}}<li><a href="/docs/{{.Name}}">{{.Title}}</a></li>{{end}}
+</ul>
+<p class="hint"><a href="/docs">See all help pages</a></p>
+{{else}}
+<p>Nothing matches. <a href="/docs">See all help pages</a>.</p>
+{{end}}
+{{else}}
+{{range .Groups}}
+<h2>{{.Title}}</h2>
+<ul class="rows">
+  {{range .Pages}}<li><a href="/docs/{{.Name}}">{{.Title}}</a></li>{{end}}
+</ul>
+{{end}}
+{{end}}
+{{end}}
+{{end}}
+{{end}}

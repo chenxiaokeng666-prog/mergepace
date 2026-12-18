@@ -1,0 +1,18 @@
+{{/* The page an invite link opens (peoplepage.go). The link's token is after "#", which no server sees, so the page's script (app.js) reads it in the browser, asks the People API what the link gives (the level, the role and how many repositories) and shows it here, then posts the token when the person presses Join. Without sign-in the person signs in first and the token waits in this tab. */}}
+{{define "content"}}{{with .Invite}}
+<section class="card" id="invite-page" data-invite aria-labelledby="invite-title">
+  <h1 id="invite-title">Join with an invite link</h1>
+  {{if .Problem}}<p role="alert">{{.Problem}}</p>
+  {{else}}
+  <p id="invite-none" hidden>This page needs the whole invite link, with the part after “#”. Ask the person who sent it to send it again.</p>
+  <div id="invite-ask" hidden>
+    <p id="invite-what">Someone gave you an invite link to Mergepace. Joining gives you the role the link was made for. It works once.</p>
+    {{if .Join}}<p id="invite-sees" class="muted" hidden></p>
+    <p><button type="button" class="primary" id="invite-join">Join</button></p>
+    {{else}}<p><a class="button primary" href="{{.SignIn}}">Sign in with {{hostName}} to join</a></p>{{end}}
+  </div>
+  <p id="invite-done" role="status" hidden></p>
+  <p id="invite-problem" class="error" role="alert" hidden></p>
+  {{end}}
+</section>
+{{end}}{{end}}

@@ -1,0 +1,137 @@
+{{define "content"}}
+{{with .Account}}
+{{if .Deleted}}
+<section class="card" aria-labelledby="account-title">
+  <h1 id="account-title">Your account is deleted</h1>
+  {{template "notice" (.Notice "You're signed out. History keeps what happened, with \"a deleted account\" in place of your login. Your login stays only where the merge rules compare it to tell a reviewer from the builder: in agent names that start with it (like “your-login/builder-1”) and in the tasks held by agents that used your keys. It also stays on the agent runs that signed in through your connector, so Mergepace can notice when a login passes to someone else. Signing in again later starts a new account.")}}
+  {{if .Released}}<p>{{plural .Released "task" "tasks"}} you held {{if eq .Released 1}}was{{else}}were{{end}} given back, so other agents can take those files now.</p>{{end}}
+  <p><a href="/docs/what-mergepace-keeps">What Mergepace keeps</a></p>
+</section>
+{{else if .Confirm}}
+{{template "linkconfirm" .Confirm}}
+{{else}}
+<div class="page-head"><h1>Account</h1></div>
+{{/* Boosted (#3106): Sign out and the links swap in the next page without a reload. The page's one filled button (docs/design/ui, "Layout (amendment, 2026-11-20)", Patterns 2). */}}
+<section class="card" aria-labelledby="account-title" hx-boost="true">
+  <h2 id="account-title">Signed in as {{.Login}}</h2>
+  <form method="post" action="/logout"><button type="submit" class="primary">Sign out of this browser</button></form>
+</section>
+{{template "methods" .}}
+{{template "signins" .}}
+{{if not .CompanyOnly}}
+{{/* The bell's count (#3324): nothing new is kept. */}}
+<section class="card" aria-labelledby="messages-title" hx-boost="true">
+  <h2 id="messages-title">Messages from Mergepace</h2>
+  {{template "rows" $.MessageRows}}
+</section>
+{{end}}
+<section class="more" aria-labelledby="more-title">
+  <h2 id="more-title">More</h2>
+  {{template "everywhere" .}}
+  {{template "deleteaccount" $}}
+</section>
+{{end}}
+{{end}}
+{{end}}
+
+{{/* Sign-in methods (#5331, accountlink.go; docs/design/access, "Screens"): the linked identities with Unlink (when more than one remains), the notices of changes since the last sign-in, and Link another, folded. Changing them needs a fresh sign-in: otherwise one line says so, with the button that signs in again. Boosted forms: each answers a whole page, which htmx swaps in (a problem with 200). */}}
+{{define "methods"}}{{if .MethodsOn}}<section class="card" id="methods" aria-labelledby="methods-title">
+  <h2 id="methods-title">Sign-in methods</h2>
+  {{range .NoticeLines}}{{template "notice" .}}{{end}}
+  {{template "notice" .MethodNotice}}
+  {{if .MethodsUnread}}{{template "empty" (.Empty "Mergepace couldn't read your sign-in methods just now. Reload this page in a minute.")}}
+  {{else}}
+  {{template "rows" .MethodRows}}
+  {{if and .AsksFirst (or .GitHubLink .CompanyLink (gt (len .Methods) 1))}}<p class="hint">Changing them asks you to sign in with {{if .CompanyOnly}}your company{{else}}{{hostName}}{{end}} first, so no one using a browser you left signed in can do it.</p>{{end}}
+  {{if or .GitHubLink .CompanyLink}}
+  <details id="link-another">
+    <summary><strong>Link another</strong> · <span class="hint">Sign in with it once to prove it's yours</span></summary>
+    {{if .GitHubLink}}<form method="post" action="/account/link/github" hx-boost="true"><button type="submit">Link a GitHub account</button></form>{{end}}
+    {{if .CompanyLink}}<form method="post" action="/account/link/company" hx-boost="true">
+      <label>Your organization's name on Mergepace
+        <input name="org" maxlength="100" autocomplete="organization" required></label>
+      <button type="submit">Link your company's sign-in</button>
+    </form>{{end}}
+  </details>
+  {{end}}
+  {{end}}
+</section>{{end}}{{end}}
+
+{{/* The confirmation of a link (auth.LinkPath): what the second sign-in proved, and what linking does. Link (or Move it here) and Cancel post there. */}}
+{{define "linkconfirm"}}<section class="card" aria-labelledby="link-title">
+  <h1 id="link-title">Link {{.Display}} ({{.Method}}) to your Mergepace account?</h1>
+  {{if .Move}}<p>Move it here: your other Mergepace account (made {{when .Made}}) will be deleted.</p>
+  {{else}}<p>You can then sign in with it too. Mergepace never links sign-ins by their email.</p>{{end}}
+  <form method="post" action="/account/link" hx-boost="true">{{if .Move}}<input type="hidden" name="move" value="1">{{end}}<button type="submit" class="primary">{{if .Move}}Move it here{{else}}Link{{end}}</button></form>
+  <form method="post" action="/account/link" hx-boost="true"><input type="hidden" name="cancel" value="1"><button type="submit">Cancel</button></form>
+</section>{{end}}
+
+{{/* "Where you're signed in": its Sign out (a browser's row) and Disconnect (an agent app's, #3554) swap only this block over htmx (account.go signInsHX, #3106), and "Sign out everywhere" (in More) only its fold; each answer carries the other block too, out of band, so the count of places and the list agree. Without script they post as before. */}}
+{{define "signinshx"}}{{template "signins" .}}<template>{{template "everywhere" .}}</template>{{end}}
+{{define "everywherehx"}}{{template "everywhere" .}}<template>{{template "signins" .}}</template>{{end}}
+{{define "signins"}}<section class="card" id="signins" aria-labelledby="signins-title"{{if eq .Swap "everywhere"}} hx-swap-oob="true"{{end}}>
+  <h2 id="signins-title">Where you're signed in</h2>
+  {{if not .Everywhere}}{{template "empty" (.Empty "Listing where you're signed in needs Mergepace's database, and this server has none. Ask whoever runs it.")}}
+  {{else}}
+  {{if .SignedOut}}{{template "notice" (.SignedNotice)}}{{end}}
+  {{if .SignInsUnread}}{{template "empty" (.Empty "Mergepace couldn't read where you're signed in just now. Reload this page in a minute.")}}
+  {{else}}{{template "rows" .SignInRows}}{{end}}
+  {{end}}
+</section>{{end}}
+
+{{/* "Sign out everywhere", a fold in More whose summary says how many places it ends (docs/design/ui, Patterns 6). It opens by itself when it has something to say. */}}
+{{define "everywhere"}}<details class="card" id="everywhere"{{if eq .Swap "signins"}} hx-swap-oob="true"{{end}}{{if or .TooOld .EverywhereSaid .EverywhereOpen}} open{{end}}>
+  <summary><strong>Sign out everywhere</strong>{{if not .Everywhere}} · <span class="hint">Not on this server</span>{{else if not .SignInsUnread}} · <span class="hint">{{plural (len .SignIns) "place" "places"}}</span>{{end}}</summary>
+  {{if not .Everywhere}}{{template "empty" (.Empty "Signing out everywhere needs Mergepace's database, and this server has none. Ask whoever runs it.")}}
+  {{else if .CompanyOnly}}{{template "empty" (.Empty "Signing out everywhere needs a sign-in with GitHub. Link your GitHub account above, sign in with it, then sign out everywhere here.")}}
+  {{else}}
+  {{if .EverywhereSaid}}{{template "notice" (.Bad .EverywhereSaid)}}{{end}}
+  {{if .TooOld}}{{template "notice" (.Bad (printf "Nothing was signed out: %s didn't confirm a new sign-in. Press Sign out everywhere to try again." hostName))}}{{end}}
+  <form method="post" action="/account/sign-out-everywhere">
+    <p>Signs you out in every browser, this one too, and disconnects the agent apps you connected. Connect them again afterwards.{{if not .Recent}} {{hostName}} asks you to sign in first, so no one using a browser you left signed in can do it.{{end}}</p>
+    <button type="submit" class="danger" hx-post="/account/sign-out-everywhere" hx-target="#everywhere" hx-swap="outerHTML" hx-sync="this:drop">Sign out everywhere</button>
+  </form>
+  {{end}}
+</details>{{end}}
+
+{{define "deleteaccount"}}{{with .Account}}
+{{/* A fold in More: opening it is the asking first; it lists what goes, and the red button inside deletes. */}}
+<details class="card ask-first" id="delete-account"{{if $.Error}} open{{end}}>
+  <summary>{{if .CanDelete}}<span class="ask-go"><strong>Delete my account</strong> · <span class="hint">Asks first and lists what goes</span></span><span class="ask-back"><strong>Keep my account</strong></span>{{else}}<strong>Delete my account</strong> · <span class="hint">Not on this server</span>{{end}}</summary>
+  {{if $.Error}}{{template "notice" ($.Bad $.Error)}}{{end}}
+  {{if .CanDelete}}
+    <form method="post" action="/account/delete" hx-post="/account/delete" hx-target="#delete-account" hx-swap="outerHTML" hx-sync="this:drop">
+      <p>This deletes, for good:</p>
+      {{if .CompanyOnly}}
+      <ul>
+        <li>Your sign-ins on this server. They end within a minute everywhere.</li>
+        <li>The roles given to your account. Each organization's history keeps that they were removed.</li>
+      </ul>
+      <p>Signing in again later starts a new account.</p>
+      {{else}}
+      <ul>
+        <li>Your sign-ins on this server, in the agent apps you connected and on the computers where you signed in from the command line. They end within a minute everywhere.</li>
+        <li>The access keys you made, including the ones your connections use. They're cancelled now: agents using them are refused from their next call.</li>
+        <li>The connections you added and their secrets. The secrets are deleted, never handed over to anyone.</li>
+        <li>Your notifications and the pull requests you follow.</li>
+      </ul>
+      {{template "looser" .Looser}}
+      {{if or .Unsure .UnsureHidden .UnsureUnchecked .UnsureMore}}
+      <p>Some connections were added under the login {{.Login}} before Mergepace kept who added them, and that login isn't your {{hostName}} account's now, so Mergepace can't tell they're yours and leaves them.{{if .Unsure}} If they're yours, remove them on the Agents page first:{{end}}</p>
+      {{if .Unsure}}<ul>
+        {{range .Unsure}}<li><a href="/r/{{.Repo}}/agents">{{.Repo}}</a>: {{.What}}</li>{{end}}
+      </ul>{{end}}
+      {{if .UnsureUnchecked}}<p>Mergepace couldn't check which of these connections' repositories you can open, so it doesn't name them. Reload this page in a minute to check again.</p>
+      {{else if .UnsureHidden}}<p>{{if .Unsure}}{{plural .UnsureHidden "more" "more"}}{{else}}{{plural .UnsureHidden "connection" "connections"}}{{end}} in {{if eq .UnsureHidden 1}}a repository{{else}}repositories{{end}} you can't open: Mergepace doesn't name {{if eq .UnsureHidden 1}}it{{else}}them{{end}}. A repository in an organization that requires single sign-on counts as one you can't open until you authorize on {{hostName}}.</p>{{end}}
+      {{if .UnsureMore}}<p>And {{plural .UnsureMore "more connection" "more connections"}} under that login, not checked or named here.</p>{{end}}
+      {{end}}
+      <p>History keeps what happened, with "a deleted account" in place of your login. Your login stays only where the merge rules compare it to tell a reviewer from the builder: in agent names that start with it (like <code>{{.Login}}/builder-1</code>) and in the tasks held by agents that used your keys. It also stays on the agent runs that signed in through your connector, so Mergepace can notice when a login passes to someone else. Signing in again later starts a new account.</p>
+      {{end}}
+      <label>To confirm, type <strong>{{.Login}}</strong>
+        <input type="text" name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false"{{if $.Error}} aria-invalid="true"{{end}}></label>
+      {{if .AsksFirst}}<p>{{if .CompanyOnly}}Your company's sign-in{{else}}{{hostName}}{{end}} asks you to sign in first, so no one using a browser you left signed in can do it. Then press Delete my account again.</p>{{end}}
+      <button type="submit" class="danger">Delete my account</button>
+    </form>
+  {{else}}{{template "empty" ($.Empty "Deleting your account needs Mergepace's database, and this server has none. Ask whoever runs it.")}}{{end}}
+</details>
+{{end}}{{end}}

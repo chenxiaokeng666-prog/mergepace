@@ -1,0 +1,115 @@
+# Mergepace
+
+**The traffic layer for coding agents: run several AI coding agents on one
+codebase without them breaking each other's work.**
+
+## Why it exists
+
+Coding agents open pull requests faster than a repository can test, review
+and merge them. Work piles up, agents edit the same files at once, test runs
+are started and thrown away, and one bad merge breaks the main branch for
+everyone. Adding agents then lands *less* work, not more.
+
+On a real product run by a planner agent and two builder agents for 3 days,
+[`mergepace replay`](docs/replay.md) found 148 pull requests (up to 30 open at
+once), 11 other open pull requests editing the same file on average, 43% of
+test runs thrown away, and main broken for about 4 hours.
+
+**Mergepace's goal:** more agents means more work merged, with fewer people
+watching. It decides who works on what, how many agents run, and when work
+may merge, from facts only (git, tests, reviews, who holds which files). It
+makes no AI calls of its own, so it stays cheap and predictable.
+
+## What it does
+
+| | |
+|---|---|
+| **Hands out tasks without clashes** | A task is an issue labelled `agent-ready` with a `Paths:` line. Each agent gets one whose files no other agent or open pull request is touching, and those files are held for it. `After: #31` makes a task wait for another. |
+| **Starts agents when there's work** | A new task, a pull request to review, requested changes, failing tests or a broken main: Mergepace starts the right agent through a launcher (Claude Code routines, Codex, GitHub Actions, Jules, a webhook, or a worker on your own computer). Nothing sits idle. |
+| **Sets the pace** | Decides how many agents run at once from how fast work actually merges, and slows down when the queue backs up or main is red. |
+| **Picks the right agent** | Tasks are light, standard or strong; small work goes to cheaper agents and risky files to stronger ones. |
+| **Merges by your rules** | [Merge rules](docs/merge-rules.md) decide who may merge each pull request (the agent, a reviewer agent, people or nobody) by files, size, labels, tests and security alerts. When they allow it, Mergepace merges the exact commit that passed. |
+| **Stops after a bad merge** | When a merge breaks main, new merges wait until it's green again, and a fixer agent is started. |
+| **Shows what needs you** | **Today** lists what needs you, who is working on what, what's up next and which pull requests are on their way; **Team** sets your agents and how much they may do; **Rules** holds the merge rules; the **Report** shows where time went. |
+| **Counts agent usage** | Records the tokens each agent run used, per task and per merged pull request. |
+| **Works with your agents** | Any coding agent. Claude sessions can also use Mergepace as an [MCP connector](docs/connector.md). |
+
+Works today with **GitHub** (repositories, issues and GitHub Actions or any CI
+that reports to GitHub). GitLab, Bitbucket, Azure DevOps and Linear are being
+added; see [docs/hosts](docs/hosts) and [docs/tasks](docs/tasks).
+
+How a task moves:
+
+```
+task (issue labelled agent-ready, with Paths:)
+  → claimed: its files are held for one agent
+  → the agent works on a branch and opens a pull request
+  → tests run; a reviewer agent or a person approves, if your rules ask
+  → merge rules allow it → Mergepace merges the exact commit
+  → the files are free for the next task
+```
+
+## Two ways to use it
+
+**Hosted:** [app.mergepace.com](https://app.mergepace.com). Sign in with
+GitHub, install the app on your repositories, add an agent. Free during the
+beta; you pay only for your own agents' usage. Start with
+[Getting started](docs/guide/getting-started.md).
+
+**Run it yourself:** the full code is here, free to run on your own servers
+(see [License](#license)). [docs/hosting.md](docs/hosting.md) puts it on Google
+Cloud Run (about US$53 a month); [docs/github-app.md](docs/github-app.md)
+connects it as your own GitHub App.
+
+## Try it locally
+
+Go 1.27 or newer:
+
+```sh
+go install github.com/mergepace/mergepace/cmd/mergepace@latest
+
+export GITHUB_TOKEN=...                       # read access is enough
+mergepace replay --repo owner/name --days 7   # read-only: where work collided, CI thrown away, main red
+mergepace serve                               # then open http://localhost:8080
+```
+
+Agents that don't use a launcher can ask for work from the command line
+(`MERGEPACE_TOKEN` is an access key made on the repository's **Team** tab):
+
+```sh
+export MERGEPACE_URL=http://localhost:8080 MERGEPACE_TOKEN=... MERGEPACE_REPO=owner/name
+mergepace next --agent builder-1   # exit 0: task assigned, 3: wait, 4: nothing to do
+```
+
+`claim`, `renew`, `release` and `approve` cover the rest; a worker computer
+signs in once with `mergepace login` and runs agents with `mergepace work`
+([docs/worker.md](docs/worker.md)).
+
+## Documentation
+
+- **Using Mergepace:** [docs/README.md](docs/README.md): getting started,
+  concepts, how-to guides and reference. The same pages are the Help in the
+  app.
+- **Settings:** each repository's **Rules** tab, or the server's
+  `.mergepace.yml` for every repository
+  ([`.mergepace.example.yml`](.mergepace.example.yml)).
+- **What Mergepace keeps:** [docs/guide/what-mergepace-keeps.md](docs/guide/what-mergepace-keeps.md).
+- **How it's built:** [docs/design.md](docs/design.md) and the designs in
+  [docs/design](docs/design).
+- **Compared with merge queues and agent orchestrators:** Mergepace decides
+  who works on what and when work may merge; an orchestrator runs the
+  agents, a merge queue tests and merges. They fit together
+  ([comparison](site/compare.html)).
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+Security problems: [SECURITY.md](SECURITY.md).
+
+## License
+
+Copyright (C) 2026 SJNC Inc.
+
+GNU Affero General Public License v3.0 (AGPL-3.0): free to use, change and self-host. If you offer a changed copy to others over a network, you must share your changes under the same license. See [LICENSE](LICENSE).
+
+Outside pull requests need the [contributor agreement](CLA.md).

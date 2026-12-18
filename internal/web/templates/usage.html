@@ -1,0 +1,126 @@
+{{define "usage"}}{{with .Usage}}
+{{/* Each press posts with htmx and swaps this block (and "Your team", which the same numbers change) in place, #3106; without script the forms post as before. */}}
+<section class="card" id="how-much" aria-labelledby="usage-title" hx-target="this" hx-swap="outerHTML" hx-select="#how-much" hx-select-oob="#team">
+  <span id="usage"></span>
+  <h2 id="usage-title">How much agents may do</h2>
+  {{template "saved" .SavedUI}}
+  {{if and .Saved (not .Changes) (not .Forgot)}}{{template "notice" (uiInfo "Nothing changed: it was already set that way.")}}{{end}}
+  {{template "notice" .NoticeUI}}
+  {{template "looser" .LooserUI}}
+  <form method="post" action="/r/{{.Repo}}/agents/usage" hx-post="/r/{{.Repo}}/agents/usage" hx-trigger="change" hx-sync="this:drop">
+    <input type="hidden" name="v" value="{{.Version}}">
+    <input type="hidden" name="back" value="{{.Back}}">
+    {{template "choices" .PresetChoices}}
+    <noscript><button type="submit">Use this size</button></noscript>
+  </form>
+  {{template "rows" .RowsUI}}
+  {{if .BudgetForm}}{{template "usagebudget" $}}{{end}}
+  {{if .LimitsForm}}{{template "usagelimits" $}}{{end}}
+  {{if not .CanEdit}}<p class="hint" role="note">Only the repository's admins can change this.</p>{{end}}
+</section>
+{{end}}{{end}}
+
+{{/* The usage budget inside the How much card (agentsbudget.go): one fold with its summary showing the value; the form opens in place. */}}
+{{define "usagebudget"}}{{$p := .}}{{with .Usage.BudgetForm}}{{$v := .}}
+<details id="budget" class="usage-budget"{{if .Open}} open{{end}}>
+  <summary>{{.Summary}}</summary>
+  {{template "saved" .SavedUI}}
+  {{template "notice" .NoticeUI}}
+  {{template "looser" .LooserUI}}
+  {{with .Marker.UIPill}}<p>{{template "pill" .}}</p>{{end}}
+  {{if .Locked}}<p role="note">{{.Locked}}</p>{{end}}
+  {{if .Note}}<p class="hint" role="note">{{.Note}}</p>{{end}}
+  {{if and .CanEdit (not .Locked) (not .Note)}}
+  {{if .Picks}}<form method="post" action="/r/{{.Repo}}/agents/budget" hx-post="/r/{{.Repo}}/agents/budget" hx-sync="this:drop" class="usage-budget-picks">
+    <input type="hidden" name="v" value="{{.Version}}">
+    <fieldset>
+      <legend>Start from</legend>
+      {{range .Picks}}<button type="submit" name="pick" value="{{.Key}}" class="secondary">{{.Name}} ({{.Text}})</button> {{end}}
+      <p class="hint">{{.Cover}}. Or type your own number below.</p>
+    </fieldset>
+  </form>{{end}}
+  <form method="post" action="/r/{{.Repo}}/agents/budget" hx-post="/r/{{.Repo}}/agents/budget" hx-sync="this:drop" class="usage-budget-form">
+    <input type="hidden" name="v" value="{{.Version}}">
+    <p><label for="budget-amount">{{if .Picks}}My own number{{else}}Usage budget{{end}} <span class="hint">(tokens, like 2M or 500k)</span></label>
+      <input id="budget-amount" name="amount" inputmode="text" autocomplete="off" value="{{.Amount}}" size="10">{{with .Used}} <span class="hint">Last 7 days: {{.}}</span>{{end}}</p>
+    {{template "choices" (budgetEach .Week .Notify)}}
+    {{template "choices" (budgetReached .Week .Notify)}}
+    <button type="submit" name="act" value="save" class="primary">Save the budget</button>
+    {{if .Has}}<button type="submit" name="act" value="remove" class="secondary danger" formnovalidate>Remove the budget</button>{{end}}
+  </form>
+  {{end}}
+  {{with $p.Budget}}{{template "budgetblock" .}}{{end}}
+</details>
+{{end}}{{end}}
+
+{{/* What the budget uses now and the budgets that come from elsewhere (agentsbudget.go's Budget block): the one of this repository first, the others under More budgets. */}}
+{{define "budgetblock"}}
+  {{if .Hidden}}{{template "empty" (uiEmpty "Usage is shown to people with write access.")}}
+  {{else if .Err}}{{template "notice" (uiBad .Err)}}
+  {{else if not .None}}
+  <ul>{{range .Lines}}{{if .Mine}}
+    <li>{{if .Shown}}<svg class="bar" aria-hidden="true"><rect width="{{.Bar}}" height="100%" rx="5"></rect></svg>{{end}}<span>{{.Text}}</span></li>
+  {{end}}{{end}}</ul>
+  {{with .SetAside}}<p>{{.}}</p>{{end}}
+  {{with .State}}<p role="status"><strong>{{localTimes .}}</strong></p>{{end}}
+  {{with .RunLimits}}<p class="hint">{{.}}</p>{{end}}
+  {{$more := false}}{{range .Lines}}{{if not .Mine}}{{$more = true}}{{end}}{{end}}
+  {{if or $more .Change}}<details><summary>More budgets</summary>
+    <ul>{{range .Lines}}{{if not .Mine}}
+      <li>{{if .Shown}}<svg class="bar" aria-hidden="true"><rect width="{{.Bar}}" height="100%" rx="5"></rect></svg>{{end}}<span>{{.Text}}</span></li>
+    {{end}}{{end}}</ul>
+    {{range .Change}}<p><a href="{{.Href}}">Change budgets</a> <span class="hint">(from {{.From}})</span></p>{{end}}
+  </details>{{end}}
+  {{end}}
+{{end}}
+
+{{/* More limits inside the How much card (agentsbudget.go): closed unless the address names a row or a save was just made in it. */}}
+{{define "usagelimits"}}{{with .Usage.LimitsForm}}{{$v := .}}
+<details id="more-limits" class="usage-limits"{{if .Open}} open{{end}}>
+  <summary>More limits</summary>
+  {{template "saved" .SavedUI}}
+  {{template "notice" .NoticeUI}}
+  {{template "looser" .LooserUI}}
+  {{if .Editing}}<form id="limits-form" method="post" action="{{.PostURL}}" hx-post="{{.PostURL}}" hx-sync="this:drop" data-save-form>
+    <input type="hidden" name="v" value="{{.Version}}">
+    <input type="hidden" name="save_all" value="1">
+  </form>{{end}}
+  <ul class="ui-rows">{{range .Rows}}{{if and .Edit .Quiet}}{{template "row" ($v.RowUIWith . (partial "agents" "usagequiet" (duo $v .)))}}{{else if and .Edit .Form}}{{template "row" ($v.RowUIWith . (partial "agents" "limitform" .Form))}}{{else}}{{template "row" ($v.RowUI .)}}{{end}}{{end}}</ul>
+  {{template "savebar" .SaveBarUI}}
+</details>
+{{end}}{{end}}
+
+{{/* The quiet hours form under its row (data: the limits fold and the row). */}}
+{{define "usagequiet"}}{{$v := index . 0}}{{$r := index . 1}}{{$q := $r.Quiet}}
+<div class="inline" data-quiet-hours>
+  <input type="hidden" name="quiet_zone" value="" form="limits-form">
+  <label>From <select name="quiet_start" form="limits-form">{{range $q.Hours}}<option value="{{.}}"{{if eq . $q.Start}} selected{{end}}>{{printf "%02d:00" .}}</option>{{end}}</select></label>
+  <label>to <select name="quiet_end" form="limits-form">{{range $q.Hours}}<option value="{{.}}"{{if eq . $q.End}} selected{{end}}>{{printf "%02d:00" .}}</option>{{end}}</select></label>
+  <span class="hint" data-zone-text>{{$q.Zone}}</span>
+  {{range $q.Days}}<label><input type="checkbox" name="quiet_days" value="{{.Value}}"{{if .Checked}} checked{{end}} form="limits-form"> {{.Label}}</label> {{end}}
+</div>
+{{if $q.Own}}<form method="post" action="/r/{{$v.Repo}}/agents/limits" hx-post="/r/{{$v.Repo}}/agents/limits" hx-sync="this:drop" class="inline">
+  <input type="hidden" name="v" value="{{$v.Version}}">
+  <input type="hidden" name="quiet_hours" value="remove">
+  <button type="submit" class="secondary">Remove the hours set here</button>
+</form>{{end}}{{end}}
+
+{{/* The small form of Biggest task, Plan limits and Use what's left, on the repository's Agents page and in an organization's or project's How much editor (data: a limitForm; its Hidden fields say what the page saves). */}}
+{{define "limitform"}}{{$f := .}}
+{{$at := $f.Attach}}
+{{if $at}}<div class="inline usage-budget-form">{{else}}<form method="post" action="{{$f.Post}}" hx-post="{{$f.Post}}" hx-sync="this:drop" class="inline usage-budget-form">{{end}}
+  {{range $f.Hidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}"{{if $at}} form="{{$at}}"{{end}}>{{end}}
+  {{if eq $f.Kind "biggest_task"}}
+  <label for="{{$f.ID}}-amount">Biggest task <span class="hint">(tokens, like 900k)</span></label>
+  <input id="{{$f.ID}}-amount" name="amount" inputmode="text" autocomplete="off" value="{{$f.Amount}}" size="10"{{if $at}} form="{{$at}}"{{end}}>
+  <label><input type="checkbox" name="hold" value="1"{{if $f.Check}} checked{{end}}{{if $at}} form="{{$at}}"{{end}}> Also hold big tasks</label>
+  {{else if eq $f.Kind "plan_limit"}}
+  <label for="{{$f.ID}}-percent">Hold new starts when a plan is this full <span class="hint">(percent)</span></label>
+  <input id="{{$f.ID}}-percent" name="percent" type="number" min="1" max="100" inputmode="numeric" value="{{$f.Percent}}" size="4"{{if $at}} form="{{$at}}"{{end}}>
+  {{if $f.AllLabel}}<label><input type="checkbox" name="all" value="1"{{if $f.All}} checked{{end}}{{if $at}} form="{{$at}}"{{end}}> {{$f.AllLabel}}</label>{{end}}
+  {{else}}
+  <label><input type="checkbox" name="leftover" value="1"{{if $f.Check}} checked{{end}}{{if $at}} form="{{$at}}"{{end}}> Use what's left before the reset</label>
+  {{end}}
+  {{if not $at}}<button type="submit" class="secondary">Save</button>{{end}}
+{{if $at}}</div>{{else}}</form>{{end}}
+{{end}}

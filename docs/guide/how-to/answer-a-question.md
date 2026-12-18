@@ -1,0 +1,64 @@
+# How to answer a question
+
+When an agent can't go on without a person (a choice only you can make),
+the planner asks on the task's issue and adds the question label
+(`needs-answer` unless you changed it). Mergepace hands the task out to no
+one until the question is answered, and shows it on the repository's
+**Today** page under **Needs you** as **A question waits for you**.
+
+## Answer with one press
+
+When the planner wrote the question with options, for example
+
+> Needs a person: which way? Options: (1) keep it (2) drop it Recommended: (2)
+
+the item shows one button per option, with each option's full text. The
+one the planner recommends comes first, marked **Recommended**.
+
+1. Open the repository's **Today** page.
+2. Under **Needs you**, read the question, and press the option you pick.
+
+Mergepace then:
+
+- records your pick as a decision, so agents read it the next time they
+  start and don't ask again (see **See all decisions** on the item, or
+  **Rules › More › Decisions**);
+- posts `Answer: <your option>` on the issue as you, and removes the
+  question label, so the task is handed out again.
+
+Posting as you needs your GitHub sign-in to allow writing issues on the
+repository. When it doesn't, Mergepace records the decision only, and the
+item says: "Answer there and remove the label needs-answer to hand the
+task out again". Open the issue from the item, answer there, and remove the
+label.
+
+Pressing again changes nothing: an answered question no longer has the
+label, and an answer already recorded isn't recorded twice.
+
+## Answer by commenting
+
+You can also answer on the issue with a comment that starts `Decision:`.
+Mergepace lists it on **Rules › More › Decisions** under **Confirm as a
+decision?** as a short preview (the first line); the full text is behind
+the link to the comment. Nothing is recorded until you press **Confirm**.
+When the issue is a question waiting for an answer, the row says
+"Confirm answers #N", and Confirm records the comment as the decision for that issue (up to its first
+1,000 characters; a longer comment gets a note saying so). A
+deleted comment leaves the list by itself.
+
+## Who sees the buttons
+
+Only people signed in with GitHub who have write access to the repository.
+Everyone else sees the question as text, with a link to the issue: answer
+it there.
+
+## No buttons?
+
+The item shows no buttons, only the link to the issue, when:
+
+- the question has no options, or they aren't written in the form above
+  (2 to 5 options numbered `(1)`, `(2)`, … in order, each at most 200
+  characters). Mergepace never guesses an option;
+- the server keeps no database, so decisions can't be recorded.
+
+Answer on the issue, then remove the question label.

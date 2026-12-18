@@ -1,0 +1,5 @@
+{
+  "i18n.sample.greeting": "Hello, {name}",
+  "i18n.sample.tasks.one": "{n} task taken",
+  "i18n.sample.tasks.other": "{n} tasks taken"
+}

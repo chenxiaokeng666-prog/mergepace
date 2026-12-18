@@ -1,0 +1,147 @@
+{{define "content"}}
+{{template "repohead" .}}
+{{template "setuppart" .}}
+{{end}}
+
+{{/* No reloads (#2981): a Setup button posts with hx-post and swaps only its own card (setuptodo, setupdone, setupopt), with the steps-left count out of band (setuptabswap). When the card moves to another list, or the button isn't on a card, the answer is the whole part (setuppartanswer) instead. */}}
+{{define "setuppart"}}<div id="setup-part">
+{{if .First}}{{if not .First.Done}}{{with howStrip .Repo}}{{/* Setup's own cards are where each step is set up, so the steps carry no links here. */}}<section class="card how-it-works" aria-labelledby="how-title">
+  <h2 id="how-title">How it works</h2>
+  <ol class="rows">{{range .Steps}}
+    <li>{{.Text}}</li>{{end}}
+  </ol>
+</section>{{end}}{{end}}{{if and .First.Done (eq .First.Left 0)}}<details class="card"><summary><strong>Get started: every step is done</strong></summary>{{template "firstrun" .}}</details>{{else}}{{template "firstrun" .}}{{end}}{{end}}
+{{with .SetupPage}}
+{{if .Reading}}<div{{if .Refresh}} hx-get="/r/{{.Repo}}/setup?refreshed=1" hx-trigger="load delay:3s" hx-target="#setup-part" hx-select="#setup-part" hx-swap="outerHTML"{{end}}>{{template "notice" .ReadingNotice}}</div>
+{{else if .Failed}}{{template "notice" (.FailedNotice)}}{{end}}
+{{with .JobLine}}{{template "notice" ($.Info .)}}{{end}}
+{{if .OrgLimits}}<section class="card" aria-labelledby="org-limits-title">
+  <h2 id="org-limits-title">Organizations near this server's limits</h2>
+  {{template "rows" .OrgLimitRows}}
+</section>{{end}}
+{{with $.Usage}}<p class="hint">How much agents may use is set on <a href="/r/{{.Repo}}/agents#usage">Agents</a>.</p>{{end}}
+{{if .NoApp}}
+{{template "statuscard" .NoAppCard}}
+{{else if not .Ready}}
+{{template "statuscard" .NotReadyCard}}
+{{else}}
+{{if and (not .CanEdit) (not .Strict)}}{{template "notice" ($.Info "You can see the setup but not change it. People with admin access to the repository can fix these.")}}{{end}}
+{{if .AllDone}}{{template "statuscard" .DoneCard}}{{end}}<h2 tabindex="-1">{{.Headline}}</h2>
+<p class="hint">Mergepace checks this again when something here changes, and by itself more often while agents are working here. When it can fix something, there's a button. When only you can, the steps are right here. Checked {{when .Checked}}.</p>
+<progress aria-label="Setup" max="{{.StepNeed}}" value="{{.StepNeedDone}}" aria-valuetext="{{.Progress}}">{{.Progress}}</progress> <span class="hint">{{.Progress}}</span>
+{{with .Notice}}{{template "notice" ($.Info .)}}{{end}}
+{{with .Error}}{{template "notice" ($.Bad .)}}{{end}}
+
+{{with setupSuggest $.Repo .CanEdit}}{{template "statuscard" .}}{{end}}
+<ol class="setup-flow" id="setup-flow" aria-label="The {{len .Flow}} steps ({{.StepsLine}})">
+{{range .Flow}}{{template "setupstep" .}}{{end}}
+</ol>
+
+<details class="card" id="setup-other"{{if .Other}} open{{end}}>
+  <summary><strong>Other checks{{if .Other}} · {{.Other}} to look at{{else}} · nothing to look at{{end}}</strong></summary>
+<section aria-labelledby="todo">
+  <h3 id="todo">Waiting for you</h3>
+  {{range .Todo}}{{template "setuptodo" .}}
+  {{else}}
+  {{if not (or .PutOff .Strict)}}{{template "empty" ($.Empty "Nothing is waiting for you. If something breaks, it shows up here and on Today.")}}{{end}}
+  {{end}}
+  {{if .PutOff}}
+  <div id="setup-put-off">{{template "empty" .PutOffEmpty}}</div>
+  {{end}}
+</section>
+
+<section aria-labelledby="done">
+  <details class="card"{{if .DoneOpen}} open{{end}}>
+    <summary><strong id="done">{{plural (len .Done) "thing already done" "things already done"}}</strong></summary>
+    {{template "rows" .DoneRows}}
+  </details>
+</section>
+
+{{if .Optional}}
+<section aria-labelledby="opt">
+  <h3 id="opt">Optional</h3>
+  {{template "rows" .OptionalRows}}
+</section>
+{{end}}
+</details>
+{{end}}
+{{with .ConflictsLine}}<div id="setup-conflicts">{{template "notice" $.SetupPage.ConflictsNotice}}</div>{{end}}
+{{end}}
+</div>{{end}}
+
+{{define "setupstep"}}<li class="setup-step" id="setup-step-{{.N}}">
+  <p class="step-head"><strong>{{.N}}. {{.Title}}</strong>{{if .Optional}} {{template "pill" .OptionalPill}}{{end}} {{template "pill" .StatePill}}</p>
+  {{if .Row}}{{if eq .Row.State "done"}}{{template "rows" (.Row.UIOne "done")}}{{else if eq .Row.State "optional"}}{{template "rows" (.Row.UIOne "optional")}}{{else}}{{template "setuptodo" .Row}}{{end}}
+  {{else}}{{template "empty" ($.Empty .Detail)}}{{end}}
+  {{range .Actions}}{{template "ui-action" .}} {{end}}
+</li>{{end}}
+
+{{define "setuppartanswer"}}{{template "setuppart" .}}{{template "setuptabswap" .}}{{end}}
+
+{{define "setuptodo"}}<div class="card" id="{{with .Anchor}}{{.}}{{else}}setup-{{.Key}}{{end}}" data-row hx-vals='{"in":"todo"}'>
+    {{with .Title}}<h4>{{.}}</h4>
+    {{end}}<p>{{.Detail}}</p>
+    {{if eq .State "unknown"}}{{with .Hint}}<p class="hint">{{.}}</p>{{end}}{{end}}
+    {{if .NoteTitle}}{{template "notice" (.NoteNotice)}}{{end}}
+    {{with .Looser}}<p>{{range .}}<strong>{{.}}</strong><br>{{end}}</p>{{end}}
+    {{range .Links}}{{if .Ask}}<details class="ask-first"><summary class="button danger"><span class="ask-go">{{.Text}}</span><span class="ask-back">Not now</span></summary><form {{if not .Reload}}hx-post="{{.Action}}" hx-target="closest [data-row]" hx-swap="outerHTML" hx-sync="this:drop" {{end}}method="post" action="{{.Action}}"><p>{{.Ask}}</p><button type="submit" class="danger">{{.Text}}</button></form></details>{{else if .Action}}<form {{if not .Reload}}hx-post="{{.Action}}" hx-target="closest [data-row]" hx-swap="outerHTML" hx-sync="this:drop" {{end}}method="post" action="{{.Action}}" class="inline">{{with .Confirm}}<input type="hidden" name="confirm" value="{{.}}">{{end}}<button type="submit" class="{{if .Primary}}primary{{else}}secondary{{end}}">{{.Text}}</button>{{with .Bypass}}{{template "admin-bypass-choice" .}}{{end}}{{if .Starter}}<p class="starter"><label class="inline"><input type="checkbox" name="starter" value="yes" checked> Also add the starter rules: Security basics + Tests with code</label><br><span class="hint">No secret-looking text added (blocks the merge), risky files need the strong reviewer, and code without tests is sent back. You can change each on the Rules page.</span></p>{{end}}</form>{{else}}<a class="button{{if .Primary}} primary{{end}}" href="{{.Href}}"{{if hasPrefix .Href "https://"}} rel="noopener noreferrer"{{end}}>{{.Text}}</a>{{end}} {{end}}
+    {{if and (not .NoteTitle) .NoteDetail}}<p class="hint">{{.NoteDetail}}</p>{{end}}
+    {{with .Copy}}{{template "copyline" (dict "Block" true "Rows" 2 "ID" "copy-status-issue" "Label" "Lines to add" "Text" .)}}{{end}}
+    {{with .Opened}}{{template "notice" (.Notice "The test run is already on the default branch. Open a pull request: its tests run there." "Merge it on GitHub to start running tests.")}}{{end}}
+    {{with .Error}}{{template "notice" ($.Bad .)}}{{end}}
+    {{if .Manual}}{{template "setup-manual"}}{{end}}
+    {{with .Usage}}{{template "usage-card" .}}{{end}}
+  </div>{{end}}
+
+{{define "setupdone"}}{{template "row" (.UI "done")}}{{end}}
+
+{{define "setupopt"}}{{template "row" (.UI "optional")}}{{end}}
+
+{{/* What a done or optional row holds under its line: text to copy, the usage card, and the picks a button asks first (setup.go setupUIRow). */}}
+{{define "setuprowextra"}}{{with .Copy}}{{template "copyline" (dict "Rows" 2 "ID" "copy-status-issue" "Label" "Lines to add" "Text" .)}}{{end}}{{$list := .List}}{{range .Links}}{{if and .Action .Fields}}<form {{if not .Reload}}hx-post="{{.Action}}" hx-target="closest [data-row]" hx-swap="outerHTML" hx-sync="this:drop" {{end}}method="post" action="{{.Action}}">{{with .Confirm}}<input type="hidden" name="confirm" value="{{.}}">{{end}}<input type="hidden" name="in" value="{{$list}}">{{template "setupfields" .Fields}}<button type="submit" class="{{if .Primary}}primary{{else}}secondary{{end}}">{{.Text}}</button></form>{{end}}{{end}}{{with .Usage}}{{template "usage-card" .}}{{end}}{{end}}
+
+{{define "setuptabswap"}}<template><a hx-swap-oob="outerHTML:.tabs a[href='/r/{{.Repo}}/setup']" href="/r/{{.Repo}}/setup" {{if eq .Tab "setup"}}aria-current="page"{{end}}>Setup{{if .SetupTodo}} ({{.SetupTodo}})<span class="sr-only"> waiting for you</span>{{else if .SetupPutOff}} <span class="pill">1 put off</span>{{end}}</a></template>{{end}}
+
+{{define "setuptodoanswer"}}{{template "setuptodo" .Row}}{{template "setuptabswap" .Page}}{{end}}
+{{define "setupdoneanswer"}}{{template "setupdone" .Row}}{{template "setuptabswap" .Page}}{{end}}
+{{define "setupoptanswer"}}{{template "setupopt" .Row}}{{template "setuptabswap" .Page}}{{end}}
+
+{{define "setup-manual"}}
+<details>
+  <summary>Do it by hand on GitHub instead</summary>
+  <ol class="steps">
+    <li>On GitHub, open the repository's Settings, then Rules, then Rulesets, and choose New branch ruleset.</li>
+    <li>Name it "Mergepace merge rules", set Enforcement to Active, and under Target branches add the default branch.</li>
+    <li>Tick "Require status checks to pass", add the check "Mergepace merge rules", and pick Mergepace as its source.</li>
+    <li>Press Create, then come back here.</li>
+  </ol>
+</details>
+{{end}}
+
+{{define "usage-card"}}
+{{with .Add}}
+<div class="usage-add">
+  {{with .Opened}}{{template "notice" (.Notice "The usage hook is already on the default branch. Run an agent: its report shows here." "Merge it on GitHub: this row turns done when the next run reports.")}}
+  {{else}}{{if $.Edit}}<form hx-post="{{.Action}}" hx-target="closest [data-row]" hx-swap="outerHTML" hx-sync="this:drop" method="post" action="{{.Action}}" class="inline"><button type="submit" class="{{if .Primary}}primary{{else}}secondary{{end}}">Add the usage report</button></form>
+  {{else}}<p><button type="button" disabled>Add the usage report</button> <span class="hint">Ask a repository admin.</span></p>{{end}}{{end}}
+  <p class="hint">{{.Line}}</p>
+</div>
+{{end}}
+{{if .Tabs}}
+{{if .Add}}<details{{if .HandOpen}} open{{end}}><summary>Other agents, or copy the files by hand</summary>{{end}}
+<div class="usage-tabs">
+  <p class="hint">Pick your agent and follow its steps.</p>
+  {{with .Address}}{{template "notice" ($.Bad .)}}{{end}}
+  {{range $i, $t := .Tabs}}
+  <details name="usage-platform"{{if and (eq $i 0) (or (not $.Add) $.HandOpen)}} open{{end}}>
+    <summary><strong>{{$t.Title}}</strong></summary>
+    <ol class="steps">{{range $t.Steps}}<li>{{.}}</li>{{end}}</ol>
+    {{if $.Edit}}{{range $t.Snippets}}{{template "copyline" (dict "Block" true "Rows" 3 "ID" .ID "Label" .Label "Text" .Text "Button" (printf "Copy %s" .Label))}}{{end}}{{end}}
+  </details>
+  {{end}}
+</div>
+{{if .Add}}</details>{{end}}
+{{end}}
+{{if .Edit}}<p class="actions"><a class="button secondary" href="/r/{{.Repo}}/setup?usage-test=1#setup-usage_report">Test</a></p>{{end}}
+{{with .Test}}{{template "notice" ($.Notice .)}}{{end}}
+{{end}}

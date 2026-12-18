@@ -1,0 +1,16 @@
+{{define "content"}}
+{{template "repohead" .}}
+{{with .Security}}
+<p><a href="/r/{{.Repo}}/rules">‹ Back to Rules</a></p>
+<p class="lede">What security reviewers found in {{.Repo}}, newest first. Only admins see this page. Nothing here is posted on your code host: to report a finding there, open it, press Copy and paste it into a private security report.</p>
+{{template "notice" .Notice}}
+<section class="card" aria-labelledby="findings-title">
+  <h2 id="findings-title">Findings</h2>
+  {{if .Problem}}<p class="error" role="alert">{{.Problem}}</p>
+  {{else if .Empty}}{{template "empty" .Empty}}
+  {{else}}{{template "rows" .Rows}}
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{define "finding-details"}}<details class="finding-details"><summary>Details</summary>{{template "copyline" (dict "Rows" 10 "ID" .ID "Label" "The finding, to paste into a private report" "Text" .Text)}}<p class="hint">Paste it into a private security report on your code host, by hand. Mergepace posts nothing there.</p></details>{{end}}

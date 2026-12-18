@@ -1,0 +1,85 @@
+package taskcheck
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCheck(t *testing.T) {
+	t.Parallel()
+	files := []string{"a/b.go", "a/b_test.go", "a/c.go", "a/c_lru_test.go", "x/y_test.go", "docs/x.md"}
+	known := func(n int) bool { return n == 5 }
+	const done = "\n## Done when\n- [ ] it works\n"
+	cases := map[string]struct {
+		task Task
+		want []Kind
+	}{
+		"none":             {Task{Body: "Paths: a/b.go, a/b_test.go" + done, Paths: []string{"a/b.go", "a/b_test.go"}, After: []int{5}}, nil},
+		"test missing":     {Task{Body: done, Paths: []string{"a/b.go"}}, []Kind{NoTestFile}},
+		"test by folder":   {Task{Body: done, Paths: []string{"a/b.go", "a/"}}, nil},
+		"test by glob":     {Task{Body: done, Paths: []string{"a/b.go", "a/*_test.go"}}, nil},
+		"other test new":   {Task{Body: done + "a/b_lru_test.go (new)", Paths: []string{"a/b.go", "a/b_lru_test.go"}}, nil},
+		"other test old":   {Task{Body: done, Paths: []string{"a/b.go", "a/c_lru_test.go"}}, nil},
+		"test elsewhere":   {Task{Body: done, Paths: []string{"a/b.go", "x/y_test.go"}}, []Kind{NoTestFile}},
+		"no test exists":   {Task{Body: done, Paths: []string{"a/c.go", "docs/x.md"}}, nil},
+		"glob and folder":  {Task{Body: done, Paths: []string{"a/*.go", "docs/"}}, nil},
+		"folder and glob":  {Task{Body: done, Paths: []string{"a/", "docs/*.md"}}, nil},
+		"no paths":         {Task{Body: done}, []Kind{NoPaths}},
+		"no match":         {Task{Body: "Paths: a/zzz.go" + done, Paths: []string{"a/zzz.go"}}, []Kind{PathNoMatch}},
+		"marked new":       {Task{Body: "Paths: a/zzz.go (new)" + done, Paths: []string{"a/zzz.go"}}, nil},
+		"whats new":        {Task{Body: done, Paths: []string{"docs/guide/whats-new/????-??-??-5-*.md"}}, nil},
+		"whats new, other": {Task{Body: done, Paths: []string{"docs/guide/whats-new/????-??-??-5-*.md", "a/zzz.go"}}, []Kind{PathNoMatch}},
+		"unknown after":    {Task{Body: done, Paths: []string{"a/c.go"}, After: []int{5, 9}}, []Kind{UnknownAfter}},
+		"nil known":        {Task{Body: done, Paths: []string{"a/c.go"}, After: []int{5}}, nil},
+		"no done when":     {Task{Body: "Paths: a/c.go", Paths: []string{"a/c.go"}}, []Kind{NoDoneWhen}},
+		"empty checklist":  {Task{Body: "Done when:\nsoon", Paths: []string{"a/c.go"}}, []Kind{NoDoneWhen}},
+		"long":             {Task{Body: strings.Repeat("x", LongBody+1) + done, Paths: []string{"a/c.go"}}, []Kind{LongText}},
+		"long, many paths": {Task{Body: strings.Repeat("x", LongBody+1) + done,
+			Paths: []string{"a/b.go", "a/b_test.go", "docs/x.md", "docs/"}}, nil},
+		"several": {Task{Body: "x", Paths: nil, After: []int{9}}, []Kind{NoPaths, UnknownAfter, NoDoneWhen}},
+	}
+	for name, c := range cases {
+		k := known
+		if name == "nil known" {
+			k = func(int) bool { return true }
+		}
+		got := Check(c.task, k, files)
+		var kinds []Kind
+		for _, p := range got {
+			kinds = append(kinds, p.Kind)
+			if p.Message == "" {
+				t.Errorf("%s: %s has no message", name, p.Kind)
+			}
+			if p.Warning != (p.Kind == LongText || p.Kind == NoTestFile) {
+				t.Errorf("%s: %s warning = %v", name, p.Kind, p.Warning)
+			}
+		}
+		if len(kinds) != len(c.want) {
+			t.Errorf("%s: got %v, want %v", name, kinds, c.want)
+			continue
+		}
+		for i := range kinds {
+			if kinds[i] != c.want[i] {
+				t.Errorf("%s: got %v, want %v", name, kinds, c.want)
+			}
+		}
+	}
+}
+
+func TestCheckNoTree(t *testing.T) {
+	t.Parallel()
+	got := Check(Task{Body: "Done when:\n- [ ] x", Paths: []string{"a/b.go"}}, nil, nil)
+	for _, p := range got {
+		if p.Kind == NoTestFile {
+			t.Errorf("warned without a tree: %v", p)
+		}
+	}
+}
+
+func TestCheckNilKnownRefusesAfter(t *testing.T) {
+	t.Parallel()
+	got := Check(Task{Body: "Done when:\n- [ ] x", Paths: []string{"a"}, After: []int{1}}, nil, []string{"a"})
+	if len(got) != 1 || got[0].Kind != UnknownAfter {
+		t.Errorf("got %v", got)
+	}
+}

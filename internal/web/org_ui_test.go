@@ -1,0 +1,509 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mergepace/mergepace/internal/codehost/githubhost/githubtest"
+	"github.com/mergepace/mergepace/internal/setupcheck"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// The page's own fetch gives the numbers again, without the layout; with
+// no repository to show, it sends the browser home.
+func TestHomePart(t *testing.T) {
+	t.Parallel()
+
+	s, _ := orgSite(t)
+	w := httptest.NewRecorder()
+	s.homePart(w, httptest.NewRequest("GET", "/home/part", nil))
+	if w.Code != http.StatusNoContent || w.Header().Get("HX-Redirect") != "/" {
+		t.Errorf("GET /home/part with no repository = %d, HX-Redirect %q", w.Code, w.Header().Get("HX-Redirect"))
+	}
+
+	o := s.orgPage(context.Background(), []string{"acme/app"})
+	w = httptest.NewRecorder()
+	s.render(w, "home", "org", s.page(httptest.NewRequest("GET", "/home/part", nil), pageData{Repos: []string{"acme/app"}, Org: &o}))
+	body := strings.TrimSpace(w.Body.String())
+	if !strings.HasPrefix(body, `<div id="org-numbers" hx-get="/home/part"`) || !strings.HasSuffix(body, "</div>") || strings.Contains(body, "<html") {
+		t.Errorf("the numbers' fragment:\n%s", body)
+	}
+}
+
+// #169 follow-up: the one plain list's table is named "Repositories"
+// for screen readers, never "Repositories in Repositories".
+func TestOrgPlainTableLabel(t *testing.T) {
+	t.Parallel()
+
+	app, _ := orgSite(t)
+	o := app.orgPage(keptIDsOnly(context.Background()), []string{"acme/app"})
+	body := renderOrg(t, app, o)
+	if !strings.Contains(body, `aria-label="Repositories"`) || strings.Contains(body, "Repositories in Repositories") {
+		t.Error("the plain list's table isn't named \"Repositories\"")
+	}
+	o = app.orgPage(keptIDsOnly(context.Background()), []string{"acme/app", "beta/api"})
+	if body := renderOrg(t, app, o); !strings.Contains(body, `aria-label="Repositories in acme"`) {
+		t.Error("a named group's table isn't named for its organization")
+	}
+}
+
+// The answer card opens All repositories in plain words: how many
+// repositories need the person, the one that needs them most, and one
+// filled button to open it. Conflicts and security alerts count in a row's
+// Needs you as well as what Today lists.
+func TestOrgAnswerWords(t *testing.T) {
+	t.Parallel()
+
+	row := func(name string, needs, conflicts, alerts int) orgRow {
+		return orgRow{Name: name, Link: "/r/" + name, needs: needs, conflictN: conflicts, alertN: alerts}
+	}
+	for _, c := range []struct {
+		name    string
+		d       orgData
+		rows    []orgRow
+		want    string
+		openTo  string
+		hasOpen bool
+	}{
+		{"one", orgData{}, []orgRow{row("a/b", 5, 0, 0), row("c/d", 0, 0, 0)}, "1 repository needs you a/b: 5 things. The others run fine.", "a/b", true},
+		{"one thing", orgData{}, []orgRow{row("a/b", 1, 0, 0)}, "1 repository needs you a/b: 1 thing. The others run fine.", "a/b", true},
+		{"conflicts and alerts count", orgData{}, []orgRow{row("a/b", 1, 2, 3)}, "1 repository needs you a/b: 6 things. The others run fine.", "a/b", true},
+		{"several: the most first", orgData{}, []orgRow{row("a/b", 1, 0, 0), row("c/d", 4, 0, 0)}, "2 repositories need you c/d: 4 things.", "c/d", true},
+		{"nothing", orgData{}, []orgRow{row("a/b", 0, 0, 0)}, "Nothing needs you", "", false},
+		{"loading, nothing yet", orgData{Loading: 1}, []orgRow{row("a/b", 0, 0, 0)}, "Nothing needs you so far", "", false},
+		{"loading with some", orgData{Loading: 1}, []orgRow{row("a/b", 2, 0, 0)}, "At least 1 repository needs you a/b: 2 things.", "a/b", true},
+	} {
+		a := orgAnswerFor(c.d, c.rows)
+		if got := strings.TrimSpace(a.Lead + " " + a.Rest); got != c.want {
+			t.Errorf("%s: answer %q, want %q", c.name, got, c.want)
+		}
+		if a.OpenRepo != c.openTo {
+			t.Errorf("%s: the button opens %q, want %q", c.name, a.OpenRepo, c.openTo)
+		}
+		if loading := a.Still != ""; loading != (c.d.Loading > 0) {
+			t.Errorf("%s: Still getting numbers = %q with Loading %d", c.name, a.Still, c.d.Loading)
+		}
+	}
+}
+
+// The page's one filled button is Open <repository>, only while a
+// repository needs you; the typed form's Open and Add a repository stay
+// outlined.
+func TestOrgOneFilledButton(t *testing.T) {
+	t.Parallel()
+
+	s, _ := orgSite(t)
+	for _, c := range []struct {
+		name  string
+		needs int
+		want  int
+	}{{"needs you", 2, 1}, {"nothing", 0, 0}} {
+		o := orgData{InstallURL: "https://git.example/install", Needs: c.needs}
+		o.Answer = orgAnswerFor(o, []orgRow{{Name: "x/y", Link: "/r/x/y", needs: c.needs}})
+		body := renderOrg(t, s, o)
+		if got := strings.Count(body, `class="button primary ui-act"`) + strings.Count(body, `class="primary"`); got != c.want {
+			t.Errorf("%s: %d filled buttons, want %d", c.name, got, c.want)
+		}
+		if c.want == 1 && !strings.Contains(body, `href="/r/x/y"`) || c.want == 1 && !strings.Contains(body, ">Open x/y<") {
+			t.Errorf("%s: no Open x/y button", c.name)
+		}
+		if c.want == 0 && !strings.Contains(body, "Nothing needs you") {
+			t.Errorf("%s: the answer isn't Nothing needs you", c.name)
+		}
+	}
+}
+
+// Real repositories: Setup steps left give Open setup and the repository
+// named in Needs you; Loading gives the loading line.
+func TestOrgPageAnswer(t *testing.T) {
+	t.Parallel()
+
+	s, _ := orgSite(t)
+	o := s.orgPage(context.Background(), []string{"acme/app"})
+	a := orgAnswerFor(o, o.Groups[0].Rows)
+	if a.Lead == "" {
+		t.Errorf("no answer: %+v", a)
+	}
+	if o.Loading > 0 && a.Still != "Still getting numbers…" {
+		t.Errorf("loading without the loading line: %+v", a)
+	}
+}
+
+// All repositories opens with the answer and the list; the totals, Needs you, What to change, Where the time went, Wasted work and the usage
+// note sit in one closed More fold at the bottom, its summary naming what
+// it holds (#3002). The page shows one "Updated" time: the lede's.
+func TestOrgMoreFoldAtTheBottom(t *testing.T) {
+	t.Parallel()
+
+	app := orgStatsSite(t, twoReposTwoDays())
+	st, _ := app.orgStatsFor(context.Background(), []string{"acme/app", "acme/web"})
+	if st.Count == 0 {
+		t.Fatalf("no suggestions to fold: %+v", st)
+	}
+	o := orgData{
+		Updated: statsNow, Needs: 1, Stats: st,
+		NeedsYou: []orgNeed{{Text: "acme/app: 1 thing needs you", Link: "/r/acme/app"}},
+		Groups:   []orgGroup{{Plain: true, Rows: []orgRow{{Name: "acme/app", Link: "/r/acme/app"}}}},
+		Usage:    &orgUsage{Total: "about 1.3M"},
+	}
+	o.Answer = orgAnswerFor(o, []orgRow{{Name: "acme/app", Link: "/r/acme/app", needs: 1}})
+	body := renderOrg(t, app, o)
+	more := strings.Index(body, `<details id="more" class="org-group card">`)
+	if more < 0 {
+		t.Fatalf("no closed More fold:\n%s", body)
+	}
+	inBodyOrder(t, body, `id="answer"`, `aria-label="Repositories"`, `<details id="more"`,
+		`<summary><h2>More: this week across all repositories</h2> <span class="hint">What to change (`+strconv.Itoa(st.Count)+`) · Where the time went · Wasted work · How usage is counted</span></summary>`,
+		`id="todo">What to change`, `id="time">Where the time went`, "<h4>Wasted work</h4>", "Usage is counted in tokens", "</details>\n</div>")
+	inBodyOrder(t, body, `<details id="more"`, `aria-label="Totals"`, `id="needs-you"`)
+	for _, w := range []string{"What to change", "Where the time went", "Wasted work", "Usage is counted"} {
+		if strings.Contains(body[:more], w) {
+			t.Errorf("%q shows before More", w)
+		}
+	}
+	if got := strings.Count(strings.ToLower(body), "updated "); got != 1 {
+		t.Errorf("%d \"Updated\" times, want 1", got)
+	}
+}
+
+// The More summary names what the fold holds in each state.
+func TestOrgMoreSummary(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name string
+		d    orgData
+		want string
+	}{
+		{"no database", orgData{Stats: orgStats{NoDatabase: true}}, "Wait times and suggestions"},
+		{"failed", orgData{Stats: orgStats{Failed: msgStatsFailed}, Usage: &orgUsage{}}, "Wait times and suggestions · How usage is counted"},
+		{"no data yet", orgData{Stats: orgStats{NoData: true}}, "What to change · Where the time went"},
+		{"suggestions", orgData{Stats: orgStats{Count: 8}}, "What to change (8) · Where the time went · Wasted work"},
+	} {
+		if got := c.d.MoreSummary(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// The totals "Waiting for you" and "Tests failing on main" link to Needs
+// you only when their count is above 0 and Needs you is shown (#3002).
+func TestOrgTilesLinkOnlyWithACount(t *testing.T) {
+	t.Parallel()
+
+	s, _ := orgSite(t)
+	need := []orgNeed{{Text: "a/b: tests fail on main", Link: "/r/a/b"}}
+	for _, c := range []struct {
+		name  string
+		d     orgData
+		links int
+	}{
+		{"zero", orgData{}, 0},
+		{"two each", orgData{Needs: 2, Red: 2, NeedsYou: need}, 2},
+		{"waiting only", orgData{Needs: 2, NeedsYou: need}, 1},
+		{"counts but Needs you not shown", orgData{Needs: 2, Red: 2}, 0},
+	} {
+		body := renderOrg(t, s, c.d)
+		if got := strings.Count(body, `href="#needs-you"`); got != c.links {
+			t.Errorf("%s: %d links to Needs you, want %d", c.name, got, c.links)
+		}
+		for _, lbl := range []string{"Waiting for you", "Tests failing on main"} {
+			if !strings.Contains(body, `<span class="lbl">`+lbl+`</span>`) {
+				t.Errorf("%s: no %q tile", c.name, lbl)
+			}
+		}
+	}
+}
+
+// #1037: "Add a repository" installs the App on the code host's web
+// address: github.com by default, an Enterprise server's own address there.
+func TestInstallURLFollowsHost(t *testing.T) {
+	t.Parallel()
+
+	host := githubtest.AppHost(t, "mergepace-x")
+	key := testAppKey(t)
+	for base, want := range map[string]string{
+		"https://api.github.com":         "https://github.com/apps/mergepace-x/installations/new",
+		"https://ghe.example.com/api/v3": "https://ghe.example.com/apps/mergepace-x/installations/new",
+	} {
+		s := &Server{Log: slog.New(slog.DiscardHandler), App: appAt(t, base, host, key)}
+		if got := s.installURL(context.Background()); got != want {
+			t.Errorf("API at %q: install link %q, want %q", base, got, want)
+		}
+	}
+	if got := (&Server{}).installURL(context.Background()); got != "" {
+		t.Errorf("without the App: %q, want none", got)
+	}
+}
+
+// #3588: with more than one organization, each organization's heading on
+// All repositories links to its own page (projects design, "Getting
+// around"); the plain list of one organization has no heading.
+func TestOrgHeadingsLinkToOrganization(t *testing.T) {
+	t.Parallel()
+
+	app, _ := orgSite(t)
+	o := app.orgPage(keptIDsOnly(context.Background()), []string{"acme/app", "beta/api"})
+	for _, g := range o.Groups {
+		if g.Link != "/o/"+g.Name {
+			t.Errorf("group %s links to %q", g.Name, g.Link)
+		}
+	}
+	body := renderOrg(t, app, o)
+	for _, want := range []string{`<h3><a href="/o/acme">acme</a>`, `<h3><a href="/o/beta">beta</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no heading link %s:\n%s", want, body)
+		}
+	}
+	o = app.orgPage(keptIDsOnly(context.Background()), []string{"acme/app"})
+	if len(o.Groups) != 1 || o.Groups[0].Link != "" || strings.Contains(renderOrg(t, app, o), `<h3><a href="/o/`) {
+		t.Errorf("one organization's plain list links to it: %+v", o.Groups)
+	}
+}
+
+// #3588: "Open a repository" offers the person's repositories to pick
+// from: the list its input names is on the page.
+func TestOrgOpenRepositoryOffersRepos(t *testing.T) {
+	t.Parallel()
+
+	app, _ := orgSite(t)
+	body := renderOrg(t, app, app.orgPage(keptIDsOnly(context.Background()), []string{"x/y"}))
+	if !strings.Contains(body, `list="my-repos"`) || !strings.Contains(body, `<datalist id="my-repos"><option value="x/y"></datalist>`) {
+		t.Errorf("Open a repository has no list of repositories to pick from:\n%s", between(body, `action="/open"`, `</form>`))
+	}
+}
+
+// #3588: a repository whose only Setup steps left are optional (usage
+// reports, a second reviewer account) shows nothing under Needs you, isn't
+// "Setup to finish" and gets no "Open setup", as on Today; its Setup
+// column still counts the step.
+func TestOrgOptionalSetupStepsDoNotNeedYou(t *testing.T) {
+	t.Parallel()
+
+	usage := row(setupcheck.KeyUsageReport, setupcheck.Problem, "Set up the usage report")
+	usage.Problem = "usage_none"
+	_, _, app := doneApp(t, "admin", append(requiredDone(), usage), true, true)
+	if st := app.setupStateFor(context.Background(), "acme/app"); st.Todo != 1 || st.Req != 0 {
+		t.Fatalf("state %+v, want one optional step to do", st)
+	}
+	if _, err := app.Router.OpenPulls(context.Background(), "acme/app"); err != nil {
+		t.Fatal(err)
+	}
+	o := app.orgPage(context.Background(), []string{"acme/app"})
+	for _, n := range append(o.NeedsYou, o.NeedsMore...) {
+		if strings.Contains(n.Text, "Setup step") {
+			t.Errorf("Needs you lists an optional step: %q", n.Text)
+		}
+	}
+	if len(o.Groups) != 1 || len(o.Groups[0].Rows) != 1 {
+		t.Fatalf("groups: %+v", o.Groups)
+	}
+	if r := o.Groups[0].Rows[0]; r.setupTodo != 0 || orgNeedsOf(r) != 0 {
+		t.Errorf("an optional step needs you: setupTodo %d, needs %d", r.setupTodo, orgNeedsOf(r))
+	}
+	if r := o.Groups[0].Rows[0]; r.Going == goingSetup || r.Setup != "1 to do" {
+		t.Errorf("row: going %q, setup %q; want not %q, and \"1 to do\"", r.Going, r.Setup, goingSetup)
+	}
+}
+
+// #5091: with one repository `/` shows the list (that repository, no
+// redirect) with New project above it, and the header's switcher ends with
+// New project too; Set up still opens first while it isn't done (see
+// TestYourRepositoriesNeedNoTyping).
+func TestHomeWithOneRepositoryListsItWithNewProject(t *testing.T) {
+	t.Parallel()
+
+	browser, base, app := doneApp(t, "admin", requiredDone(), true, true)
+	app.mu.Lock()
+	app.listReposFn = func(context.Context, *http.Request) ([]string, error) { return []string{"acme/app"}, nil }
+	app.mu.Unlock()
+	c := &http.Client{Jar: browser.Jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Get(base + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("home: %d to %q, want the list", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	for _, want := range []string{`href="/r/acme/app"`, `class="button" href="/o/acme/projects">New project`, `+ New project`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("home has no %q", want)
+		}
+	}
+}
+
+// #5091: the header path is the owner and links to its page; the switcher
+// lists each owner once, sorted, and always ends with New project (the
+// owner's projects page).
+func TestHeaderPlacesOneRepositoryAndSeveralOwners(t *testing.T) {
+	t.Parallel()
+
+	r := httptest.NewRequest("GET", "/r/acme/app/today", nil)
+	r.SetPathValue("owner", "acme")
+	r.SetPathValue("name", "app")
+	var s Server
+	var h header
+	s.headerPlaces(r, pageData{Repos: []string{"zed/x", "acme/app", "Acme/web", "beta/y"}}, &h)
+	if len(h.Path) != 1 || h.Path[0] != (crumb{"acme", "/o/acme"}) {
+		t.Errorf("path = %v, want just the owner (no project part)", h.Path)
+	}
+	var owners []string
+	for _, o := range h.Owners {
+		owners = append(owners, o.Text)
+	}
+	if got := strings.Join(owners, ","); got != "acme,beta,zed" {
+		t.Errorf("owners = %q, want each once, sorted", got)
+	}
+	if h.NewProject != "/o/acme/projects" {
+		t.Errorf("New project = %q", h.NewProject)
+	}
+
+	home := httptest.NewRequest("GET", "/", nil)
+	var hh header
+	s.headerPlaces(home, pageData{Repos: []string{"acme/app"}}, &hh)
+	if len(hh.Path) != 0 || hh.NewProject != "/o/acme/projects" {
+		t.Errorf("home: path %v, New project %q; want no path and New project", hh.Path, hh.NewProject)
+	}
+}
+
+// #5091: a repository in a project of several shows the project part, one
+// that is alone in its project does not.
+func TestHeaderPlacesProjectPart(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		webIn string
+		want  int
+	}{{"alone", "", 1}, {"with another repository", apiProjectID, 2}} {
+		fp := newFakeProjects()
+		fp.webIn = tc.webIn
+		s := Server{LevelsDB: func() LevelsStore { return fp }}
+		s.levelsRepoOf = func(ctx context.Context, _ string, _ repoIDRead) (store.Repository, error) {
+			if !keptIDs(ctx) {
+				t.Errorf("%s: the header would ask the git host for the repository", tc.name)
+			}
+			return store.Repository{Host: "github.com", OwnerID: "50", RepoID: "9", Name: "acme/app"}, nil
+		}
+		r := httptest.NewRequest("GET", "/r/acme/app/today", nil)
+		r.SetPathValue("owner", "acme")
+		r.SetPathValue("name", "app")
+		var h header
+		s.headerPlaces(r, pageData{Repos: []string{"acme/app", "acme/web"}}, &h)
+		if len(h.Path) != tc.want {
+			t.Errorf("%s: path = %v, want %d parts", tc.name, h.Path, tc.want)
+		}
+		if tc.want == 2 && h.Path[1].Link != "/o/acme/p/"+apiProjectID {
+			t.Errorf("%s: project link %q", tc.name, h.Path[1].Link)
+		}
+		// The switcher lists the owner's projects, whatever the page.
+		if len(h.Projects) != 2 || h.Projects[0].Text != "Client X" || h.Projects[1].Link != "/o/acme/p/"+apiProjectID {
+			t.Errorf("%s: switcher projects = %v, want Client X and Mobile app", tc.name, h.Projects)
+		}
+	}
+}
+
+// #5091: a project's own page shows owner > project in the header, and the
+// layout lists the projects in the switcher with a name to filter on.
+func TestHeaderPlacesProjectPage(t *testing.T) {
+	t.Parallel()
+
+	fp := newFakeProjects()
+	s := Server{LevelsDB: func() LevelsStore { return fp }}
+	s.levelsRepoOf = func(context.Context, string, repoIDRead) (store.Repository, error) {
+		return store.Repository{Host: "github.com", OwnerID: "50", RepoID: "9", Name: "acme/app"}, nil
+	}
+	r := httptest.NewRequest("GET", "/o/acme/p/"+apiProjectID, nil)
+	r.SetPathValue("owner", "acme")
+	r.SetPathValue("project", apiProjectID)
+	var h header
+	s.headerPlaces(r, pageData{Repos: []string{"acme/app"}}, &h)
+	if len(h.Path) != 2 || h.Path[0].Link != "/o/acme" || h.Path[1] != (crumb{"Mobile app", "/o/acme/p/" + apiProjectID}) {
+		t.Errorf("path = %v, want owner then project", h.Path)
+	}
+}
+
+// #4128: with several repositories the page is All repositories: the
+// columns in the design's order, the caption saying how the rows are
+// ordered, and the header's link to it only then.
+func TestOrgPageColumnsAndHeaderLink(t *testing.T) {
+	t.Parallel()
+
+	app, _ := orgSite(t)
+	o := app.orgPage(keptIDsOnly(context.Background()), []string{"acme/app", "acme/web"})
+	body := renderOrg(t, app, o)
+	inBodyOrder(t, body, "<h1>All repositories</h1>", `id="answer"`, "Slowest first · this week",
+		`<th scope="col">Repository</th>`, `<th scope="col">Needs you</th>`, `<th scope="col">Working</th>`,
+		`<th scope="col">Time to merge</th>`, `<th scope="col">Biggest wait</th>`, `<th scope="col">Tokens per merged PR</th>`)
+	for _, gone := range []string{"How it&#39;s going", `scope="col">Agents<`, `scope="col">Setup<`, `scope="col">Conflicts<`, "Waiting for you</th>"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("the table still has %q", gone)
+		}
+	}
+
+	menu := func(repos ...string) string {
+		var b bytes.Buffer
+		w := httptest.NewRecorder()
+		app.render(w, "repo", "layout.html", app.page(httptest.NewRequest("GET", "/", nil), pageData{Title: "x", Repo: "acme/app", Repos: repos}))
+		b.Write(w.Body.Bytes())
+		return b.String()
+	}
+	if got := menu("acme/app", "acme/web"); !strings.Contains(got, `<a href="/">All repositories</a>`) {
+		t.Error("no link to All repositories with several repositories")
+	}
+	if got := menu("acme/app"); strings.Contains(got, `<a href="/">All repositories</a>`) {
+		t.Error("a link to All repositories with one repository")
+	}
+}
+
+// #5091: a project of three repositories shows the project part too.
+func TestHeaderPlacesProjectOfThree(t *testing.T) {
+	t.Parallel()
+
+	fp := threeRepos{newFakeProjects()}
+	s := Server{LevelsDB: func() LevelsStore { return fp }}
+	s.levelsRepoOf = func(ctx context.Context, _ string, _ repoIDRead) (store.Repository, error) {
+		if !keptIDs(ctx) {
+			t.Error("the header would ask the git host for the repository")
+		}
+		return store.Repository{Host: "github.com", OwnerID: "50", RepoID: "9", Name: "acme/app"}, nil
+	}
+	r := httptest.NewRequest("GET", "/r/acme/app/today", nil)
+	r.SetPathValue("owner", "acme")
+	r.SetPathValue("name", "app")
+	var h header
+	s.headerPlaces(r, pageData{Repos: []string{"acme/app", "acme/web", "acme/api"}}, &h)
+	if len(h.Path) != 2 || h.Path[1].Text != "Mobile app" {
+		t.Errorf("path = %v, want owner then project", h.Path)
+	}
+}
+
+// #5529: All repositories never offers Let it merge, to a writer or an
+// admin: a head a principle blocks is let merge only from its
+// repository's Today, where mayWaive decides who sees the button (Needs
+// you, TestWaiveForViewer). Its row, read from what is kept, lists no
+// item that loosens a principle, and no link that posts one.
+func TestOrgRowOffersNoLetMerge(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []string{"write", "admin"} {
+		app, _, _, _ := waiveSite(t, perm)
+		_, needs, at := app.orgRowFor(context.Background(), "acme/app")
+		if at.IsZero() {
+			t.Fatalf("%s: the row wasn't read from what is kept", perm)
+		}
+		for _, n := range needs {
+			if strings.Contains(n.Link, letMergePath) || strings.Contains(n.Text, letMergeName) || strings.Contains(n.Text, "Outside calls") {
+				t.Errorf("%s: All repositories offers Let it merge: %+v", perm, n)
+			}
+		}
+	}
+}

@@ -1,0 +1,51 @@
+package web
+
+import (
+	"github.com/mergepace/mergepace/internal/codehost/githubhost/githubtest"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/lease"
+	"github.com/mergepace/mergepace/internal/route"
+)
+
+// The "Claude Code, in the cloud" section shows only when task routing is on.
+func TestConnectCloudSectionNeedsAPI(t *testing.T) {
+	t.Parallel()
+
+	gh := fakeHost(t)
+	defer gh.Close()
+	client := &github.Client{BaseURL: gh.URL, HTTP: githubtest.HTTP(gh)}
+	for _, on := range []bool{true, false} {
+		store, _ := lease.Open("")
+		cfg := config.Default()
+		app, err := New(client, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if on {
+			app.Router = &route.Router{Src: client, Leases: store, Config: cfg, Now: time.Now}
+			app.APIToken = "shared"
+		}
+		srv := httptest.NewServer(app.Handler())
+		code, body := get(t, srv.Client(), srv.URL+"/r/acme/app/team")
+		srv.Close()
+		if code != 200 {
+			t.Fatalf("api on=%v: status %d", on, code)
+		}
+		if got := strings.Contains(body, "Claude Code, in the cloud"); got != on {
+			t.Errorf("api on=%v: section shown = %v", on, got)
+		}
+		// The steps are on the page itself; no link to the project's
+		// private repository (#1881).
+		if strings.Contains(body, "claude-code-github.md") || strings.Contains(body, privateRepo) {
+			t.Errorf("api on=%v: section links to docs people can't open", on)
+		}
+	}
+}

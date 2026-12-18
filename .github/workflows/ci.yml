@@ -1,0 +1,332 @@
+name: ci
+
+on:
+  push:
+    # mergepace/train/** : Mergepace's merge train tests ready pull requests
+    # together there and runs only when CI runs on those branches. A train is
+    # tested like main (main's runner and shards), and deploy.yml only acts on main.
+    branches: [main, 'mergepace/train/**']
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read   # mergepace ci checks whether a newer commit has a run
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # The tests run as jobs side by side (web in two parts, four on main, sim, the
+  # rest), one VM each: on 2 cores with -race they took about 11 minutes in
+  # one job, long enough for Spot VMs to be taken back mid-run. deploy.yml
+  # needs every `test (...)` job to pass. No separate gate job: on GitHub-hosted runners
+  # every job is billed by the started minute.
+  test:
+    name: test (${{ matrix.shard }})
+    timeout-minutes: 25 # a stuck shard stops instead of holding a VM for MAX_RUN_MINUTES
+    strategy:
+      fail-fast: true # one failed shard fails the run; don't pay for the others
+      matrix:
+        # Main's -race run splits internal/web four ways: one process with half
+        # its tests reached ~5.5 GB and the 6 GiB main runner VM killed it
+        # (owner, 2026-11-21).
+        # Pull requests on our own runner run one job, `all`, that runs the
+        # web-1, web-2, sim and rest parts one after another (owner,
+        # 2026-11-23): the pull request runner is one VM that takes one job at
+        # a time, so four jobs only repeated checkout, Go, Postgres and the
+        # gate four times (90 jobs an hour, ~39 s each, the VM never idle).
+        # Each part is the same go test process as before, so memory use
+        # doesn't grow. With CI_RUNS_ON set (fresh VMs side by side), pull
+        # requests keep the four jobs.
+        shard: ${{ fromJSON(github.ref == 'refs/heads/main' && '["web-1", "web-2", "web-3", "web-4", "sim", "rest"]' || (vars.CI_RUNS_ON != '' && '["web-1", "web-2", "sim", "rest"]' || '["all"]')) }}
+    # Self-hosted runners, two separate VMs (docs/self-hosted-runners.md):
+    # - pushes to main run on `mergepace-main`, a VM that never runs pull
+    #   request code, because the deploy workflow trusts main's `test` result;
+    # - pull requests run on `mergepace`. Its VM keeps state between jobs, so
+    #   a pull request's result is never trusted for a deploy.
+    # The main VM refuses any job that isn't a push to main (a job-started
+    # hook on the runner), so a pull request that edits this line can't use it.
+    # Merge train branches (mergepace/train/**) are pushes too, but they hold
+    # pull request code, so they run like pull requests: on `mergepace`, as one
+    # job without -race (main runs everything with -race once they land).
+    # If a runner is down, set the repository variable CI_RUNS_ON to
+    # "ubuntu-latest" (with the quotes) to go back to GitHub's runners.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # Main: Postgres as a service on a free host port. Pull requests start
+    # their own in the "Test database" step below (an empty image here
+    # starts no service).
+    # The runner VMs have Lima port forwarding off
+    # (docs/self-hosted-runners.md), so the other VM can't reach it.
+    services:
+      postgres:
+        image: ${{ github.ref == 'refs/heads/main' && 'postgres:17' || '' }}
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false # nothing below needs git auth; keep the token out of .git/config
+          fetch-depth: 2 # a pull request's merge commit and its base, to list changed files
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false # see "Go cache" below
+
+      # Self-hosted runners on one machine shared one GOCACHE, so one job's
+      # cache trim broke another job's build (#6456). Each runner gets its
+      # own, kept on disk between jobs (not $RUNNER_TEMP, which is emptied
+      # after each job and would make every build cold).
+      - name: Own Go build cache per runner
+        if: vars.CI_RUNS_ON == ''
+        run: |
+          echo "GOCACHE=$HOME/.cache/go-build-${RUNNER_NAME//[^A-Za-z0-9_-]/-}" >> "$GITHUB_ENV"
+          # At most 30 GB each (never what was used in the last day), trimmed here before anything uses it: the
+          # caches reached 30-50 GB each and filled the shared disk (2026-12-14).
+          bash scripts/trim-go-cache.sh "$HOME/.cache/go-build-${RUNNER_NAME//[^A-Za-z0-9_-]/-}" 30 || echo "Go cache trim failed; the job goes on"
+
+      # Go cache, fresh VMs only (CI_RUNS_ON set: GitHub's or a managed runner
+      # service): they start cold. The long-lived self-hosted VMs keep theirs on
+      # disk and would only pay for the copy. The key changes daily, so the first
+      # run of each day saves a fresh build cache and the rest restore it
+      # (keyed on go.sum alone, it would be saved once and go stale). Caches
+      # are scoped by branch: a push to main restores only caches main saved,
+      # never one a pull request saved.
+      - id: gocache
+        if: vars.CI_RUNS_ON != ''
+        run: |
+          echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        if: vars.CI_RUNS_ON != ''
+        with:
+          path: |
+            ${{ steps.gocache.outputs.mod }}
+            ${{ steps.gocache.outputs.build }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ steps.gocache.outputs.day }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-
+
+      # Pull requests only. Main always runs everything: each merge is tested
+      # before the deploy workflow ships it.
+      # The gate and the docs-only skip leave `test` as success, so they must
+      # never run on push: deploy.yml trusts main's `test` result.
+      # Mergepace gates its own CI: skip if a newer commit already has a run.
+      # No settle wait: the concurrency group above already cancels replaced runs.
+      # A broken gate never blocks the tests (it says run=true when unsure).
+      - id: gate
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: go run ./cmd/mergepace ci --settle 0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # Docs-only pull requests skip the checks, but only for docs nothing
+      # builds or tests (#4048 broke main: docs/guide is built into the app
+      # and its tests check it against the code). Any language, no list to
+      # keep: a Markdown or image file counts as code when
+      #   - a folder it sits in (up to, not including, the root) holds any
+      #     other kind of file: it's part of a package that may embed it;
+      #   - any other file names it (its file name, "worker-container.md"):
+      #     a test, an embed or a spec may read it, however it builds the path.
+      # Fails closed: in doubt, the tests run.
+      - id: changes
+        if: github.event_name == 'pull_request'
+        run: |
+          doc_ext() { case "${1,,}" in *.md|*.markdown|*.png|*.jpg|*.jpeg|*.gif|*.svg|*.webp|*.ico) return 0;; esac; return 1; }
+          code_dir() {
+            local f
+            while IFS= read -r -d '' f; do
+              f=${f#"$1/"}; [[ $f == */* ]] && continue
+              doc_ext "$f" || return 0
+            done < <(git ls-files -z -- "$1/")
+            return 1
+          }
+          code=(":(exclude,icase)*.md" ":(exclude,icase)*.markdown")
+          docs_only=true; n=0
+          git diff --name-only --no-renames HEAD^1 HEAD > /dev/null || docs_only=false
+          while IFS= read -r -d '' f; do
+            n=$((n+1))
+            if ! doc_ext "$f"; then docs_only=false; break; fi
+            if git grep -q -F -e "$(basename "$f")" -- "${code[@]}"; then
+              echo "$f is named in code."; docs_only=false; break
+            fi
+            d=$(dirname "$f")
+            while [ "$d" != "." ]; do
+              if code_dir "$d"; then echo "$f sits with code in $d/."; docs_only=false; break 2; fi
+              d=$(dirname "$d")
+            done
+          done < <(git diff -z --name-only --no-renames HEAD^1 HEAD)
+          [ "$n" -gt 0 ] || docs_only=false
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          if [ "$docs_only" = true ]; then echo "Docs-only change: skipping format, vet, tests and build."; fi
+
+      # Format, vet and build run once, in the shard with the shortest tests
+      # (or the one `all` job).
+      - name: Format
+        if: (matrix.shard == 'rest' || matrix.shard == 'all') && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Vet
+        if: (matrix.shard == 'rest' || matrix.shard == 'all') && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        run: go vet ./...
+      # No new copied Go code (#4157): fails a pull request that adds a
+      # clone of 50 tokens or more, naming both places. Only the job's two
+      # commits are fetched, so the base is the merge commit's first parent.
+      # It starts once scripts/dupcheck.sh is on main (PR #6274).
+      - name: No new copied code
+        if: github.event_name == 'pull_request' && (matrix.shard == 'rest' || matrix.shard == 'all') && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        env:
+          DUPCHECK_BASE: HEAD^1
+        run: |
+          if [ -f scripts/dupcheck.sh ]; then scripts/dupcheck.sh; else echo "scripts/dupcheck.sh is not on main yet, so this step is skipped"; fi
+      # The test database is thrown away with the job, so it needn't
+      # survive a crash: turn off Postgres's waits for the disk. On the
+      # runner server's disks every commit waited for one, and the database
+      # tests ran ~10x slower than on the Mac mini (internal/store 50 s ->
+      # 600 s under -race), past the 10-minute limit (#6004).
+      # Pull requests: a database whose URL is the same on every run of this
+      # runner, so Go's test cache can reuse the database packages' results
+      # (the URL the tests read is part of its key). The port comes from the
+      # runner's name: stable for one runner, different for runners sharing
+      # a Docker host (a fixed port failed them, #6328). A fresh VM
+      # (CI_RUNS_ON set) has the host to itself and uses one fixed port.
+      # The container is named after the runner too, so a leftover from a
+      # cancelled job is removed first.
+      - name: Test database
+        if: github.event_name == 'pull_request' && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        env:
+          FRESH_VM: ${{ vars.CI_RUNS_ON != '' }}
+        run: |
+          name="mergepace-pg-${RUNNER_NAME//[^A-Za-z0-9]/-}"
+          if [ "$FRESH_VM" = true ]; then port=55432
+          else port=$((55000 + $(printf %s "$RUNNER_NAME" | cksum | cut -d' ' -f1) % 1000)); fi
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          docker run -d --name "$name" -e POSTGRES_PASSWORD=test -p "127.0.0.1:$port:5432" postgres:17 >/dev/null
+          for i in $(seq 60); do
+            docker exec "$name" pg_isready -U postgres -h localhost >/dev/null 2>&1 && break
+            [ "$i" = 60 ] && { docker logs "$name"; echo "Postgres didn't start in 60 s."; exit 1; }
+            sleep 1
+          done
+          echo "Test database on port $port ($name)."
+          echo "PG_CONTAINER=$name" >> "$GITHUB_ENV"
+          echo "MERGEPACE_TEST_DATABASE_URL=postgresql://postgres:test@localhost:$port/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Fast test database
+        if: steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        run: |
+          docker exec "${PG_CONTAINER:-${{ job.services.postgres.id }}}" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "SELECT pg_reload_conf()"
+      - name: Test
+        if: steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        # -race on everything on main only: it makes the tests several times
+        # slower. Pull requests run -race on what they change (below), and
+        # AGENTS.md has builders run it before every pull request.
+        # Main: -count=1, every test runs on every merge (deploy.yml trusts it).
+        # Pull requests reuse Go's test cache: a package whose code, test data,
+        # embedded files and environment are unchanged since an earlier run
+        # reports "(cached)" instead of running again, so a pull request
+        # mostly runs the tests of what it changes and what depends on it.
+        # The cache is keyed on file contents, not names, so nothing is
+        # skipped by a guess; main's full run stays the backstop.
+        # Pull requests (no -race) also check each test's time against a
+        # budget (internal/testbudget), so a slow new test is caught before it
+        # lands. Main's -race run stops a package after 10 minutes instead.
+        run: |
+          set -o pipefail
+          # One part: web-N, sim or rest. `all` runs the pull request parts
+          # one after another in this job (see the matrix above).
+          part() {
+            SHARD=$1
+            run=.
+            case "$SHARD" in
+              web-*)
+                # internal/web's tests, sorted by name and dealt in turn into
+                # WEB_SHARDS parts, so new tests spread out by themselves.
+                pkgs=./internal/web
+                names=$(go test $RACE -list . $pkgs | grep -v -e '^ok ' -e '^?' | sort)
+                [ -n "$names" ] || { echo "No tests listed in $pkgs."; exit 1; }
+                half=$(echo "$names" | awk -v h="${SHARD#web-}" -v n="$WEB_SHARDS" 'NR % n == h % n' | paste -sd'|')
+                run="^($half)\$"
+                echo "$SHARD: $(echo "$half" | tr '|' '\n' | grep -c .) of $(echo "$names" | grep -c .) tests" ;;
+              sim) pkgs=./internal/sim ;;
+              *) pkgs=$(go list ./... | grep -v -x -e "$(go list -m)/internal/web" -e "$(go list -m)/internal/sim") ;;
+            esac
+            if [ -n "$RACE" ]; then
+              # 20m: on a busy self-hosted runner internal/sim under -race
+              # took 8.5 minutes and twice hit 10m (12 Dec), turning main red
+              # with no code at fault (3.5 minutes on an idle 2-core machine).
+              go test $RACE -count=1 -timeout 20m -run "$run" $pkgs
+            else
+              # Budgets: 60s per test. A test's time includes waiting for a CPU
+              # while other packages run on the same 2 cores, so CI times run
+              # 2-3x local ones (mergerule's random test: 16s local, 44s here).
+              # Each -allow is a test that needs more, and why.
+              #   sim.TestNoisyShort: a two-hour simulation of a noisy organization (~50s here).
+              # internal/sim's tests are whole simulations that run 20+ at once
+              # (t.Parallel) on 2 cores, so each one's time is mostly waiting
+              # for a CPU: on 12 Dec eight of them took 61-77s and failed
+              # pull requests that changed nothing in internal/sim. Its part
+              # gets 120s per test; every other part keeps 60s.
+              limit=60s
+              [ "$SHARD" = sim ] && limit=120s
+              go test -json -run "$run" $pkgs | go run ./internal/testbudget -limit "$limit" \
+                -allow sim.TestNoisyShort=180s
+              # Then -race on what this pull request changes (#3758), so a race
+              # fails the pull request that adds it instead of turning main red
+              # for everyone. Main still runs everything with -race.
+              # - internal/web: not on pull requests (owner, 2026-12-11). Even a
+              #   few of its tests need the whole package built again with
+              #   -race, ~2.6 of a ~9.5-minute test step on the pull request
+              #   runner. Main's -race run still covers all of it;
+              # - internal/sim: all of it, only when it changed;
+              # - every other changed package: all of it.
+              changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- '*.go')
+              race_pkgs= race_run=.
+              case "$SHARD" in
+                web-*) ;; # see above: main's -race run covers internal/web
+                sim)
+                  if echo "$changed" | grep -q '^internal/sim/'; then race_pkgs=./internal/sim; fi ;;
+                *)
+                  dirs=$(echo "$changed" | xargs -r -n1 dirname | sort -u | grep -v -x -e internal/web -e internal/sim || true)
+                  for d in $dirs; do if go list "./$d" >/dev/null 2>&1; then race_pkgs="$race_pkgs ./$d"; fi; done ;;
+              esac
+              if [ -n "$race_pkgs" ]; then
+                echo "-race on what this pull request changes: $race_pkgs ${race_run#.}"
+                go test -race -timeout 10m -run "$race_run" $race_pkgs
+              else
+                echo "-race: nothing this shard runs was changed."
+              fi
+            fi
+          }
+          if [ "$SHARD" = all ]; then
+            for p in web-1 web-2 sim rest; do echo "::group::$p"; part "$p"; echo "::endgroup::"; done
+          else
+            part "$SHARD"
+          fi
+        env:
+          SHARD: ${{ matrix.shard }}
+          WEB_SHARDS: ${{ github.ref == 'refs/heads/main' && '4' || '2' }}
+          RACE: ${{ github.ref == 'refs/heads/main' && '-race' || '' }}
+          MERGEPACE_TEST_DATABASE_URL: ${{ github.ref == 'refs/heads/main' && format('postgresql://postgres:test@localhost:{0}/postgres?sslmode=disable', job.services.postgres.ports['5432']) || env.MERGEPACE_TEST_DATABASE_URL }}
+      # Each test a pull request adds or changes runs 5 times under -race (#6508), so
+      # a flaky test fails its own pull request instead of turning main red
+      # (owner, 2026-12-14: three flaky tests reached main that day).
+      - name: Stress new or changed tests
+        if: github.event_name == 'pull_request' && (matrix.shard == 'rest' || matrix.shard == 'all') && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        timeout-minutes: 15
+        env:
+          STRESS_BASE: HEAD^1
+        run: |
+          if [ -f scripts/stress-changed.sh ]; then scripts/stress-changed.sh; else echo "scripts/stress-changed.sh is not on main yet, so this step is skipped"; fi
+      - name: Build
+        if: (matrix.shard == 'rest' || matrix.shard == 'all') && steps.gate.outputs.run != 'false' && steps.changes.outputs.docs_only != 'true'
+        run: go build ./cmd/mergepace
+      - name: Remove test database
+        if: always() && env.PG_CONTAINER != ''
+        run: docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true

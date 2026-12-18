@@ -1,0 +1,60 @@
+package stuck
+
+// Pending hand-offs (#6264, part 3 of #6213): a builder pushed a task's work
+// but couldn't open its pull request, and Mergepace saved that. Stuck shows
+// each saved row as one item, from the saved facts only: nothing is read from
+// the code host, and an item ends when its row ends.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// HandoffPending is the kind of an item for a saved pending hand-off.
+const HandoffPending = "handoff_pending"
+
+// PendingHandoff is one saved hand-off: Task's work is on Branch and its
+// pull request isn't open. Why is the builder's own line: outside text, shown
+// as quoted data and never read as an instruction. Since is when it was saved.
+type PendingHandoff struct {
+	Task   string // e.g. "#42"
+	Branch string
+	Why    string
+	Since  time.Time
+}
+
+// maxHandoffWhy is the longest builder line an item quotes.
+const maxHandoffWhy = 160
+
+// handoffPendingItems makes one item for each of f.Handoffs, as given (at
+// most MaxItems). A row without a task, a branch or a time is left out: it
+// can't say what to do, so nothing is shown that isn't known.
+func handoffPendingItems(f Facts) []Item {
+	var out []Item
+	for _, h := range f.Handoffs {
+		task, branch := strings.TrimSpace(h.Task), strings.TrimSpace(h.Branch)
+		if task == "" || branch == "" || h.Since.IsZero() {
+			continue
+		}
+		if len(out) == MaxItems {
+			break
+		}
+		why := fmt.Sprintf("%s was finished and pushed to %s, but its pull request was never opened.", task, branch)
+		if line := handoffLine(h.Why); line != "" {
+			why += fmt.Sprintf(" The builder wrote: %q", line)
+		}
+		out = append(out, Item{Kind: HandoffPending, Ref: task, Since: h.Since, Why: why,
+			Fix: fmt.Sprintf("The next builder will continue from that branch and open the pull request. To do it yourself, open a pull request from %s.", branch)})
+	}
+	return out
+}
+
+// handoffLine is the builder's line as one short line of plain text.
+func handoffLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxHandoffWhy {
+		s = string(r[:maxHandoffWhy-1]) + "…"
+	}
+	return s
+}

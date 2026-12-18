@@ -1,0 +1,5 @@
+ci:
+  rerun_failed_on_main: true
+  rerun_stopped_on_pulls: true
+flaky:
+  issues: true

@@ -1,0 +1,268 @@
+{{define "content"}}
+{{if .Unreadable}}
+<div class="page-head"><h1>{{.Repo}}</h1></div>
+<section class="card error-card" role="alert" aria-labelledby="unreadable-title">
+  <h2 id="unreadable-title">Mergepace can't read {{.Repo}}</h2>
+  <p>GitHub didn't let {{if .NoApp}}the token Mergepace uses{{else}}the Mergepace app{{end}} open this repository. The likely reasons:</p>
+  <ul>
+    <li>The name is wrong. Check the spelling of <code>owner/name</code>.</li>
+    <li>Mergepace has no access to it.</li>
+    <li>{{if .NoApp}}The token can't see it.{{else}}Mergepace isn't installed on it.{{end}}</li>
+  </ul>
+  <p><a class="button" href="/">All repositories</a>{{if .Head.InstallURL}} <a class="button primary" href="{{.Head.InstallURL}}">Add a repository on GitHub ↗</a>{{end}}</p>
+</section>
+{{else}}
+{{template "repohead" .}}
+{{if .RepoPage}}{{template "firstnext" .}}{{end}}
+{{with .RepoPage}}
+{{with .Replaced}}<p class="card warn" role="status">{{.Text}} <a href="/r/{{$.Repo}}/{{.Link}}">{{.LinkText}}</a></p>{{end}}
+{{range .Limits}}
+<p class="card warn" role="status">{{localTimes .Text}}{{if .Change}} <a class="button" href="/r/{{$.Repo}}/team#how-much">Change on Team</a>{{end}}</p>
+{{end}}
+{{with .WouldHave}}{{template "wouldhave" .}}{{end}}
+{{if .Live}}
+{{/* The status line is the first card: the answer, tests on main, agents working, and Pause as a small action (#2928). Its facts refresh with the live part (an out-of-band swap), the Pause form doesn't, so a refresh never closes a choice someone is making. */}}
+<section class="card status-line" aria-label="Status">
+  <div id="status-live">{{with .Cards}}{{template "livestatus" .}}{{end}}</div>
+  {{template "headfolds" $}}
+</section>
+<div id="live" hx-get="/r/{{.Repo}}/live" hx-trigger="load, every 60s, mp:visible, mp:changed" hx-swap="innerHTML" data-changes="/r/{{.Repo}}/changes">
+  {{with .Cards}}{{template "livebody" .}}{{else}}{{with $.RepoPage.Since}}{{template "sincelast" .}}{{end}}{{template "skeleton-live"}}{{end}}
+</div>
+{{with .Week}}{{template "thisweek" .}}{{end}}
+<details class="card" id="more"{{if .MoreOpen}} open{{end}}>
+  <summary>More: what happened{{if .Seen}}, agents seen here{{end}}</summary>
+  {{with .Happened}}{{template "happened" .}}{{end}}
+  {{with .Seen}}{{template "agentsseen" .}}{{end}}
+</details>
+{{else}}
+{{template "headfolds" $}}
+<div class="card"><p><strong>Task routing is off on this server.</strong> {{if $.Admin}}Start it with <code>MERGEPACE_TOKEN_KEY</code> set to see agents working here and hand out tasks.{{else}}Ask whoever runs this server to turn on handing out tasks, to see agents working here.{{end}}</p></div>
+{{end}}
+{{end}}
+{{end}}
+{{end}}
+
+{{/* liveanswer is an Overview action's answer to an htmx post (needsperson.go liveHX): a problem, if any, above the live cards, which replace the live part's content; the agents-seen card is swapped out of band, as it sits outside the live part. */}}
+{{define "liveanswer"}}{{with .Problem}}<p class="error card error-card" role="alert">{{.}}</p>{{end}}{{template "live" .}}{{with .SeenCard}}{{template "agentsseen" .}}{{end}}{{end}}
+
+{{define "statuscard"}}{{if .TopShown}}{{with .Top}}
+<section class="card status {{.Tone}}" aria-labelledby="status-title" role="status">
+  <h2 id="status-title">{{.Title}}</h2>
+  {{if .Brake}}{{with $.Brake}}<p class="warn" id="merge-brake">{{localTimes .Before}}{{if .PR}}<a href="{{.URL}}">#{{.PR}}</a>{{end}}{{.After}}{{if .Rules}} <a href="/r/{{$.Repo}}/rules#merge-stop">See it on the Rules tab</a>{{end}}</p>{{if and .Rules $.CanResume}}<form method="post" action="/r/{{$.Repo}}/settings/merge" hx-post="/r/{{$.Repo}}/settings/merge" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"><input type="hidden" name="from" value="today"><button type="submit" name="action" value="resume_merging" class="primary">Resume merging</button></form>{{end}}{{end}}{{end}}
+  {{if .Facts}}{{if eq .Facts "needs"}}{{with $.FirstNeed}}<p class="need">{{localTimes .Text}} · <a href="{{.Href}}">{{.Action}}</a>{{if $.NeedsMore}} and {{$.NeedsMore}} more{{end}}</p>{{end}}{{end}}{{end}}
+  <p>{{if .Facts}}{{localTimes $.AnswerText}}{{else}}{{.Text}}{{end}}{{with .Link}} <a href="{{.}}">{{$.Top.LinkText}}</a>{{end}}{{with .Change}} <a href="{{.}}">Change on Team</a>{{end}}</p>
+</section>
+{{end}}{{end}}{{with .State}}
+<section class="card status {{.Tone}}" aria-labelledby="state-title" role="status">
+  <h2 id="state-title">{{.Title}}</h2>
+  <p>{{.Text}}</p>
+  {{with .Action}}<p class="actions"><a class="button{{if not $.TopShown}} primary{{end}}" href="{{$.State.ActionHref}}">{{.}}</a></p>{{end}}
+</section>
+{{end}}{{end}}
+
+{{/* live is the live part: the status (swapped out of band into the status line) and the cards. */}}
+{{define "live"}}<div id="status-live" hx-swap-oob="true">{{template "livestatus" .}}</div>{{template "livebody" .}}{{end}}
+
+{{/* livestatus is the status line's facts: the answer, why merges wait, the host's limit, tests on main and agents working. */}}
+{{define "livestatus"}}
+{{if .Removed}}{{template "statuscard" .}}{{else}}
+{{if and .Top .Top.Brake .TopShown}}{{else}}{{with .Brake}}<p class="card warn" role="status" id="merge-brake">{{localTimes .Before}}{{if .PR}}<a href="{{.URL}}">#{{.PR}}</a>{{end}}{{.After}}{{if .Rules}} <a href="/r/{{$.Repo}}/rules#merge-stop">See it on the Rules tab</a>{{end}}</p>{{if and .Rules $.CanResume}}<form method="post" action="/r/{{$.Repo}}/settings/merge" hx-post="/r/{{$.Repo}}/settings/merge" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop"><input type="hidden" name="from" value="today"><button type="submit" name="action" value="resume_merging" class="primary">Resume merging</button></form>{{end}}{{end}}{{end}}
+{{if .Resumed}}<p class="card" role="status" id="merge-resumed">Merging resumed. Mergepace merges again when the merge rules allow it.</p>{{end}}
+{{if .Limited}}{{template "hostlimit" .Limit}}{{else if .Err}}<p class="error card error-card" role="alert">{{.Err}}</p>{{else}}
+{{template "statuscard" .}}
+{{template "hostlimit" .Limit}}
+{{if not (and .Top .Top.Facts .TopShown)}}{{/* The answer card says it when it says what runs; any other answer (a problem, no tasks yet) keeps the facts line. */}}
+{{with .Status}}<p class="facts" id="status-facts">Tests on main: <strong>{{if .MainRed}}failing{{else}}passing{{end}}</strong>{{if .MainRed}}. Merges wait for the fix{{else if $.MainAgo}} (checked {{localTimes $.MainAgo}}){{end}} · {{localTimes $.AgentsLine}} <a href="/r/{{$.Repo}}/team#how-much">Change</a></p>{{end}}
+{{end}}
+{{end}}
+{{end}}
+{{end}}
+
+{{/* livebody is the live cards under the status line: Needs you (one list: what is stuck and what waits for a person), Working now, Up next, Pull requests on their way. */}}
+{{/* liveloading is /live's answer while there are no cards yet: a loading row that asks again in a few seconds (#4692). */}}
+{{define "liveloading"}}<div hx-get="/r/{{.Repo}}/live" hx-trigger="load delay:3s" hx-target="#live" hx-swap="innerHTML">{{template "skeleton-live"}}</div>{{end}}
+
+{{define "livebody"}}{{with .Updated}}<p class="facts" id="live-updated" role="status">{{.}}</p>{{end}}{{$done := false}}{{$any := false}}{{if and .State .State.Action (not .TopShown)}}{{$done = true}}{{end}}
+{{if .Removed}}{{else}}
+{{if or .Limited .Err}}{{else}}
+<section class="card" id="waiting" aria-labelledby="waiting-title">
+  <h2 id="waiting-title">Needs you{{if not .PullsUnread}} <span class="count">{{.Waiting}}</span>{{end}}</h2>
+  {{with .Proposals}}{{with .Note}}{{template "proposalnote" .}}{{end}}{{end}}
+  {{if .NeedRows}}{{$any = true}}
+  {{template "rows" .NeedRows}}
+  {{else}}
+  <p class="muted">Nothing needs you right now.</p>
+  {{end}}
+  {{if and (not .SetupReq) .SetupTodo}}<p class="muted suggestion">Optional: <a href="/r/{{.Repo}}/setup">{{plural .SetupTodo "Setup step" "Setup steps"}}</a> you can do when you like.</p>{{end}}
+</section>
+{{end}}
+{{if .Since}}{{template "sincelast" .Since}}{{else}}<div id="since-last" hx-preserve hidden></div>{{end}}
+<section class="card">
+  <h2>Working now</h2>
+  {{if or .Working .Started .Status.Taken}}
+  {{template "rows" .WorkingRows}}
+  {{else if .Status.MainRed}}
+  <p class="muted"><strong>No agent is working right now.</strong> Agents are on hold until tests pass on main.</p>
+  {{else if not .Connect}}
+  <p><strong>No agent is working right now.</strong> {{if and .LastAgent .LastAgo}}Last one: {{.LastAgent}}, {{localTimes .LastAgo}}.{{end}}</p>
+  {{else}}
+  <div class="empty">
+    <p><strong>No agent is working here.</strong> Connect one and it asks Mergepace for its next task, so no two agents touch the same files.</p>
+    {{with howStrip .Repo}}{{template "howitworks" .}}{{end}}
+    <a class="button{{if not (or $any $done)}} primary{{end}}" href="/r/{{.Repo}}/agents">Add an agent</a>
+  </div>
+  {{end}}
+  {{with .Next}}<p id="next-line" role="status"><strong>{{.Lead}}</strong> {{localTimes .Text}}{{with .Link}} <a href="{{.}}">{{$.Next.LinkText}}</a>{{end}}{{.After}}</p>{{end}}
+</section>
+{{if not .Err}}
+<section class="card">
+  <h2>Up next</h2>
+  {{if .Queue}}
+  {{template "rows" .QueueRows}}
+  {{else if .NoSource}}
+  <p class="muted">No task sources are on for this repository; turn one on in <a href="/r/{{.Repo}}/rules?open=tasks#more-tasks">Rules › Where tasks come from</a>.</p>
+  {{else}}
+  <p class="muted">No open issues are labelled <code>{{.Label}}</code>. Add that label to an issue to give it to the next agent. <a href="/docs/troubleshooting#no-labelled-tasks">More help</a></p>
+  {{end}}
+  {{with .IssuesURL}}<p class="hint">{{$.Ready}} ready · <a href="{{.}}">See them on GitHub ↗</a></p>{{end}}
+  {{if .BuiltinOn}}<p class="hint"><a href="/r/{{.Repo}}/tasks">Mergepace's list</a>: add, edit or remove its tasks.</p>{{end}}
+</section>
+{{end}}
+<section class="card" id="prs" aria-labelledby="prs-title">
+  <h2 id="prs-title">Pull requests on their way</h2>
+  {{if .Over.Pulls}}
+  {{template "rows" .PullRows}}
+  {{else if .Saved}}
+  {{with .SavedLimit}}<p class="muted">{{.}}</p>{{else}}<p class="muted">Couldn't read pull requests right now, so this is what Mergepace saw last{{with $.SavedAsOf}} ({{.}}){{end}}. This page tries again by itself in a few seconds.</p>{{end}}
+  {{if .SavedLimit}}{{with .SavedAsOf}}<p class="muted">{{.}}</p>{{end}}{{end}}
+  <ul class="rows">
+    {{range .Saved}}
+    <li><span class="what"><a href="{{.Link}}">#{{.Number}}</a>{{with .Branch}} <span class="muted">{{.}}</span>{{end}}</span></li>
+    {{end}}
+  </ul>
+  {{else if or .PullsUnread .Err .Limited}}
+  <p class="muted">{{with .SavedLimit}}{{.}}{{else}}Couldn't read pull requests right now. This page tries again by itself in a few seconds.{{end}}</p>
+  {{else}}
+  <p class="muted">No pull requests are on their way. When an agent opens one, it shows here with who merges it.</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+
+{{/* agentsseen is the agents seen here, folded under the live part, with "Only known agents" for admins (#157). */}}
+{{define "agentsseen"}}
+{{if or .List .Err (and .Admin .Switchable)}}
+<details class="card" id="agents-seen"{{if .Open}} open{{end}}{{if .OOB}} hx-swap-oob="true"{{end}}>
+  <summary>Agents seen here{{if .List}} ({{len .List}}){{end}}{{if .OnlyKnown}}: only known agents get work{{end}}</summary>
+  <input type="hidden" name="seen_open" value="1">
+  {{with .Err}}<p class="error" role="alert">{{.}}</p>{{end}}
+  {{if .List}}
+  <ul class="rows">
+    {{range .List}}<li><span class="who">{{.Name}}</span><span class="what">{{.ViaText}}{{with .Login}}, login {{.}}{{end}}{{if .Waiting}} <span class="tag">not accepted yet</span>{{end}}{{if .Paused}} <span class="tag">Paused</span>{{end}}</span><span class="muted when">last seen {{when .LastSeen}}</span></li>
+    {{end}}
+  </ul>
+  {{else if not .Err}}<p class="muted">No agent has asked for work here yet.</p>{{end}}
+  {{if and .Admin .Switchable}}
+  <form method="post" action="/r/{{$.Repo}}/agents/only-known">
+    {{if .OnlyKnown}}<p><strong>Only known agents is on.</strong> A new agent gets no work until an admin accepts it under Stuck now.</p>
+    <button type="submit" name="on" value="0" class="secondary">Turn off</button>
+    {{else}}<p><strong>Only known agents</strong> (off): a new agent would get no work until an admin accepts it. Turning it on accepts the agents listed above, so nothing working now stops.</p>
+    <button type="submit" name="on" value="1" class="secondary">Turn on</button>{{end}}
+  </form>
+  {{else if .OnlyKnown}}<p class="hint">A new agent gets no work until an admin of this repository accepts it.</p>{{end}}
+</details>
+{{end}}
+{{end}}
+
+{{define "history"}}
+{{with .Job}}
+{{if not .Done}}
+<div hx-get="/r/{{.Repo}}/report/part?days={{.Days}}" hx-trigger="every 2s" hx-swap="outerHTML">
+  <p class="progress-line" role="status"><span class="spinner" aria-hidden="true"></span> Reading the last {{.Days}} days: {{.Progress}}…</p>
+  {{template "skeleton-history"}}
+</div>
+{{else if .Err}}
+<div class="card error-card" role="alert"><p>{{.Err}}</p></div>
+{{else}}
+{{/* Without the failing-tests tile: "This week" says how long main's tests failed, once (#2923). */}}
+{{/* The Overview's one time to merge: the Report's own median for the period the page names (#3223); "1 in 10" is a different measure, named as such. */}}
+<section class="tiles" aria-label="Summary">
+  <div class="tile"><span class="num">{{.Report.PullsMerged}}</span><span class="lbl">pull requests merged</span><span class="sub">of {{.Report.PullsOpened}} opened · up to {{.Report.MaxOpenAtOnce}} open at once</span></div>
+  <div class="tile" id="time-to-merge"><span class="num">{{if .Report.PullsMerged}}{{hours .Report.MergeHoursMedian}}{{else}}–{{end}}</span><span class="lbl">typical time to merge, last {{$.Days}} days</span><span class="sub">{{if .Report.PullsMerged}}1 in 10 took over {{hours .Report.MergeHoursP90}}.{{else}}No merges in the last {{$.Days}} days.{{end}}{{if $.Goal}} Goal: under {{hours $.Goal}}.{{end}}</span></div>
+  {{template "summary-runs" .Report}}
+</section>
+{{template "summary-suggestions" dict "Rep" .Report "May" $.CanChange}}
+<p class="hint">Updated {{when .Started}}. <a href="/r/{{.Repo}}/report?days={{.Days}}">Full report</a></p>
+{{end}}
+{{else}}
+<div hx-get="/r/{{.Repo}}/report/part?days={{.Days}}" hx-trigger="every 5s" hx-swap="outerHTML">
+  {{if .Busy}}<p class="progress-line" role="status">Other repositories are being read; this starts in a moment.</p>{{end}}
+  {{template "skeleton-history"}}
+</div>
+{{end}}
+{{end}}
+
+{{define "skeleton-tiles"}}<div class="tiles">{{range list 1 2 3 4}}<div class="tile"><span class="skel skel-num"></span><span class="skel skel-line"></span><span class="skel skel-line short"></span></div>{{end}}</div>{{end}}
+
+{{define "skeleton-live"}}<span class="sr-only" role="status">Loading</span><div class="skeleton" aria-hidden="true">
+{{template "skeleton-tiles"}}
+<div class="card"><span class="skel skel-title"></span>{{range list 1 2}}<span class="skel skel-row"></span>{{end}}</div>
+<div class="card"><span class="skel skel-title"></span>{{range list 1 2 3}}<span class="skel skel-row"></span>{{end}}</div>
+</div>{{end}}
+
+{{define "skeleton-history"}}<span class="sr-only" role="status">Loading</span><div class="skeleton" aria-hidden="true">
+{{template "skeleton-tiles"}}
+<div class="card"><span class="skel skel-title"></span>{{range list 1 2}}<span class="skel skel-row"></span>{{end}}</div>
+</div>{{end}}
+
+
+{{/* happened is the Overview's "What happened" (#281): the last 10 events and the filter group, as the Report's list. */}}
+{{define "happened"}}
+<section class="card" id="act" aria-labelledby="act-title">
+  <div class="section-head">
+    <h2 id="act-title">What happened</h2>
+    <span role="group" aria-label="Show">{{range .Filters}}<a class="chip{{if .On}} on{{end}}" href="{{.Href}}" aria-pressed="{{if .On}}true{{else}}false{{end}}">{{if .On}}✓ {{end}}{{.Label}}</a> {{end}}</span>
+  </div>
+  {{if .Rows}}
+  <ol class="rows">
+    {{range .Rows}}<li><span class="what"{{with .Title}} title="{{.}}"{{end}}>{{if .URL}}<a href="{{.URL}}">{{localTimes .Text}}</a>{{else}}{{localTimes .Text}}{{end}}</span> <span class="muted when">{{when .At}}</span></li>{{end}}
+  </ol>
+  {{else}}<p class="muted">Nothing like this has happened yet.</p>{{end}}
+  <p><a href="{{.AllHref}}">Everything that happened ›</a></p>
+</section>
+{{end}}
+
+{{/* thisweek is the Overview's "This week" (#281): five numbers from the stored 7-day report, the events and the stored Setup check. */}}
+{{define "thisweek"}}
+<section class="card" id="week" aria-labelledby="week-title">
+  <div class="section-head">
+    <h2 id="week-title">This week</h2>
+    <a href="{{.ReportHref}}"><strong>Full report ›</strong></a>
+  </div>
+  <div class="tiles">
+    {{range .Tiles}}<div class="tile"><span class="num">{{.Num}}</span><span class="lbl">{{.Label}}</span>{{with .Hint}}<span class="sub">{{.}}</span>{{end}}</div>{{end}}
+  </div>
+</section>
+{{end}}
+
+{{/* sincelast is Today's "Since you were last here" (sincelast.go): the changes since the person's last visit, with Undo going through the Rules page's Undo, which asks "Looser:" first when the change back loosens anything (boosted: it goes on to the Rules page, where the answer or the question shows). A refresh of the live part keeps it (the placeholder above has hx-preserve). */}}
+{{define "sincelast"}}
+<section class="card" id="since-last" hx-preserve aria-labelledby="since-last-title">
+  <h2 id="since-last-title">Since you were last here ({{when .Last}})</h2>
+  {{with .Summary}}<p class="what">{{.}} · <a href="/r/{{$.Repo}}/report">See them</a></p>{{end}}
+  {{template "rows" .Rows}}
+  {{if and $.CanEdit $.Undoable}}<p class="hint">Undo and Restore ask first when they make anything looser.</p>{{end}}
+</section>
+{{end}}
+
+{{/* proposalnote is the answer to Apply or Skip on a proposal (proposalsui.go), at the top of Needs you: what was saved with Undo, why nothing was, or the "Looser:" lines with Use it and Keep. */}}
+{{define "proposalnote"}}{{$repo := .Repo}}
+{{if .Problem}}<p class="error" role="alert" id="proposal-note">{{.Problem}}</p>{{end}}
+{{with .Ask}}<div class="card warn" role="status" id="proposal-note">
+  <p><strong>Before you apply “{{.Title}}”</strong></p>
+  <ul>{{range .Lines}}<li>{{.}}</li>{{end}}</ul>
+  <div class="actions"><form method="post" action="/r/{{$repo}}/proposals/{{.ID}}/apply" hx-post="/r/{{$repo}}/proposals/{{.ID}}/apply" hx-target="#live" hx-swap="innerHTML" hx-sync="this:drop" class="inline"><input type="hidden" name="confirm" value="{{.Confirm}}"><button type="submit" class="primary">Use it</button></form> <a class="button" href="/r/{{$repo}}#waiting">{{.Keep}}</a></div>
+</div>{{end}}
+{{if .Saved}}<div class="saved" role="status" id="proposal-note">{{.Saved}}{{with .Link}} <a href="{{.}}">{{$.LinkText}}</a>{{end}}{{with .Undo}} · <form method="post" action="{{.Action}}"{{if .HX}} hx-post="{{.Action}}" hx-target="#live" hx-swap="innerHTML" hx-sync="this:drop"{{end}} class="inline">{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<button type="submit" class="link">Undo</button></form>{{end}}</div>{{end}}
+{{end}}

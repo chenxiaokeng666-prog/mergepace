@@ -1,0 +1,318 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/codehost"
+)
+
+// header is what the shared header and its two menus show (#32).
+type header struct {
+	// Who and How fill the account menu; Who is "" when nobody signs in
+	// (no account button then).
+	Who, How string
+	// Initial is the first letter shown on the round account button.
+	Initial string
+	// InstallURL is "Add a repository on GitHub"; "" leaves the link out.
+	InstallURL string
+	// SettingsURL is the account menu's outside link (its Help link is
+	// the screen's guide page, pageData.Help).
+	SettingsURL string
+	// Commit is the running build's commit ("unknown" when not known);
+	// CommitShort is its first 7 characters and CommitURL the page for it
+	// on the code host ("" when the commit is not known, or when
+	// MERGEPACE_DOCS_URL isn't set: #1881).
+	Commit, CommitShort, CommitURL string
+	// Bell links to the person's notifications; nil: none here (no
+	// sign-in with GitHub, or no database).
+	Bell *bell
+	// Report is the "Report a problem" link ("" leaves it out).
+	Report string
+	// Orgs: the server has a database, so it lists its organizations at
+	// /admin; the header links there for server admins (pageData.Admin).
+	Orgs bool
+	// RepoOwner ("acme/") and RepoShort ("app") split the repository's name
+	// for the picker, which shows only the short name on a phone (#2934).
+	RepoOwner, RepoShort string
+	// Labels is each listed repository's status label in the repository
+	// menu, by name (menuStatus); a repository without one is absent.
+	Labels map[string]menuLabel
+	// Path is "owner › project › repository" as links for the page you are
+	// on: the repository itself is the repository menu's button, so Path
+	// holds only the parts before it (the project part is left out when
+	// the project holds only this repository). Empty on pages that belong
+	// to no owner (docs, sign-in).
+	Path []crumb
+	// Owners lists the person's owners for the switcher, each linking to
+	// its page; NewProject opens the projects page of the owner you are
+	// in ("" with no owner to put it in).
+	Owners []crumb
+	// Projects are the projects of the owner you are in, for the switcher.
+	Projects []crumb
+	// NewProject is the switcher's New project: the projects page of the
+	// owner you are in, or the first run (/start) with no owner. NewOrg is
+	// New organization (newOrgPath), only for someone signed in ("" leaves
+	// it out).
+	NewProject, NewOrg string
+}
+
+// crumb is one link of the header's path or switcher.
+type crumb struct{ Text, Link string }
+
+// headerOwner is the owner (organization) the page is about: its
+// repository's, the /o/{owner} address's, or the first of the person's
+// repositories on the home page; "" when there is none.
+func headerOwner(r *http.Request, repo string, repos []string) string {
+	if repo != "" {
+		o, _, _ := strings.Cut(repo, "/")
+		return o
+	}
+	if o := r.PathValue("owner"); o != "" && validRepo(o+"/x") {
+		return o
+	}
+	if len(repos) > 0 {
+		o, _, _ := strings.Cut(repos[0], "/")
+		return o
+	}
+	return ""
+}
+
+// headerPlaces fills the header's path and switcher for the page d (#5091,
+// organizations design, "Getting around"): the owners among the person's
+// repositories, the owner and project of this page, and New project, which
+// and New organization are always there (New organization for someone
+// signed in), with one repository too.
+func (s *Server) headerPlaces(r *http.Request, d pageData, h *header) {
+	repo := pageRepo(r, d)
+	h.NewProject = "/start"
+	if h.Who != "" {
+		h.NewOrg = newOrgPath
+	}
+	seen := map[string]bool{}
+	firstRepo := map[string]string{} // lower-cased owner -> its first repository
+	for _, name := range d.Repos {
+		o, _, _ := strings.Cut(name, "/")
+		if k := strings.ToLower(o); !seen[k] {
+			seen[k] = true
+			firstRepo[k] = name
+			h.Owners = append(h.Owners, crumb{o, orgPageOf("", o)}) // the login until the slug is read below
+		}
+	}
+	s.headerMadeOrgs(r, h, seen)
+	slices.SortFunc(h.Owners, func(a, b crumb) int { return strings.Compare(strings.ToLower(a.Text), strings.ToLower(b.Text)) })
+	if len(h.Owners) > headerOrgsMax {
+		h.Owners = h.Owners[:headerOrgsMax]
+	}
+	// Each owner with a repository links by its organization's slug from
+	// the chain kept in memory (#5917, #5505), for the owners listed only.
+	for i, o := range h.Owners {
+		if repo, ok := firstRepo[strings.ToLower(o.Text)]; ok {
+			h.Owners[i].Link = s.orgPageKept(r.Context(), repo)
+		}
+	}
+	owner := headerOwner(r, repo, d.Repos)
+	if owner == "" {
+		return
+	}
+	// Any repository of the owner tells which organization's projects to
+	// list; the page's own is the first choice.
+	from := repo
+	if from == "" {
+		for _, name := range d.Repos {
+			if o, _, _ := strings.Cut(name, "/"); strings.EqualFold(o, owner) {
+				from = name
+				break
+			}
+		}
+	}
+	// The organization's page comes from its slug in the chain kept in
+	// memory (#5505), never from the login.
+	org := orgPageOf("", owner)
+	if from != "" {
+		org = s.orgPageKept(r.Context(), from)
+	}
+	h.NewProject = org + "/projects"
+	onProject := r.PathValue("project")
+	if repo == "" && r.PathValue("owner") == "" {
+		return // the home page: no place to name yet
+	}
+	h.Path = []crumb{{owner, org}}
+	pdb, ok := projectsStoreOf(s.levelsStore())
+	if !ok {
+		return
+	}
+	if from == "" {
+		return
+	}
+	// A page never waits on the git host (#3404): only the IDs and owners
+	// kept in memory are used; with none kept the project part and list
+	// are left out.
+	ctx, cancel := context.WithTimeout(keptIDsOnly(r.Context()), pageWait(levelsReadWait))
+	defer cancel()
+	sr, err := s.levelsRepo(ctx, from, s.readRepoID(ctx, from))
+	if err != nil {
+		return
+	}
+	list, err := pdb.Projects(ctx, sr.Host, sr.OwnerID)
+	if err != nil {
+		return
+	}
+	for _, p := range list {
+		if len(h.Projects) < headerProjectsMax {
+			h.Projects = append(h.Projects, crumb{p.Name, org + "/p/" + url.PathEscape(p.ID)})
+		}
+		if onProject != "" && strings.EqualFold(p.ID, onProject) {
+			// A project's own page: the project is the place you are at.
+			h.Path = append(h.Path, crumb{p.Name, org + "/p/" + url.PathEscape(p.ID)})
+		}
+	}
+	if repo == "" {
+		return
+	}
+	id, name := s.repoProject(ctx, repo)
+	if id == "" {
+		return
+	}
+	if repos, err := pdb.ProjectRepos(ctx, id); err != nil || len(repos) <= 1 {
+		return // the project holds only this repository: it is the project
+	}
+	h.Path = append(h.Path, crumb{name, org + "/p/" + url.PathEscape(id)})
+}
+
+// headerMadeOrgs adds to the switcher the organizations the person made
+// with New organization that have no code account yet (no repository
+// leads to them), up to headerOrgsMax. seen holds the lower-cased names
+// already listed. A failed read leaves them out: the switcher never
+// waits on it.
+func (s *Server) headerMadeOrgs(r *http.Request, h *header, seen map[string]bool) {
+	u := s.orgRoleUser(r, false)
+	ostore, ok := orgsStoreOf(s.levelsStore())
+	if u == nil || !ok {
+		return
+	}
+	lister, ok := ostore.(orgsMadeStore)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), pageWait(levelsReadWait))
+	defer cancel()
+	list, err := lister.OrgsMadeWithNoAccount(ctx, strconv.FormatInt(u.ID, 10), headerOrgsMax)
+	if err != nil {
+		return
+	}
+	for _, o := range list {
+		if k := strings.ToLower(o.Name); !seen[k] {
+			seen[k] = true
+			h.Owners = append(h.Owners, crumb{o.Name, orgSlugPath(o.Slug)})
+		}
+	}
+}
+
+// headerOrgsMax is the most organizations the switcher lists.
+const headerOrgsMax = 50
+
+// headerProjectsMax is the most projects the switcher lists (a longer list
+// is found through the organization's Projects page).
+const headerProjectsMax = 50
+
+// commit is the running build's commit, or "unknown".
+func (s *Server) commit() string {
+	c := strings.TrimSpace(s.Commit)
+	if c == "" || strings.ContainsAny(c, " \t\r\n") {
+		return "unknown"
+	}
+	return c
+}
+
+// commitURLBase links Mergepace's own repository, which is on github.com
+// whatever code host this server uses.
+const commitURLBase = "https://github.com/mergepace/mergepace/commit/"
+
+// appSettingsURL is where the GitHub App's installations are managed, on
+// the code host's own web address (github.com unless the server uses
+// another, such as GitHub Enterprise Server).
+func (s *Server) appSettingsURL() string {
+	return s.hostPage(codehost.PageInstall, "", s.webBase()+"/settings/installations")
+}
+
+// appInstallURL is the page that installs the App named slug on more
+// repositories, on the code host's web address; "" without a slug.
+func (s *Server) appInstallURL(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	return s.webBase() + "/apps/" + url.PathEscape(slug) + "/installations/new"
+}
+
+// headerFor works out the header for r: GitHub sign-in names the login,
+// the server's password says only that you are signed in, and neither
+// (local, no password) leaves the account button out.
+func (s *Server) headerFor(r *http.Request) header {
+	h := s.publicHeader()
+	h.SettingsURL = s.appSettingsURL()
+	h.Orgs = s.orgListStore() != nil
+	switch {
+	case s.Auth != nil:
+		if u := s.user(r); u != "" {
+			h.Who, h.How = u, "Signed in with GitHub"
+			h.Initial = firstLetter(u)
+			h.Bell = s.bellFor(r)
+		}
+	case s.UIToken != "":
+		h.Who, h.How, h.Initial = "Signed in", "With this server's password", "S"
+	}
+	repo := pageRepo(r, pageData{})
+	if repo != "" {
+		if i := strings.LastIndex(repo, "/"); i >= 0 {
+			h.RepoOwner, h.RepoShort = repo[:i+1], repo[i+1:]
+		}
+	}
+	if s.App != nil && repo != "" { // the install link shows only in the repository menu
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		h.InstallURL = s.appInstallURL(s.App.Slug(ctx))
+	}
+	return h
+}
+
+// isHex says s is a non-empty hexadecimal string (a commit ID).
+func isHex(s string) bool {
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// firstLetter is the first character of a login, upper case.
+func firstLetter(login string) string {
+	for _, c := range login {
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		return string(c)
+	}
+	return "?"
+}
+
+// menuLimit is how many repositories the repository menu lists.
+const menuLimit = 200
+
+// menuLabels is the status label of each of the first menuLimit of repos, the
+// ones the repository menu lists.
+func (s *Server) menuLabels(repos []string) map[string]menuLabel {
+	out := map[string]menuLabel{}
+	for _, repo := range repos[:min(menuLimit, len(repos))] {
+		if l := s.menuStatus(repo); l.Text != "" {
+			out[repo] = l
+		}
+	}
+	return out
+}

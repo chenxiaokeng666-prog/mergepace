@@ -1,0 +1,353 @@
+package web
+
+import (
+	"html"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// taskPageTest is a signed-in site with Mergepace's list over a fake
+// store, on for acme/app, and octo's access set by perm.
+type taskPageTest struct {
+	t    *testing.T
+	srv  *httptest.Server
+	app  *Server
+	h    *prHost
+	c    *http.Client
+	list *fakeOwnTasks
+}
+
+func newTaskPageTest(t *testing.T, perm string) *taskPageTest {
+	t.Helper()
+	srv, app, h, c := signedInMergeSite(t)
+	f := newFakeOwnTasks()
+	gh := route.GitHubIssues{}
+	app.Router.TaskSources = []route.TaskSource{gh, &route.Builtin{Store: f, Invalidate: app.Router.Invalidate, Events: app.Events, Others: []route.TaskSource{gh, jiraSource{}}}}
+	tp := &taskPageTest{t: t, srv: srv, app: app, h: h, c: c, list: f}
+	tp.listOn(true)
+	tp.perm(perm)
+	return tp
+}
+
+func (tp *taskPageTest) perm(p string) {
+	tp.h.mu.Lock()
+	tp.h.octo = p
+	tp.h.mu.Unlock()
+	tp.app.permMu.Lock()
+	tp.app.perms = nil
+	tp.app.permMu.Unlock()
+}
+
+func (tp *taskPageTest) listOn(on bool) {
+	tp.t.Helper()
+	src := settings.Sources{GitHub: true, Builtin: settings.OnlyTrue(on)}
+	if _, _, err := tp.app.Settings.Update("acme/app", func(s *settings.Settings) { s.Sources = &src }); err != nil {
+		tp.t.Fatal(err)
+	}
+	tp.app.Router.Invalidate("acme/app")
+}
+
+func (tp *taskPageTest) page() string {
+	tp.t.Helper()
+	return tp.pageAt("/r/acme/app/tasks")
+}
+
+func (tp *taskPageTest) pageAt(path string) string {
+	tp.t.Helper()
+	code, body := get(tp.t, tp.c, tp.srv.URL+path)
+	if code != http.StatusOK {
+		tp.t.Fatalf("page: %d\n%s", code, body)
+	}
+	return body
+}
+
+// post sends a page form; it answers the code, where it redirects and the
+// body.
+func (tp *taskPageTest) post(action string, v url.Values, bearer string) (int, string, string) {
+	tp.t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, tp.srv.URL+"/r/acme/app/tasks/"+action, strings.NewReader(v.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", tp.srv.URL)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	c := *tp.c
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		tp.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Location"), string(b)
+}
+
+func (tp *taskPageTest) task(ref string) (store.OwnTask, bool) {
+	tp.list.mu.Lock()
+	defer tp.list.mu.Unlock()
+	t, ok := tp.list.tasks[ownKey("acme/app", ref)]
+	return t, ok
+}
+
+func (tp *taskPageTest) count() int {
+	tp.list.mu.Lock()
+	defer tp.list.mu.Unlock()
+	return len(tp.list.tasks)
+}
+
+// A person with write access adds, edits and removes tasks on the page:
+// each form posts, then goes back to the list, and each change is
+// recorded under their login, as through the API.
+func TestTaskListPageAddEditRemove(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "write")
+
+	b := tp.page()
+	for _, want := range []string{"<h2 id=\"add-title\">Add a task</h2>", "No tasks yet. Add the first one above.", `action="/r/acme/app/tasks/add"`, `<option value="0" selected>0: normal</option>`, `aria-label="Repository"`} {
+		if !strings.Contains(b, want) {
+			t.Fatalf("empty page lacks %q:\n%s", want, b)
+		}
+	}
+	if strings.Contains(b, `aria-current="page"`) && strings.Contains(b, `href="/r/acme/app/today" aria-current`) {
+		t.Fatal("a tab is current on the list page")
+	}
+
+	code, loc, body := tp.post("add", url.Values{"title": {" Fix the login page "}, "paths": {"web/**\napi/login.go\n\n"}, "done_when": {"Login works\non phones"}, "priority": {"2"}, "ref": {"LIN-482"}, "url": {"https://linear.app/x/LIN-482"}}, "")
+	if code != http.StatusSeeOther || loc != "/r/acme/app/tasks?did=added" {
+		t.Fatalf("add: %d %q\n%s", code, loc, body)
+	}
+	got, ok := tp.task("LIN-482")
+	if !ok || got.Title != "Fix the login page" || strings.Join(got.Paths, " ") != "web/** api/login.go" || got.DoneWhen != "Login works\non phones" ||
+		got.Priority != 2 || got.URL != "https://linear.app/x/LIN-482" || got.By != "octo" {
+		t.Fatalf("saved %+v", got)
+	}
+	b = tp.pageAt(loc)
+	for _, want := range []string{"Task added.", "<strong>Fix the login page</strong>", "Files: web/**, api/login.go", "Last changed by octo", "Remove Fix the login page?", "Login works<br>on phones", `id="edit-LIN-482-title"`} {
+		if !strings.Contains(b, want) {
+			t.Fatalf("list lacks %q:\n%s", want, b)
+		}
+	}
+
+	// Without a ref, Mergepace makes one; priority left out is 0.
+	if code, _, body := tp.post("add", url.Values{"title": {"Second"}}, ""); code != http.StatusSeeOther {
+		t.Fatalf("add without a ref: %d\n%s", code, body)
+	}
+	if tp.count() != 2 {
+		t.Fatalf("%d tasks, want 2", tp.count())
+	}
+
+	code, loc, body = tp.post("edit", url.Values{"ref": {"LIN-482"}, "title": {"Fix the login page now"}, "paths": {"web/**"}, "done_when": {""}, "priority": {"3"}, "url": {""}}, "")
+	if code != http.StatusSeeOther || loc != "/r/acme/app/tasks?did=updated" {
+		t.Fatalf("edit: %d %q\n%s", code, loc, body)
+	}
+	if got, _ := tp.task("LIN-482"); got.Title != "Fix the login page now" || len(got.Paths) != 1 || got.DoneWhen != "" || got.Priority != 3 || got.URL != "" {
+		t.Fatalf("edited %+v", got)
+	}
+	if b := tp.pageAt(loc); !strings.Contains(b, "Task saved.") || !strings.Contains(b, `<span class="tag">Urgent</span>`) {
+		t.Fatalf("after the edit:\n%s", b)
+	}
+
+	code, loc, _ = tp.post("remove", url.Values{"ref": {"LIN-482"}}, "")
+	if code != http.StatusSeeOther || loc != "/r/acme/app/tasks?did=removed" {
+		t.Fatalf("remove: %d %q", code, loc)
+	}
+	if _, ok := tp.task("LIN-482"); ok {
+		t.Fatal("removed task still kept")
+	}
+	if b := tp.pageAt(loc); !strings.Contains(b, "Task removed.") || strings.Contains(b, "Fix the login page") {
+		t.Fatalf("after removing:\n%s", b)
+	}
+
+	var kinds []string
+	for _, e := range taskEvents(tp.app) {
+		if e.Agent != "octo" || e.Repo != "acme/app" {
+			t.Errorf("event %+v not under octo", e)
+		}
+		kinds = append(kinds, e.Kind)
+	}
+	if strings.Join(kinds, " ") != "task_added task_added task_changed task_removed" {
+		t.Fatalf("events %v", kinds)
+	}
+}
+
+// Read access sees the list without forms; its posts, and any key, are
+// refused (403) and nothing is saved.
+func TestTaskListPageReadOnly(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "write")
+	if code, _, _ := tp.post("add", url.Values{"title": {"Kept"}, "ref": {"KEEP-1"}}, ""); code != http.StatusSeeOther {
+		t.Fatalf("add as a writer: %d", code)
+	}
+	tp.perm("read")
+	b := tp.page()
+	if !strings.Contains(b, "<strong>Kept</strong>") || !strings.Contains(b, msgTaskListReadOnly) {
+		t.Fatalf("read-only page:\n%s", b)
+	}
+	for _, form := range []string{"tasks/add", "tasks/edit", "tasks/remove", "Remove Kept?"} {
+		if strings.Contains(b, form) {
+			t.Fatalf("read-only page has %q", form)
+		}
+	}
+	before := taskEvents(tp.app)
+	for action, v := range map[string]url.Values{
+		"add":    {"title": {"Sneaky"}},
+		"edit":   {"ref": {"KEEP-1"}, "title": {"Changed"}},
+		"remove": {"ref": {"KEEP-1"}},
+	} {
+		if code, _, body := tp.post(action, v, ""); code != http.StatusForbidden || !strings.Contains(body, msgTaskListReadOnly) {
+			t.Errorf("%s with read access: %d\n%s", action, code, body)
+		}
+	}
+	tp.perm("write")
+	if code, _, body := tp.post("add", url.Values{"title": {"With a key"}}, "mpt_x"); code != http.StatusForbidden || !strings.Contains(body, "/api/v1/tasks") {
+		t.Errorf("a key on the page: %d %s", code, body)
+	}
+	if got, _ := tp.task("KEEP-1"); got.Title != "Kept" || tp.count() != 1 || len(taskEvents(tp.app)) != len(before) {
+		t.Fatalf("a refused change saved something: %+v, %d tasks", got, tp.count())
+	}
+	// A failed access check refuses too (fail closed).
+	tp.perm("outage")
+	if code, _, _ := tp.post("add", url.Values{"title": {"Unchecked"}}, ""); code == http.StatusSeeOther || tp.count() != 1 {
+		t.Fatalf("add with an access check that failed: %d, %d tasks", code, tp.count())
+	}
+}
+
+// Each refused field says why next to that field, with what was typed
+// kept; nothing is saved. A refusal of the whole list says it above.
+func TestTaskListPageErrors(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "write")
+	for name, c := range map[string]struct {
+		v     url.Values
+		field string
+		word  string
+		code  int
+	}{
+		"no title":   {url.Values{"title": {" "}}, "title", "Add a title", http.StatusUnprocessableEntity},
+		"long title": {url.Values{"title": {strings.Repeat("t", 201)}}, "title", "200", http.StatusUnprocessableEntity},
+		"done-when":  {url.Values{"title": {"x"}, "done_when": {strings.Repeat("d", 10001)}}, "done", "10,000", http.StatusUnprocessableEntity},
+		"bad path":   {url.Values{"title": {"x"}, "paths": {"../etc"}}, "paths", "Path 1", http.StatusUnprocessableEntity},
+		"priority":   {url.Values{"title": {"x"}, "priority": {"7"}}, "priority", "0 to 3", http.StatusUnprocessableEntity},
+		"not number": {url.Values{"title": {"x"}, "priority": {"high"}}, "priority", "0 to 3", http.StatusUnprocessableEntity},
+		"bad URL":    {url.Values{"title": {"x"}, "url": {"ftp://x.example/"}}, "url", "http://", http.StatusUnprocessableEntity},
+		"GitHub ref": {url.Values{"title": {"x"}, "ref": {"#12"}}, "ref", "GitHub", http.StatusUnprocessableEntity},
+		"owned ref":  {url.Values{"title": {"x"}, "ref": {"JIRA-1"}}, "ref", "jira", http.StatusConflict},
+	} {
+		code, _, body := tp.post("add", c.v, "")
+		at := strings.Index(body, `id="add-`+c.field+`-err"`)
+		if code != c.code || at < 0 || !strings.Contains(body[at:min(len(body), at+400)], c.word) {
+			t.Errorf("%s: %d, want %d with %q next to %s:\n%s", name, code, c.code, c.word, c.field, body)
+			continue
+		}
+		if !strings.Contains(body, `id="add-`+c.field) || !strings.Contains(body, `aria-invalid="true"`) {
+			t.Errorf("%s: the field isn't marked", name)
+		}
+		if c.field == "ref" || c.field == "url" {
+			if !strings.Contains(body, "<details open>\n    <summary>More</summary>") {
+				t.Errorf("%s: More isn't open", name)
+			}
+		}
+	}
+	if tp.count() != 0 || len(taskEvents(tp.app)) != 0 {
+		t.Fatalf("refused adds saved %d tasks", tp.count())
+	}
+	// What was typed is kept.
+	_, _, body := tp.post("add", url.Values{"title": {"Keep <this>"}, "priority": {"9"}}, "")
+	if !strings.Contains(body, `value="Keep &lt;this&gt;"`) {
+		t.Fatalf("typed title not kept (escaped):\n%s", body)
+	}
+
+	// An edit refused shows in that task's own form, opened.
+	if code, _, _ := tp.post("add", url.Values{"title": {"Edit me"}, "ref": {"E-1"}}, ""); code != http.StatusSeeOther {
+		t.Fatal("add")
+	}
+	code, _, body := tp.post("edit", url.Values{"ref": {"E-1"}, "title": {""}}, "")
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, `id="edit-E-1-title-err"`) || strings.Contains(body, `id="add-title-err"`) {
+		t.Fatalf("edit refused: %d\n%s", code, body)
+	}
+	if got, _ := tp.task("E-1"); got.Title != "Edit me" {
+		t.Fatalf("refused edit saved %+v", got)
+	}
+	// A task that is gone: said above the list.
+	for _, action := range []string{"edit", "remove"} {
+		code, _, body := tp.post(action, url.Values{"ref": {"GONE-1"}, "title": {"x"}}, "")
+		if code != http.StatusNotFound || !strings.Contains(body, html.EscapeString(msgTaskListGone)) {
+			t.Errorf("%s of a task that is gone: %d\n%s", action, code, body)
+		}
+	}
+	// The list's own limits: too many changes this minute.
+	tp.list.mu.Lock()
+	tp.list.changes = store.OwnTaskChangesPerMinute
+	tp.list.mu.Unlock()
+	code, _, body = tp.post("add", url.Values{"title": {"One too many"}}, "")
+	if code != http.StatusTooManyRequests || !strings.Contains(body, "Wait a minute") {
+		t.Fatalf("rate: %d\n%s", code, body)
+	}
+}
+
+// With the list off, the page says where to turn it on, with no forms;
+// Up next links to the page only while the list is on.
+func TestTaskListPageListOff(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "admin")
+	tp.listOn(false)
+	b := tp.page()
+	if !strings.Contains(b, "Mergepace's list is off for this repository; turn it on in <a href=\"/r/acme/app/rules?open=tasks#more-tasks\">Rules › Where tasks come from</a>.") {
+		t.Fatalf("no list-off message:\n%s", b)
+	}
+	if strings.Contains(b, "tasks/add") || strings.Contains(b, "Add the first one above") {
+		t.Fatalf("forms while the list is off:\n%s", b)
+	}
+
+	for on, want := range map[bool]bool{true: true, false: false} {
+		rec := httptest.NewRecorder()
+		tp.app.render(rec, "repo", "live", liveData{Repo: "acme/app", Label: "agent-ready", BuiltinOn: on})
+		if got := strings.Contains(rec.Body.String(), `<a href="/r/acme/app/tasks">Mergepace's list</a>`); got != want {
+			t.Errorf("Up next with the list on=%v: link shown %v", on, got)
+		}
+	}
+}
+
+// Done tasks are listed under a fold, newest first, read-only.
+func TestTaskListPageDoneTasks(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "write")
+	for _, ref := range []string{"OLD-1", "NEW-1"} {
+		if code, _, _ := tp.post("add", url.Values{"title": {"Task " + ref}, "ref": {ref}}, ""); code != http.StatusSeeOther {
+			t.Fatal("add")
+		}
+	}
+	now := time.Now()
+	tp.list.DoneOwnTask(t.Context(), "acme/app", "OLD-1", "mergepace", now.Add(-time.Hour))
+	tp.list.DoneOwnTask(t.Context(), "acme/app", "NEW-1", "mergepace", now)
+	b := tp.page()
+	i, j := strings.Index(b, "Task NEW-1"), strings.Index(b, "Task OLD-1")
+	if !strings.Contains(b, "Done tasks (2)") || i < 0 || j < i || !strings.Contains(b, "No tasks yet.") {
+		t.Fatalf("done tasks:\n%s", b)
+	}
+	if strings.Contains(b, "Remove Task") {
+		t.Fatal("a done task can be removed on the page")
+	}
+}
+
+// Without a database there's no list: the page says what to set.
+func TestTaskListPageNoDatabase(t *testing.T) {
+	t.Parallel()
+	tp := newTaskPageTest(t, "write")
+	tp.app.Router.TaskSources = []route.TaskSource{route.GitHubIssues{}}
+	if b := tp.page(); !strings.Contains(b, "DATABASE_URL") || strings.Contains(b, "tasks/add") {
+		t.Fatalf("no database:\n%s", b)
+	}
+	if code, _, _ := tp.post("add", url.Values{"title": {"x"}}, ""); code != http.StatusServiceUnavailable {
+		t.Fatalf("add without a database: %d", code)
+	}
+}

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rules · Mergepace (proposed)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#fafaf8}
+a{color:#1f6f5c}a:hover{color:#14493d}
+:focus-visible{outline:3px solid #2b6cb0;outline-offset:2px}
+details>summary{cursor:pointer;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1d1d1b; background: #fafaf8; min-height: 100vh; box-sizing: border-box; position: relative">
+<a href="#main" style="position: absolute; left: 8px; top: -60px; background: #1d1d1b; color: #ffffff; padding: 10px 14px; border-radius: 8px">Skip to content</a>
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 24px; border-bottom: 1px solid #e4e2dc; background: #ffffff">
+<a href="#" style="font-weight: 700; font-size: 17px; color: #1d1d1b; text-decoration: none">Mergepace</a>
+<button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Repository: mergepace/mergepace. Switch repository" style="min-height: 44px; padding: 0 10px; border: 1px solid #e4e2dc; border-radius: 8px; background: #ffffff; font-size: 15px; font-family: inherit; color: #1d1d1b; cursor: pointer">mergepace/mergepace ▾</button>
+<nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px"><a href="#" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b;">Today</a><a href="#" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b;">Team</a><a href="#" aria-current="page" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b; background: #e9f3f0; font-weight: 600;">Rules</a></nav>
+<div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+<button type="button" aria-label="Notifications: 5 not fixed yet" style="min-width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 8px; background: transparent; color: #1d1d1b; cursor: pointer"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span style="font-size: 13px; font-weight: 600">5</span></button>
+<button type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu (octo-owner): Help, Report a problem, Account, Sign out" style="width: 44px; height: 44px; border-radius: 999px; border: 0; background: #f1efe9; color: #1d1d1b; font-weight: 600; font-size: 15px; cursor: pointer">S</button>
+</div>
+</header>
+<main id="main" style="max-width: 880px; margin: 0 auto; padding: 16px 12px 40px; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px"><h1 style="margin: 0; font-size: 28px; font-weight: 700">Rules</h1></div>
+<section aria-labelledby="on-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="on-t" style="margin: 0; font-size: 19px">What&#x27;s on now</h2></div>
+<p style="margin: 0; font-size: 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center"><strong>Always:</strong> nothing merges while tests fail. <span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">🔒 From server · locked</span></p>
+<p style="margin: 0; font-size: 16px"><strong>When tests pass:</strong></p><ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden; background: #ffffff"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Risky files (migrations, auth, payments… 122 patterns)</span><span style="font-size: 13px; color: #5f5e5a">Can't be met now: both reviewers run as one account.</span></div>
+<span style="font-size: 13px; color: #5c3d00; background: #fdf3e1; padding: 3px 10px; border-radius: 999px; white-space: nowrap">! 2 reviewer agents</span><button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #ffffff; color: #1d1d1b; border: 1px solid #8a8883;">Fix it</button></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">A security alert is open</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">2 reviewer agents</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Sensitive code (deploy/, internal/access and 4 more)</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">2 reviewer agents</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Only docs, up to 300 lines</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">The builder merges it</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Anything else</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">1 reviewer agent, then the builder merges</span></li></ul><div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center"><button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #1f6f5c; color: #ffffff; border: 0; font-weight: 600;">Change who may merge</button><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">Advanced rules (edit each line)</a><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">Try it on a pull request</a></div>
+</section><section style="display: flex; flex-direction: column; gap: 8px"><h2 style="margin: 0 0 4px; font-size: 17px">Your open pull requests</h2><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>What this means for your 5 open pull requests</strong><span style="color: #5f5e5a">1 can merge · 3 wait for a reviewer · 1 waits for tests</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">[As today.]</div>
+</details></section><section aria-labelledby="tk-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="tk-t" style="margin: 0; font-size: 19px">What Mergepace does</h2></div>
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px"><legend style="font-size: 15px; font-weight: 600; margin-bottom: 8px">What Mergepace does</legend><div style="display: flex; flex-wrap: wrap; gap: 8px"><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #e9f3f0; border: 2px solid #1f6f5c">
+<input type="radio" name="What Mergepace does" checked style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">✓ Agents take tasks and merge</span><span style="font-size: 13px; color: #5f5e5a; line-height: 1.4">Tasks go to agents; pull requests merge as the rules above say.</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="What Mergepace does" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">Agents take tasks, people merge</span><span style="font-size: 13px; color: #5f5e5a; line-height: 1.4">Tasks go to agents; no agent merges. People merge on [host]; Mergepace's check still holds their merges to the rules.</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="What Mergepace does" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">Watch only</span><span style="font-size: 13px; color: #5f5e5a; line-height: 1.4">Mergepace shows what it would do and hands out nothing. Its check holds nothing. New repositories start here.</span></span></label></div><p style="margin: 0; font-size: 14px; line-height: 1.45; color: #5f5e5a">Each choice that lets more through asks “Looser:” first.</p></fieldset>
+</section><section aria-labelledby="ms-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="ms-t" style="margin: 0; font-size: 19px">Merge safety</h2></div>
+<ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden; background: #ffffff"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Only another person&#x27;s approval counts</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">On</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Trusted reviewer accounts</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">None</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>When a merge breaks main</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">Stop merging until it&#x27;s fixed</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Agent checks before merging</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">Off</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Only known agents may take tasks</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">Off</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>GitHub requires Mergepace&#x27;s check</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">No · needs GitHub Team</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Admins may merge past the check</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">Off</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">Set here</span></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><strong>Security alerts</strong></span></div>
+<span style="font-size: 15px; font-weight: 600">0 open</span><span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">From server</span></li></ul><p style="margin: 0; font-size: 14px; line-height: 1.45; color: #5f5e5a">Each opens its control; anything looser asks first.</p>
+</section><section aria-labelledby="rc-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="rc-t" style="margin: 0; font-size: 19px">Recent changes</h2></div>
+<ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden; background: #ffffff"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">octo-owner added a rule: sensitive code needs 2 reviewer agents</span><span style="font-size: 13px; color: #5f5e5a">Thu, 11:40 AM</span></div>
+<button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #ffffff; color: #1d1d1b; border: 1px solid #8a8883;">Restore the earlier rules</button></li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">octo-owner changed who may merge: “A reviewer agent checks”</span><span style="font-size: 13px; color: #5f5e5a">Nov 12, 9:05 AM</span></div>
+<button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #ffffff; color: #1d1d1b; border: 1px solid #8a8883;">Restore</button></li></ul><p style="margin: 0; font-size: 14px; line-height: 1.45; color: #5f5e5a">Limits changed on Team show there. A looser change also shows in everyone's Needs you.</p>
+</section><section style="display: flex; flex-direction: column; gap: 8px"><h2 style="margin: 0 0 4px; font-size: 17px">More</h2><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Task labels</strong><span style="color: #5f5e5a">agent-ready · urgent · strong · light · question</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Which files a task holds</strong><span style="color: #5f5e5a">The files its task names</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Instructions for agents</strong><span style="color: #5f5e5a">Server, then this repository: 3 rules here</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Fix merge conflicts</strong><span style="color: #5f5e5a">On</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Docs tasks and release notes</strong><span style="color: #5f5e5a">Off</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Status issue on GitHub</strong><span style="color: #5f5e5a">Off</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Tests on pull requests</strong><span style="color: #5f5e5a">Required · changes that need none: docs/**</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Where tasks come from</strong><span style="color: #5f5e5a">GitHub issues labelled agent-ready</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Shared notifications</strong><span style="color: #5f5e5a">None · a chat webhook for the whole team</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details><details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 0 16px; min-height: 48px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 15px"><strong>Stop using Mergepace here</strong><span style="color: #5f5e5a">Pauses everything, cancels keys, releases tasks</span></summary>
+<div style="padding: 0 16px 14px; font-size: 14px; color: #5f5e5a">Follows Saving: lowering saves with Undo; anything looser asks first and lists what gets looser; Stop using and Remove ask first.</div>
+</details></section>
+</main>
+<footer style="max-width: 880px; margin: 0 auto; padding: 16px 20px 40px; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: #5f5e5a"><a href="#">Help</a><a href="#">Status</a><a href="#">Privacy</a><a href="#">Terms</a><span>Times in your time zone (Toronto)</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":4200}}'>
+class Component extends DCLogic { renderVals() { return {}; } }
+</script>
+</body>
+</html>

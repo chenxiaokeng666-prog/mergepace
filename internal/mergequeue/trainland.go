@@ -1,0 +1,241 @@
+package mergequeue
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/codehost"
+)
+
+// A green train merges (docs/design/launch, "Merge train when the code host
+// has no queue", "Green train"): Mergepace merges its pull requests one by
+// one, in train order, each at exactly the head the merge rules allowed,
+// and after each checks that the base branch holds the same files as the
+// train branch did right after that pull request. If anything else moved
+// the base branch in between, it stops: the pull requests left go into a
+// new train. A red or unfinished train merges nothing. Whatever happens,
+// the train ends and its branch is deleted.
+
+// TrainPull is a pull request in a train, as saved: its number, the exact
+// head the merge rules allowed (the commit merged into the train), and the
+// train branch's head right after it merged in.
+type TrainPull struct {
+	Number int
+	Head   string
+	After  string
+}
+
+// Running is a train as saved while its CI runs: enough for a restart or
+// another server copy to land it, or end it, without building it again.
+type Running struct {
+	Number int
+	Branch string
+	// BaseBranch is the base branch's name, Base its head the train was
+	// made from, and Head the train branch's head: the commit CI tests.
+	BaseBranch, Base, Head string
+	// Pulls are the pull requests in the train, in train order.
+	Pulls []TrainPull
+	// Started is when the train was built.
+	Started time.Time
+
+	// A red train's split (trainsplit.go), all saved with the train.
+	// Halves are the parts still to test after this one, in order.
+	Halves [][]TrainPull
+	// RetryCheck is the check that failed when this train's one pull
+	// request was tested alone before: this run tests it once more. ""
+	// when this run isn't a retry.
+	RetryCheck string
+	// RetryBase and RetryHead are the base branch's head and the pull
+	// request's head the failed first run tested, saved with a retry: its
+	// pass shows a flaky check only when it tested those same two commits
+	// again (#6271). "" on a retry saved before they were: it shows none.
+	RetryBase, RetryHead string
+	// Blamed are the pull requests that failed alone in this split.
+	Blamed []Blamed
+	// SplitOf is the red train this one is a half of (the first train of
+	// the split); 0 when it isn't a half.
+	SplitOf int
+}
+
+// Running is the train b built, to save: baseBranch is the base branch's
+// name, at when it was built. Only a train that was made (b.Branch isn't
+// "") has one.
+func (b Built) Running(baseBranch string, at time.Time) Running {
+	r := Running{Number: b.Number, Branch: b.Branch, BaseBranch: baseBranch, Base: b.Base, Head: b.Head, Started: at}
+	for i, p := range b.Pulls {
+		after := ""
+		if i < len(b.Steps) {
+			after = b.Steps[i]
+		}
+		r.Pulls = append(r.Pulls, TrainPull{Number: p.Number, Head: p.Head, After: after})
+	}
+	return r
+}
+
+// Pull is pull request n in the train, if it is in it.
+func (r Running) Pull(n int) (TrainPull, bool) {
+	i := slices.IndexFunc(r.Pulls, func(p TrainPull) bool { return p.Number == n })
+	if i < 0 {
+		return TrainPull{}, false
+	}
+	return r.Pulls[i], true
+}
+
+// Moved says whether pull request n is in the train, testing now or in a
+// half still to test, at another head than head: a push since it joined
+// takes it out. A pull request not in the train hasn't moved in it.
+func (r Running) Moved(n int, head string) bool {
+	p, ok := r.Pull(n)
+	if !ok {
+		p, ok = r.Waiting(n)
+	}
+	return ok && p.Head != head
+}
+
+// Numbers are the train's pull requests' numbers, in train order.
+func (r Running) Numbers() []int {
+	out := make([]int, len(r.Pulls))
+	for i, p := range r.Pulls {
+		out[i] = p.Number
+	}
+	return out
+}
+
+// complete says whether r holds every commit Land needs, each pull
+// request's head a full SHA (the exact commit merged): a saved train missing
+// one lands nothing (fail closed).
+func (r Running) complete() bool {
+	if len(r.Pulls) == 0 || r.Branch == "" || !FullSHA(r.Base) {
+		return false
+	}
+	for _, p := range r.Pulls {
+		if p.Number <= 0 || !FullSHA(p.Head) || p.After == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// Lander merges a train's pull requests on the base branch, for Land.
+type Lander interface {
+	// BaseHead reads the base branch's head now (a full SHA).
+	BaseHead(ctx context.Context) (string, error)
+	// Merge merges pull request p into the base branch at exactly p.Head,
+	// with the repository's merge method, after every hold Mergepace's own
+	// merge has (decided again now): an error when it didn't merge.
+	Merge(ctx context.Context, p TrainPull) error
+}
+
+// Stop is why Land stopped before every pull request merged; StopNone when
+// all did.
+type Stop string
+
+const (
+	// StopNone: every pull request merged and the base branch holds the
+	// train's files.
+	StopNone Stop = ""
+	// StopNotGreen: the train's CI isn't green (red, or not finished), so
+	// nothing merges.
+	StopNotGreen Stop = "not_green"
+	// StopMoved: something else moved the base branch, so it no longer
+	// holds what the train tested.
+	StopMoved Stop = "moved"
+	// StopHeld: a pull request didn't merge (a hold, the code host
+	// refused, or the saved train is incomplete).
+	StopHeld Stop = "held"
+	// StopUnread: the base branch couldn't be read, so nothing more
+	// merges.
+	StopUnread Stop = "unread"
+)
+
+// Landed is what Land did.
+type Landed struct {
+	// Merged are the pull requests merged, in order; Left the ones that
+	// weren't, which a new train may take.
+	Merged, Left []TrainPull
+	Stop         Stop
+	// Err is the error that stopped it, when one did.
+	Err error
+}
+
+// ErrTrainIncomplete: the saved train misses a commit Land needs.
+var ErrTrainIncomplete = errors.New("the saved merge train misses a commit, so Mergepace merges nothing from it")
+
+// Land merges train r in repository repoID, when green says its CI passed
+// on r.Head: each pull request in train order through l, then a check that
+// the base branch holds exactly the train's files after it (r.Pulls[i].After).
+// It stops at the first pull request that doesn't merge, and when the base
+// branch moved by anything else; it merges nothing when the train isn't
+// green, the base branch moved since the train was built, or the saved
+// train is incomplete. The train ends either way: its branch is deleted.
+// The caller holds the repository's train lock.
+func (t Train) Land(ctx context.Context, repoID string, r Running, green bool, l Lander) Landed {
+	defer t.End(ctx, repoID, r.Branch)
+	out := Landed{Left: slices.Clone(r.Pulls)}
+	switch {
+	case t.Host == nil || !t.Host.Caps().Has(codehost.CapTrain):
+		out.Stop, out.Err = StopHeld, codehost.ErrUnsupported
+		return out
+	case !green:
+		out.Stop = StopNotGreen
+		return out
+	case !r.complete():
+		out.Stop, out.Err = StopHeld, ErrTrainIncomplete
+		return out
+	}
+	// The base branch must still be where the train began.
+	if stop, err := t.holds(ctx, repoID, l, r.Base); stop != StopNone {
+		out.Stop, out.Err = stop, err
+		return out
+	}
+	for i, p := range r.Pulls {
+		if err := l.Merge(ctx, p); err != nil {
+			out.Stop, out.Err = StopHeld, err
+			return out
+		}
+		out.Merged = append(out.Merged, p)
+		out.Left = slices.Clone(r.Pulls[i+1:])
+		// Something else may have merged just before: then the base
+		// branch isn't what the train tested, and nothing more merges.
+		if stop, err := t.holds(ctx, repoID, l, p.After); stop != StopNone {
+			out.Stop, out.Err = stop, err
+			return out
+		}
+	}
+	return out
+}
+
+// holds says whether the base branch's head holds the same files as commit
+// want: StopNone when it does, StopMoved when it doesn't, StopUnread when
+// either can't be read.
+func (t Train) holds(ctx context.Context, repoID string, l Lander, want string) (Stop, error) {
+	head, err := l.BaseHead(ctx)
+	if err != nil || head == "" {
+		if err == nil {
+			err = errors.New("the base branch's head is unknown")
+		}
+		return StopUnread, err
+	}
+	if head == want {
+		return StopNone, nil
+	}
+	same, err := t.Host.SameTree(ctx, repoID, head, want)
+	if err != nil {
+		return StopUnread, err
+	}
+	if !same {
+		return StopMoved, nil
+	}
+	return StopNone, nil
+}
+
+// End deletes a train's branch: its train ended. It is best effort, as in
+// Build: a branch left behind holds nothing that merges.
+func (t Train) End(ctx context.Context, repoID, branch string) {
+	if t.Host == nil || branch == "" {
+		return
+	}
+	t.drop(ctx, repoID, branch)
+}

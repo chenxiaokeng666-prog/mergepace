@@ -1,0 +1,87 @@
+package web
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/lease"
+	"github.com/mergepace/mergepace/internal/route"
+)
+
+// A run that ends still holding a claim (its worker ends the start key,
+// /api/v1/work/end) may have pushed its work without handing it back: a
+// push-only run whose release_claim failed, or one that ran out of time
+// (#6510; Northwind #1942 was lost this way on 2026-12-13). Before the claim
+// is given back, Mergepace looks for the branch it named for the task (or
+// the newest numbered one after it, <branch>-2 …) on the git host. If one
+// is there with no pull request open from it, it is saved as the task's
+// hand-off (saveHandoff), as if the run had sent pushed_branch: its files
+// stay held, the next builder finishes it, and with
+// handoff.open_pull_request on Mergepace opens the pull request. For the
+// fix-main claim the branch is the one named for that claim.
+//
+// Only Mergepace's own branch names count, never text from the run, so a
+// run can't point the hand-off at another branch, and only a branch whose
+// head was committed after the claim was granted: one left by an older run
+// (its pull request merged or closed since) is never taken for this run's
+// work. Anything that can't be read leaves the claim to end as before
+// (nothing saved).
+
+// commitTimer reads when a commit was made (*github.Client is one).
+type commitTimer interface {
+	CommitTime(ctx context.Context, owner, name, sha string) (time.Time, error)
+}
+
+// endedBranchTries is how many numbered branches (<branch>-2 on) an ended
+// run's are looked for.
+const endedBranchTries = 4
+
+// saveEndedRunBranch saves the branch l's run pushed, if any, as its task's
+// hand-off before l is given back.
+func (s *Server) saveEndedRunBranch(ctx context.Context, l lease.Lease) {
+	host := s.changeHostOf()
+	timer, _ := host.(commitTimer)
+	owner, name, ok := strings.Cut(l.Repo, "/")
+	if host == nil || timer == nil || !ok || l.Task == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
+	var candidates []string
+	if l.Task == route.FixMainRef {
+		if b := s.Router.FixBranch(l.Repo, l.ID); b != "" {
+			candidates = []string{b}
+		}
+	} else if want, _, _ := s.handoffBranchOK(ctx, l, ""); want != "" {
+		// Newest first: a run that found <branch> taken pushed -2, -3 …
+		// (a few: a run rarely gets far, and each is a call).
+		for i := endedBranchTries + 1; i >= 2; i-- {
+			candidates = append(candidates, want+"-"+strconv.Itoa(i))
+		}
+		candidates = append(candidates, want)
+	}
+	for _, b := range candidates {
+		sha, found, err := host.BranchRef(ctx, owner, name, b)
+		if err != nil {
+			s.Log.Warn("run ended: couldn't look for its pushed branch", "repo", l.Repo, "task", l.Task, "err", err)
+			return
+		}
+		if !found {
+			continue
+		}
+		if at, err := timer.CommitTime(ctx, owner, name, sha); err != nil || !at.After(l.Granted) {
+			return // older than this claim (another run's), or unknown
+		}
+		if _, open, err := host.OpenPullFrom(ctx, owner, name, b); err != nil || open {
+			return // its pull request is open (it holds the files), or unknown
+		}
+		if _, msg := s.saveHandoff(ctx, l, b, "the run ended without handing its pushed branch back"); msg != "" {
+			s.Log.Info("run ended: its pushed branch wasn't saved", "repo", l.Repo, "task", l.Task, "branch", b, "why", msg)
+		} else {
+			s.Log.Info("run ended: saved its pushed branch as the task's hand-off", "repo", l.Repo, "task", l.Task, "branch", b)
+		}
+		return
+	}
+}

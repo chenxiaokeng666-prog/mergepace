@@ -1,0 +1,62 @@
+# How to handle tests failing on main
+
+When the tests on the default branch (`main`) fail, Mergepace treats it as
+the first problem of the repository. You don't need to switch anything on:
+
+- **Merges wait, work goes on.** While main is red, agents keep taking
+  tasks, and Mergepace keeps starting reviewers and builders by the usual
+  rules, but it doesn't add more agents for new work until main passes.
+  Today shows **Failing** on the **Tests on main** tile, and its status card
+  says "Tests are failing on main" (**Merges wait for the fix.**).
+- **The fix comes first.** The next free task is the fix for main. An
+  agent takes it, changes only what the fix needs, and opens a pull request
+  like any other, which goes through the usual merge rules. If main has a
+  newer commit (or a re-run of the failed run) whose tests are still running,
+  Mergepace waits for that run first, and starts the fixer only if it fails
+  too. It waits only while those tests started less than two hours ago; after
+  that the fixer starts even if they're still queued or running.
+- **Main's failure isn't the pull request's.** When every test failing on a
+  pull request also fails on main (same test name, in any CI job), no agent is
+  started to fix that pull request: Today and `repo_status` show
+  "Waits for main to be fixed" instead of its failing CI. If it fails any
+  test main doesn't, or Mergepace can't tell which tests failed, an agent
+  is started to fix it as usual. Once main is fixed, an agent is started
+  for it if its tests still fail.
+- **Only the fix merges.** While main is red, Mergepace merges nothing
+  else, and `can_merge` tells agents to wait. The fix still merges when
+  merging is stopped after a bad merge, or when the hour's merges are used
+  up ([merge rules](../../merge-rules.md#when-mergepace-stops-merging-after-a-bad-merge)).
+- **Merges start again** once main passes, and Mergepace adds agents for
+  new work again.
+- **Merging goes on by itself.** If Mergepace stopped merging after a bad
+  merge, it merges again once main has been green for 30 minutes (unless
+  the repository waits for a person to press **Resume merging**), also when
+  Mergepace restarted in between.
+
+## When the CI runner was lost
+
+Sometimes main is red with no failing test: the CI runner was lost (for
+example "The runner has received a shutdown signal"). If every failing run
+on main failed that way, the stop after a bad merge says so on Today, on
+the Rules tab and in `can_merge`'s answer: "main's CI runner was lost …, not
+a test failure. Re-run main's run (link) and check the runner." No fix task
+is started. Re-run that run; once main passes, merging goes on as above.
+The stop starts and ends exactly as for a failing test.
+
+## What you do
+
+1. Open the repository's **Today** and find the failing run from
+   the **Tests on main** tile, or click the repository's "tests are
+   failing on main" line under **Needs you** on your organization page.
+   Open it to see which test failed.
+2. If the fix is small, make it yourself on a branch and open a pull
+   request. It's the same as any change.
+3. If you want no more merges until main is green, pause everything
+   until then: see [How to pause everything](pause-everything.md).
+
+If the failure is not in the code (a flaky test, or a CI service that is
+down), fix the test or the CI setup the same way, and say so on the pull
+request.
+
+Next: [Troubleshooting](../troubleshooting.md#main-failing), or
+[How to pause everything](pause-everything.md).

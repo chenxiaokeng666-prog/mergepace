@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: report</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">mergepace/mergepace</h1>
+      <a href="https://github.com/mergepace/mergepace" style="font-size: 14px">Open on GitHub ↗</a>
+    </div>
+    <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+      <a href="Main.dc.html" aria-current="page" style="padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C">Overview</a>
+      <a href="Rules.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Rules</a>
+      <a href="Connect.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Agents</a>
+      <a href="Setup.dc.html" style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Setup <span style="font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #FDF3E1; color: #8A5A00">1 to do</span></a>
+    </nav>
+
+    <a href="Main.dc.html" style="display: inline-block; margin-top: 16px; font-size: 15px">‹ Back to the overview</a>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px">
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700; flex: 1">Report</h2>
+      <div role="group" aria-label="Period" style="display: flex; flex-wrap: wrap; gap: 6px">
+        <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">3 days</button>
+        <button type="button" aria-pressed="true" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #1F6F5C; background: #E6F2EE; color: #1F6F5C">✓ 7 days</button>
+        <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">14 days</button>
+        <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">30 days</button>
+      </div>
+      <a href="/r/mergepace/mergepace/report.json" download class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Download the data (JSON)</a>
+      <a href="/r/mergepace/mergepace/export" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; color: #1D1D1B; text-decoration: none">Download everything (JSON lines or CSV)</a>
+    </div>
+
+    <sc-if value="{{loading}}" hint-placeholder-val="{{ false }}">
+      <div role="status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E4E2DC; font-size: 15px">Reading the last 7 days from GitHub: 9 of 23 pull requests. This takes about a minute the first time.</div>
+    </sc-if>
+    <sc-if value="{{failed}}" hint-placeholder-val="{{ false }}">
+      <div role="alert" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FCEBEA; border: 1px solid #E8B4B0; font-size: 15px; color: #3D3C39"><strong style="color: #8C1D18">GitHub stopped answering partway through.</strong> It limits how much one app can read per hour. Try again in a few minutes. <button type="button" style="margin-left: 8px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Try again</button></div>
+    </sc-if>
+
+    <sc-if value="{{ready}}" hint-placeholder-val="{{ true }}">
+      <p style="margin: 10px 0 0; font-size: 14px; color: #5F5E5A">Updated {{updated}}. Days run midnight to midnight, universal time (UTC). Pull requests from agents only; by people: {{byPeople}}.</p>
+      <sc-if value="{{fewDays}}" hint-placeholder-val="{{ false }}">
+        <p role="note" style="margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: #F2F1ED; font-size: 15px">Counting since Thu 29 Oct, so the 7 days show only 2. Only 3 pull requests from agents so far; the numbers get more useful with more.</p>
+      </sc-if>
+
+      <sc-if value="{{lost}}" hint-placeholder-val="{{ false }}">
+        <p role="note" style="margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: #FDF3E1; font-size: 15px">Some events from Wed 28 Oct were lost (GitHub couldn’t deliver them to Mergepace for 40 min), so that day’s numbers may be low.</p>
+      </sc-if>
+      <sc-if value="{{noDb}}" hint-placeholder-val="{{ false }}">
+        <section aria-labelledby="nodb" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FDF3E1; border: 1px solid #E8C98A">
+          <h3 id="nodb" style="margin: 0; font-size: 18px; color: #6B4600">Wait times and suggestions need a database</h3>
+          <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">Without one, Mergepace can’t keep the numbers they’re made from. The numbers below come from GitHub’s history. Whoever runs this server sets DATABASE_URL. <a href="https://github.com/mergepace/mergepace/blob/main/docs/hosting.md">How ↗</a></p>
+        </section>
+      </sc-if>
+      <sc-if value="{{hasDb}}" hint-placeholder-val="{{ true }}">
+      <section aria-labelledby="change" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+          <h3 id="change" style="margin: 0; font-size: 18px; flex: 1">What to change</h3>
+          <span style="font-size: 14px; color: #5F5E5A">{{sugCount}}</span>
+        </div>
+        <sc-if value="{{sugNone}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 10px 0 0; font-size: 15px">Nothing to change right now. Mergepace checks again every 15 minutes.</p>
+        </sc-if>
+        <sc-if value="{{sugTooFew}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 10px 0 0; font-size: 15px">{{tooFewText}}</p>
+        </sc-if>
+        <ol style="list-style: none; margin: 4px 0 0; padding: 0">
+          <sc-for list="{{sugs}}" as="s" hint-placeholder-count="6">
+            <li style="padding: 14px 0; border-top: 1px solid #EFEDE8; margin-top: 10px">
+              <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{s.bg}}; color: {{s.fg}}">{{s.kind}}</span>
+              <p style="margin: 8px 0 0; font-size: 16px; font-weight: 600">{{s.text}}</p>
+              <p style="margin: 4px 0 0; font-size: 14px; color: #3D3C39">{{s.numbers}}</p>
+              <details style="margin-top: 6px; font-size: 14px; color: #5F5E5A"><summary style="cursor: pointer">Why this?</summary><p style="margin: 6px 0 0">{{s.why}}</p></details>
+              <sc-if value="{{s.hasLink}}" hint-placeholder-val="{{ true }}">
+                <a href="{{s.href}}" aria-label="{{s.linkLabel}}" class="tap" style="margin-top: 10px; font-size: 14px; font-weight: 600; min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">{{s.link}}</a>
+              </sc-if>
+            </li>
+          </sc-for>
+        </ol>
+        <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">Suggestions never change anything by themselves. A link only opens the page where you can.</p>
+      </section>
+      </sc-if>
+
+      <section aria-label="Numbers" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 24px">
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Merged</div><div style="font-size: 28px; font-weight: 700; margin-top: 4px">{{merged}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Usual time to merge</div><div style="font-size: 28px; font-weight: 700; margin-top: 4px">{{ttm}}</div><div style="font-size: 14px; color: #5F5E5A">Slowest 1 in 10: {{ttm90}}</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Test runs stopped by a newer push</div><div style="font-size: 28px; font-weight: 700; margin-top: 4px">{{stopped}}</div><div style="font-size: 14px; color: #5F5E5A">The tests had run up to {{stoppedMin}} min</div></div>
+        <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px"><div style="font-size: 14px; color: #5F5E5A">Times two pull requests changed the same file</div><div style="font-size: 28px; font-weight: 700; margin-top: 4px">{{clashes}}</div></div>
+      </section>
+
+      <sc-if value="{{hasDb}}" hint-placeholder-val="{{ true }}">
+      <section aria-labelledby="time" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="time" style="margin: 0; font-size: 18px">Where the time went</h3>
+        <sc-if value="{{noData}}" hint-placeholder-val="{{ false }}">
+          <p role="status" style="margin: 10px 0 0; font-size: 15px">Wait times start counting now. The first numbers show within 15 minutes of the first pull request from an agent; until then, the numbers above come from GitHub's history.</p>
+        </sc-if>
+        <sc-if value="{{hasData}}" hint-placeholder-val="{{ true }}">
+          <sc-if value="{{noCheck}}" hint-placeholder-val="{{ false }}">
+            <p role="note" style="margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px">Wait times after a pull request opens need Mergepace’s check, which isn’t running here. <a href="Setup.dc.html">Turn it on in Setup</a>.</p>
+          </sc-if>
+          <p style="margin: 10px 0 0; font-size: 16px"><strong>Most waiting: {{sinkName}}.</strong> {{sinkText}}</p>
+          <div tabindex="0" role="region" aria-label="Time in each part" style="margin-top: 12px; overflow-x: auto">
+            <table style="width: 100%; border-collapse: collapse; font-size: 15px; min-width: 640px">
+              <thead>
+                <tr style="text-align: left; color: #5F5E5A; font-size: 14px">
+                  <th scope="col" style="padding: 10px 12px 10px 0; font-weight: 600">Part</th>
+                  <th scope="col" style="padding: 10px 12px; font-weight: 600">Time in all</th>
+                  <th scope="col" style="padding: 10px 12px; font-weight: 600">Times it started</th>
+                  <th scope="col" style="padding: 10px 12px; font-weight: 600">Average each time</th>
+                  <th scope="col" style="padding: 10px 0 10px 12px; font-weight: 600">Share of waiting</th>
+                </tr>
+              </thead>
+              <tbody>
+                <sc-for list="{{parts}}" as="p" hint-placeholder-count="9">
+                  <tr style="border-top: 1px solid #EFEDE8">
+                    <th scope="row" style="padding: 10px 12px 10px 0; text-align: left; font-weight: {{p.weight}}">{{p.name}}</th>
+                    <td style="padding: 10px 12px">{{p.hours}}</td>
+                    <td style="padding: 10px 12px">{{p.prs}}</td>
+                    <td style="padding: 10px 12px">{{p.avg}}</td>
+                    <td style="padding: 10px 0 10px 12px"><span style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="flex: 0 0 120px; height: 10px; background: #F2F1ED; border-radius: 5px; overflow: hidden"><span style="display: block; height: 100%; width: {{p.width}}; background: #1F6F5C"></span></span>{{p.share}}</span></td>
+                  </tr>
+                </sc-for>
+              </tbody>
+            </table>
+          </div>
+          <sc-if value="{{notKnown}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 10px 0 0; font-size: 15px">Not known: 15.4 h after pull requests opened (Mergepace’s check isn’t running here). Not counted as waiting.</p>
+          </sc-if>
+          <p style="margin: 10px 0 0; font-size: 14px; color: #5F5E5A">Waiting in all: {{waitTotal}}. Agents worked {{workTotal}} on top of that (not counted as waiting).</p>
+
+          <h4 style="margin: 20px 0 0; font-size: 16px">Slowest pull requests</h4>
+          <ul style="list-style: none; margin: 6px 0 0; padding: 0">
+            <sc-for list="{{slow}}" as="x" hint-placeholder-count="3">
+              <li style="padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px">
+                <div style="display: flex; flex-wrap: wrap; gap: 4px 12px"><a href="{{x.url}}" style="font-weight: 600">{{x.pr}}</a><span>{{x.agent}}</span><span style="color: #5F5E5A">{{x.total}}</span></div>
+                <div style="margin-top: 4px; font-size: 14px; color: #3D3C39">{{x.parts}}</div>
+              </li>
+            </sc-for>
+          </ul>
+          <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">Every pull request's parts are in the download.</p>
+        </sc-if>
+      </section>
+
+      <section aria-labelledby="waste" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="waste" style="margin: 0; font-size: 18px">Wasted work</h3>
+        <sc-if value="{{noData}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 10px 0 0; font-size: 15px">Counting starts now: runs that did nothing, tasks given back, pull requests redone and merges that broke main show here from tomorrow.</p>
+        </sc-if>
+        <sc-if value="{{hasData}}" hint-placeholder-val="{{ true }}">
+          <ul style="margin: 10px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 6px">
+            <sc-for list="{{waste}}" as="w" hint-placeholder-count="6"><li>{{w.text}}</li></sc-for>
+          </ul>
+        </sc-if>
+      </section>
+
+      <section aria-labelledby="usage" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="usage" style="margin: 0; font-size: 18px">Usage</h3>
+        <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">Usage is counted in tokens, the units AI agents are measured in (about 4 characters of text each). Numbers come from your agents' own reports.</p>
+        <sc-if value="{{noReports}}" hint-placeholder-val="{{ false }}">
+          <div role="note" style="margin-top: 12px; padding: 14px; border-radius: 10px; background: #F2F1ED; font-size: 15px">
+            <strong>No agent reports its usage here yet.</strong> Runs are counted, but how much they used is not known. Claude Code and Codex can report it with a small step; other agents stay "not known".
+            <div><a href="Setup.dc.html#usage-report" class="tap" style="margin-top: 10px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Set up usage reports</a></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{hasReports}}" hint-placeholder-val="{{ true }}">
+          <sc-if value="{{budgetHeld}}" hint-placeholder-val="{{ false }}">
+            <p role="status" style="margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: #FDF3E1; font-size: 15px"><strong>Starts are on hold.</strong> The 5-hour budget for organization mergepace is used up (about 1.5M of 1.5M, including about 300k set aside for 2 runs still going). Mergepace starts work again about 14:20. Runs already going finish the task they hold.</p>
+          </sc-if>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 14px">
+            <div style="border: 1px solid #EFEDE8; border-radius: 10px; padding: 14px"><div style="font-size: 14px; color: #5F5E5A">Usage in all</div><div style="font-size: 24px; font-weight: 700; margin-top: 4px">{{u.total}}</div><div style="font-size: 13px; color: #5F5E5A">{{u.cover}}</div></div>
+            <div style="border: 1px solid #EFEDE8; border-radius: 10px; padding: 14px"><div style="font-size: 14px; color: #5F5E5A">Per merged pull request</div><div style="font-size: 24px; font-weight: 700; margin-top: 4px">{{u.perMerged}}</div><div style="font-size: 13px; color: #5F5E5A">Usually {{u.perMergedMedian}}</div></div>
+            <div style="border: 1px solid #EFEDE8; border-radius: 10px; padding: 14px"><div style="font-size: 14px; color: #5F5E5A">On work thrown away</div><div style="font-size: 24px; font-weight: 700; margin-top: 4px">{{u.thrown}}</div><div style="font-size: 13px; color: #5F5E5A">{{u.thrownShare}} of usage</div></div>
+            <div style="border: 1px solid #EFEDE8; border-radius: 10px; padding: 14px"><div style="font-size: 14px; color: #5F5E5A">Runs not known</div><div style="font-size: 24px; font-weight: 700; margin-top: 4px">{{u.unknown}}</div><div style="font-size: 13px; color: #5F5E5A">These agents don't report usage</div></div>
+          </div>
+          <p style="margin: 14px 0 0; font-size: 15px"><strong>Budgets:</strong> {{u.budget}}</p>
+
+          <h4 style="margin: 20px 0 0; font-size: 16px">By kind of work</h4>
+          <ul style="list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px">
+            <sc-for list="{{u.kinds}}" as="k" hint-placeholder-count="5">
+              <li style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 15px">
+                <span style="flex: 0 0 240px">{{k.name}}</span>
+                <span aria-hidden="true" style="flex: 1 1 140px; height: 10px; background: #F2F1ED; border-radius: 5px; overflow: hidden"><span style="display: block; height: 100%; width: {{k.width}}; background: #1F6F5C"></span></span>
+                <span style="flex: 0 0 140px; text-align: right">{{k.amount}} · {{k.share}}</span>
+              </li>
+            </sc-for>
+          </ul>
+
+          <h4 style="margin: 20px 0 0; font-size: 16px">Light, standard and strong agents compared</h4>
+          <div tabindex="0" role="region" aria-label="Agents by tier" style="margin-top: 8px; overflow-x: auto">
+            <table style="width: 100%; border-collapse: collapse; font-size: 15px; min-width: 720px">
+              <thead>
+                <tr style="text-align: left; color: #5F5E5A; font-size: 14px">
+                  <th scope="col" style="padding: 10px 12px 10px 0; font-weight: 600">Agent kind</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Tasks taken</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Merged</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Review rounds, average</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Usage per merged</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Usual time to merge</th>
+                  <th scope="col" style="padding: 10px 0 10px 8px; font-weight: 600">Estimates in range</th>
+                </tr>
+              </thead>
+              <tbody>
+                <sc-for list="{{u.tiers}}" as="t" hint-placeholder-count="3">
+                  <tr style="border-top: 1px solid #EFEDE8">
+                    <th scope="row" style="padding: 10px 12px 10px 0; text-align: left; font-weight: 600">{{t.name}}<div style="font-size: 13px; font-weight: 400; color: #5F5E5A">{{t.label}}</div></th>
+                    <td style="padding: 10px 8px">{{t.tasks}}</td>
+                    <td style="padding: 10px 8px">{{t.merged}}</td>
+                    <td style="padding: 10px 8px">{{t.rounds}}</td>
+                    <td style="padding: 10px 8px">{{t.perMerged}}</td>
+                    <td style="padding: 10px 8px">{{t.ttm}}</td>
+                    <td style="padding: 10px 0 10px 8px">{{t.inRange}}</td>
+                  </tr>
+                </sc-for>
+              </tbody>
+            </table>
+          </div>
+          <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">{{u.tierNote}}</p>
+
+          <h4 style="margin: 20px 0 0; font-size: 16px">Limits reached</h4>
+          <ul style="margin: 8px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 6px">
+            <sc-for list="{{u.limits}}" as="l" hint-placeholder-count="3"><li>{{l.text}}</li></sc-for>
+          </ul>
+          <details style="margin-top: 12px; font-size: 14px; color: #3D3C39"><summary style="cursor: pointer">Details: how usage is counted</summary>
+            <p style="margin: 6px 0 0">One number for comparing and budgets: tokens read × 1, saved to cache × 1.25, re-read from cache × 0.1, written × 5 (the default weights, from the ratios of the agents' list prices; whoever runs the server can set them per kind of agent). This period: {{u.raw}}. Runs that don't report count as "not known", never as 0; budgets count them as the high end of their estimate until a report arrives. Cost in dollars is shown only when an agent reports its own estimate: {{u.cost}}.</p>
+          </details>
+        </sc-if>
+      </section>
+
+      <section aria-labelledby="agents" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="agents" style="margin: 0; font-size: 18px">Agents</h3>
+        <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">One row per agent name. Runs Mergepace started count as the same agent.</p>
+        <sc-if value="{{noData}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 10px 0 0; font-size: 15px">No agent has asked for work since counting started. Agents show here after their first request.</p>
+        </sc-if>
+        <sc-if value="{{hasData}}" hint-placeholder-val="{{ true }}">
+          <div tabindex="0" role="region" aria-label="Agents" style="margin-top: 12px; overflow-x: auto">
+            <table style="width: 100%; border-collapse: collapse; font-size: 15px; min-width: 1060px">
+              <thead>
+                <tr style="text-align: left; color: #5F5E5A; font-size: 14px">
+                  <th scope="col" style="padding: 10px 12px 10px 0; font-weight: 600">Agent</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Tasks taken</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Pull requests</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Merged</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Changes asked, average</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Usual time to merge</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Runs</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Did nothing</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Given back</th>
+                  <th scope="col" style="padding: 10px 8px; font-weight: 600">Usage</th>
+                  <th scope="col" style="padding: 10px 0 10px 8px; font-weight: 600">Reviews</th>
+                </tr>
+              </thead>
+              <tbody>
+                <sc-for list="{{agents}}" as="a" hint-placeholder-count="4">
+                  <tr style="border-top: 1px solid #EFEDE8">
+                    <th scope="row" style="padding: 10px 12px 10px 0; text-align: left; font-weight: 600">{{a.name}}<div style="font-size: 13px; font-weight: 400; color: #5F5E5A">{{a.role}}</div></th>
+                    <td style="padding: 10px 8px">{{a.tasks}}</td>
+                    <td style="padding: 10px 8px">{{a.prs}}</td>
+                    <td style="padding: 10px 8px">{{a.merged}}</td>
+                    <td style="padding: 10px 8px">{{a.rounds}}</td>
+                    <td style="padding: 10px 8px">{{a.ttm}}</td>
+                    <td style="padding: 10px 8px">{{a.runs}}</td>
+                    <td style="padding: 10px 8px; font-weight: {{a.idleWeight}}">{{a.idle}}</td>
+                    <td style="padding: 10px 8px">{{a.back}}</td>
+                    <td style="padding: 10px 8px">{{a.usage}}</td>
+                    <td style="padding: 10px 0 10px 8px">{{a.reviews}}</td>
+                  </tr>
+                </sc-for>
+              </tbody>
+            </table>
+          </div>
+          <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">"—" means it doesn't apply: reviewers don't take tasks, builders don't review. Reviews counts approvals made through Mergepace under the agent's name. Usage is the total (the rows add up to the usage in all above), then per merged pull request or per review; "not known" when the agent doesn't report it.</p>
+          <p style="margin: 6px 0 0; font-size: 15px">Reviews on GitHub (by account, not by agent): {{ghReviews}}.</p>
+        </sc-if>
+      </section>
+      </sc-if>
+
+      <section aria-labelledby="red" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="red" style="margin: 0; font-size: 18px">Tests on main, day by day</h3>
+        <div aria-hidden="true" style="display: flex; gap: 2px; margin-top: 14px; height: 28px">
+          <span style="flex: 30; background: #1F6F5C; border-radius: 4px 0 0 4px"></span><span style="flex: 2; background: repeating-linear-gradient(45deg, #B3261E 0 4px, #FCEBEA 4px 8px)"></span><span style="flex: 40; background: #1F6F5C"></span><span style="flex: 3; background: repeating-linear-gradient(45deg, #B3261E 0 4px, #FCEBEA 4px 8px)"></span><span style="flex: 25; background: #1F6F5C; border-radius: 0 4px 4px 0"></span>
+        </div>
+        <div aria-hidden="true" style="display: flex; justify-content: space-between; font-size: 13px; color: #5F5E5A; margin-top: 6px"><span>Sat 24</span><span>Mon 26</span><span>Wed 28</span><span>Fri 30</span><span>Sat 31</span></div>
+        <div aria-hidden="true" style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 14px"><span><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: #1F6F5C; vertical-align: -1px"></span> Passing</span><span><span style="display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: repeating-linear-gradient(45deg, #B3261E 0 3px, #FCEBEA 3px 6px); vertical-align: -1px"></span> Failing</span></div>
+        <p style="margin: 12px 0 0; font-size: 15px">Failing: [Tue 27, 14:10 to 15:05] and [Thu 29, 09:30 to 10:40].</p>
+      </section>
+
+      <section aria-labelledby="hot" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h3 id="hot" style="margin: 0; font-size: 18px">Files changed by several pull requests at once</h3>
+        <div style="display: flex; flex-direction: column; margin-top: 10px">
+          <div style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 1 1 260px; font-family: 'JetBrains Mono', monospace; font-size: 14px">[path/to/file]</span><span style="color: #5F5E5A">[N] at once</span></div>
+          <div style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 1 1 260px; font-family: 'JetBrains Mono', monospace; font-size: 14px">[path/to/file]</span><span style="color: #5F5E5A">[N] at once</span></div>
+        </div>
+      </section>
+
+      <section aria-labelledby="all" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+          <h3 id="all" style="margin: 0; font-size: 18px; flex: 1">Everything that happened</h3>
+          <div role="group" aria-label="Show" style="display: flex; flex-wrap: wrap; gap: 6px">
+            <button type="button" aria-pressed="true" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #1F6F5C; background: #E6F2EE; color: #1F6F5C">✓ Everything</button>
+            <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Merged</button>
+            <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Problems</button>
+            <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Reviews</button>
+            <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Tasks taken</button>
+          </div>
+        </div>
+        <ol style="list-style: none; margin: 10px 0 0; padding: 0">
+          <li style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 120px; color: #5F5E5A">Sat 16:41</span><span style="flex: 1 1 300px">The builder took <a href="https://github.com/mergepace/mergepace/issues/12">#12</a></span></li>
+          <li style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 120px; color: #5F5E5A">Sat 15:39</span><span style="flex: 1 1 300px"><a href="https://github.com/mergepace/mergepace/pull/27">#27</a> merged after the reviewer approved it</span></li>
+          <li style="display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 120px; color: #5F5E5A">Sat 15:31</span><span style="flex: 1 1 300px">The reviewer approved <a href="https://github.com/mergepace/mergepace/pull/27">#27</a></span></li>
+        </ol>
+        <button type="button" style="margin-top: 8px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Show older</button>
+      </section>
+    </sc-if>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["ready","reading","failed","no_data_yet","few_days","nothing_to_suggest","no_check","events_lost","no_database","no_usage_reports","budget_held"],"default":"ready","section":"Example state"},"$preview":{"width":1280,"height":3000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st = this.props.state ?? 'ready';
+    const noReports = st === 'no_usage_reports' || st === 'no_data_yet', budgetHeld = st === 'budget_held';
+    const noData = st === 'no_data_yet', few = st === 'few_days', none = st === 'nothing_to_suggest', noCheck = st === 'no_check', lost = st === 'events_lost', noDb = st === 'no_database';
+    const tone = { red: { bg: '#FCEBEA', fg: '#8C1D18' }, amber: { bg: '#FDF3E1', fg: '#6B4600' }, grey: { bg: '#F2F1ED', fg: '#5F5E5A' } };
+    const dur = (m) => m < 120 ? m + ' min' : (m / 60).toFixed(1) + ' h';
+    const scale = few ? 0.3 : 1;
+
+    // Parts for mergepace/mergepace over the period: [name, minutes in all, pull requests that had the part].
+    const raw = [
+      ['Waiting for the reviewer agent', 480, 12], ['Waiting for tests', 216, 18], ['Fixing after changes were asked', 150, 4],
+      ['Waiting for a free task', 96, 3], ['Approved, waiting to be merged', 60, 6], ['Waiting for an agent', 36, 5],
+      ['Fixing failed tests', 18, 2], ['Waiting for people to approve', 0, 0], ['Held by the rules', 0, 0]
+    ].map(([n, m, c]) => [n, Math.round(m * scale), few ? Math.max(Math.round(c * 0.3), m ? 1 : 0) : c]);
+    if (noCheck) {
+      raw.splice(0, raw.length, ['Waiting for a free task', 96, 3], ['Waiting for an agent', 36, 5]);
+    }
+    const total = raw.reduce((a, [, m]) => a + m, 0);
+    const parts = raw.map(([name, m, c], i) => ({
+      name, hours: m ? dur(m) : '—', prs: String(c), avg: c ? dur(Math.round(m / c)) : '—',
+      share: Math.round(100 * m / total) + '%', width: Math.round(100 * m / raw[0][1]) + '%', weight: i === 0 ? 700 : 400
+    }));
+
+    const S = (kind, t, text, numbers, why, link, linkLabel, href) => Object.assign({ kind, text, numbers, why, link, linkLabel, href, hasLink: !!link }, tone[t]);
+    const sugAll = [
+      S('Alert', 'red',
+        'A run used about 1.4M tokens, more than 3 times the high end of its estimate (about 420k): check builder-b’s last run on #47.',
+        'builder-b, run s-91d2, Sat 10:05 to 12:40: about 1.4M tokens (read 60k, written 38k, re-read 9.1M). #47 was estimated at about 250k (usually 150k to 420k, from 9 similar tasks).',
+        'Shown when one run goes over its limit, over 3 times the high end of its estimate, or over 3 hours. It goes away 24 hours later.',
+        'See everything that happened', 'See everything that happened in mergepace/mergepace', '#all'),
+      S('Biggest wait', 'amber',
+        'Reviews wait 40 min on average and the reviewer runs about every 60 min: let Mergepace start it when a pull request is ready, or run it every 30 min.',
+        'Pull requests waited for the reviewer agent 12 times: 8.0 h in all, longest 2.1 h (#41). The reviewer ran 26 times, about every 60 min. Mergepace doesn’t start it yet.',
+        'Shown when at least 5 pull requests waited for the reviewer agent and the average wait is 30 min or more.',
+        'Open Agents: start the reviewer', 'Open Agents: start the reviewer, for mergepace/mergepace', 'Connect.dc.html#start-reviewer'),
+      S('Waiting on one task', 'amber',
+        '3 tasks waited on #44 for 5.5 h in total: get #44 done first.',
+        '#46 waited 2.4 h, #47 waited 1.9 h, #49 waited 1.2 h; each changes internal/lease/**, which #44’s pull request changes.',
+        'Shown when at least 3 tasks waited on the same task or pull request in the period.',
+        'Open #44 on GitHub ↗', 'Open #44 on GitHub ↗, the issue other tasks waited on', 'https://github.com/mergepace/mergepace/issues/44'),
+      S('Tests', 'grey',
+        'Tests take 12 min and 9 of 30 runs were stopped by a newer push: add Mergepace’s light first step, so replaced commits skip the slow tests. Keep your required tests reporting a result.',
+        '18 commits got test results; usual wait 12 min, slowest 26 min. 9 of 30 test runs were stopped by a newer push, they had run up to 71 minutes.',
+        'Shown when at least 10 commits got test results, the usual wait is 10 min or more, and 20% or more of test runs were stopped by a newer push.',
+        'How to add the light first step ↗', 'How to add the light first step ↗, in Mergepace’s docs', 'https://github.com/mergepace/mergepace/blob/main/docs/ci.md'),
+      S('Fixing', 'grey',
+        '4 of 10 pull requests needed changes after review (2.5 h of fixing): add what the reviewer usually asks for to what agents are told with each task.',
+        '10 pull requests were reviewed; 4 had changes asked (#27 twice). Fixing took 2.5 h in all.',
+        'Shown when at least 5 pull requests were reviewed and 40% or more had changes asked.',
+        'Open Rules: what agents are told', 'Open Rules: what agents are told, for mergepace/mergepace', 'Rules.dc.html#instructions'),
+      S('Files', 'grey',
+        'go.sum was changed by 4 pull requests at once: put dependency updates in one task.',
+        '5 pull requests changed go.sum; up to 4 were open at once, 2.6 on average. 1 task waited 40 min for it.',
+        'Shown when a file was changed by 4 or more open pull requests at once, or 3 or more tasks waited for it. go.sum is written by the package manager, so the advice is to put those updates together.',
+        'See the files', 'See the files changed by several pull requests at once', '#hot'),
+      S('Usage', 'grey',
+        'Reviews used 42% of usage, about 125k tokens each: tell the reviewer to read only the changed files and their tests.',
+        'Reviews: about 1.9M of 4.5M tokens, 15 reviews of 10 pull requests (1.5 each on average). 4 pull requests needed changes, #27 twice.',
+        'Shown when at least 5 pull requests were reviewed, usage is known for 70% of runs or more, and reviews are 40% or more of usage. With fewer than 2 reviews per pull request on average, the advice is about what the reviewer reads.',
+        'Open Agents: add agents', 'Open Agents: add agents, for mergepace/mergepace', 'Connect.dc.html#add-agents'),
+      S('Usage', 'grey',
+        '12 light tasks ran on the strong launcher (no light launcher works). Light tasks here use about 90k tokens each on it: add a light launcher.',
+        '12 light tasks (docs and small fixes) in 7 days, all started on “builder-strong”. They merged 11 of 12, with 0.2 review rounds on average.',
+        'Shown when at least 5 tasks of one kind ran on a stronger launcher because none of their kind worked. Risky tasks never go to a weaker one.',
+        'Open Agents: add a light launcher', 'Open Agents: add a light launcher, for mergepace/mergepace', 'Connect.dc.html#start-builder'),
+      S('Runs that did nothing', 'grey',
+        'builder-b took no task in 6 of 8 runs today: there were no ready tasks. Add more ready tasks, or pause one builder.',
+        'Last 24 hours: 8 runs, 6 got "no ready task", 2 took a task. builder-a took a task in 5 of 5 runs.',
+        'Shown when one agent had at least 4 runs in the last 24 hours and half or more did nothing. Always the last 24 hours, whatever the period.',
+        'Open Agents: builder-b', 'Open Agents: builder-b, for mergepace/mergepace', 'Connect.dc.html#yours')
+    ];
+    // Without the check, only the rules that don't read the parts after opening are shown.
+    const sugsAll = noReports ? sugAll.filter((x) => x.kind !== 'Usage' && x.kind !== 'Alert') : sugAll;
+    const sugs = (noData || few || none || noDb) ? [] : noCheck ? sugsAll.filter((x) => ['Alert', 'Waiting on one task', 'Files', 'Runs that did nothing'].includes(x.kind)) : sugsAll;
+
+    const A = (name, role, tasks, prs, merged, rounds, ttm, runs, idle, back, reviews, warn, usage) => ({ name, role, tasks, prs, merged, rounds, ttm, runs, idle, back, reviews, idleWeight: warn ? 700 : 400, usage: noReports ? 'not known' : usage });
+    const agents = few ? [
+      A('builder-a', 'Builder · started by Mergepace', '3', '3', '3', '0.3', '14 min', '4', '1 of 4', '0', '—', false, '480k · about 150k per merged'),
+      A('reviewer', 'Reviewer · runs every 60 min', '—', '—', '—', '—', '—', '8', '5 of 8', '—', '3 approved', false, '420k · about 120k per review')
+    ] : [
+      A('builder-a', 'Builder · started by Mergepace', '14', '13', '12', '0.4', '11 min', '12', '1 of 12', '1 (ran out of time)', '—', false, '1.1M · about 90k per merged'),
+      A('builder-b', 'Builder · started by Mergepace', '7', '6', '5', '0.6', '19 min', '18', '11 of 18', '1 (given back)', '—', true, '1.4M · about 280k per merged'),
+      A('reviewer', 'Reviewer · runs every 60 min', '—', '—', '—', '—', '—', '26', '9 of 26', '—', '14 approved', false, '2.0M · about 125k per review'),
+      A('octo-owner', 'Not through Mergepace (GitHub account)', '—', '2', '2', '0', '35 min', '—', '—', '—', '—', false, 'not known')
+    ];
+
+    return {
+      ready: st !== 'reading' && st !== 'failed', loading: st === 'reading', failed: st === 'failed',
+      noData, hasData: !noData, fewDays: few, noCheck, lost, noDb, hasDb: !noDb,
+      updated: noData ? 'just now' : '4 min ago', byPeople: noData ? '0 merged' : '2 merged',
+      merged: noData ? '19' : few ? '3' : '21', ttm: few ? '14 min' : '12 min', ttm90: few ? '1.1 h' : '1.9 h',
+      stopped: few ? '3' : '9', stoppedMin: few ? '22' : '71', clashes: few ? '2' : '7',
+      sugs, sugNone: none, sugTooFew: noData || few,
+      tooFewText: 'Not enough yet: suggestions need at least 5 pull requests from agents in this repository. So far: ' + (noData ? '0' : '3') + '.',
+      sugCount: sugs.length ? sugs.length + ', problems first' : '',
+      sinkName: noCheck ? 'waiting for a free task' : 'the reviewer agent', sinkText: dur(raw[0][1]) + ', ' + parts[0].share + ' of all waiting, ' + parts[0].avg + ' on average each time.', notKnown: noCheck,
+      parts, waitTotal: dur(total), workTotal: dur(Math.round(540 * scale)),
+      slow: [
+        { pr: '#41', url: 'https://github.com/mergepace/mergepace/pull/41', agent: 'builder-b', total: '4.3 h from task ready to merged', parts: 'Waiting for a free task 1.2 h · Agent working 40 min · Tests 14 min · Reviewer agent 2.1 h · Approved, waiting to be merged 8 min' },
+        { pr: '#27', url: 'https://github.com/mergepace/mergepace/pull/27', agent: 'builder-a', total: '3.6 h', parts: 'Agent working 35 min · Tests 38 min · Changes asked twice, fixing 1.4 h · Reviewer agent 52 min · Approved, waiting to be merged 3 min' },
+        { pr: '#38', url: 'https://github.com/mergepace/mergepace/pull/38', agent: 'builder-a', total: '2.9 h', parts: 'Waiting for an agent 36 min · Agent working 50 min · Tests 12 min · Reviewer agent 1.3 h · Approved, waiting to be merged 4 min' }
+      ],
+      waste: (few ? [
+        'Runs that did nothing: 6 of 12 (reviewer 5, builder-a 1). Runs that never checked in: 0.',
+        'Tasks taken that ended without a pull request: 0 of 3.',
+        'Test runs stopped by a newer push: 3; they had run up to 22 minutes.',
+        'Pull requests redone: 0. Merges that broke main: 0.',
+        'Usage on work thrown away: about 90k tokens (10%), on runs that did nothing.'
+      ] : [
+        'Runs that did nothing: 21 of 56 (builder-b 11, reviewer 9, builder-a 1). Runs that never checked in: 0.',
+        'Tasks taken that ended without a pull request: 2 of 21 (1 given back, 1 ran out of time).',
+        'Test runs stopped by a newer push: 9 of 30; they had run up to 71 minutes.',
+        'Pull requests redone: 1 (#33 closed, then #35 for the same task). Time on pull requests closed without merging: 1.1 h.',
+        'Merges that broke main: 0.',
+        'Usage on work thrown away: about 0.9M tokens (20%): 0.4M on runs that did nothing, 0.3M on #33 (closed, redone as #35), 0.2M on tasks given back.'
+      ]).filter((t) => !(noReports && t.startsWith('Usage'))).map((text) => ({ text })),
+      noReports, hasReports: !noReports, budgetHeld,
+      u: few ? {
+        total: 'about 0.9M tokens', cover: 'from 10 of 12 runs; 2 not known', perMerged: 'about 270k', perMergedMedian: 'about 240k', thrown: 'about 90k', thrownShare: '10%', unknown: '2 of 12',
+        budget: 'Each week, organization mergepace: about 0.9M of 5M used (18%). Every 5 hours: about 0.3M of 1.5M used.',
+        kinds: [['Building', 450], ['Reviewing', 360], ['Runs that did nothing', 90]].map(([name, k]) => ({ name, amount: k + 'k', share: Math.round(100 * k / 900) + '%', width: Math.round(100 * k / 450) + '%' })),
+        tiers: [{ name: 'Standard', label: 'For most tasks', tasks: '3', merged: '3', rounds: '0.3', perMerged: 'about 270k', ttm: '14 min', inRange: '2 of 3' }],
+        tierNote: 'Only standard agents ran in this period.',
+        limits: [{ text: 'Nothing held back by limits in this period.' }],
+        raw: 'read 41k, written 18k, re-read 5.2M, saved to cache 220k', cost: 'about $3.10 from 10 runs (the agents’ own estimate)'
+      } : {
+        total: 'about 4.5M tokens', cover: 'from 52 of 60 runs; 8 not known', perMerged: 'about 210k', perMergedMedian: 'about 150k', thrown: 'about 0.9M', thrownShare: '20%', unknown: '8 of 60',
+        budget: budgetHeld ? 'Every 5 hours, organization mergepace: about 1.5M of 1.5M used (on hold, starts again about 14:20). Each week: about 4.1M of 5M (82%); at this pace it runs out Sun 18:00 (it resets Mon 09:00).' : 'Each week, organization mergepace: about 4.1M of 5M used (82%) since Mon 09:00; at this pace it runs out Sun 18:00 (it resets Mon 09:00). Every 5 hours: about 0.8M of 1.5M used. Set aside for work in progress: about 300k.',
+        kinds: [['Building', 1650], ['Reviewing', 1900], ['Fixing after review', 450], ['Runs that did nothing', 400], ['Merging', 100]].map(([name, k]) => ({ name, amount: (k >= 1000 ? (k / 1000).toFixed(1) + 'M' : k + 'k'), share: Math.round(100 * k / 4500) + '%', width: Math.round(100 * k / 1900) + '%' })),
+        tiers: [
+          { name: 'Light', label: 'For small, low-risk tasks', tasks: '12', merged: '11', rounds: '0.2', perMerged: 'about 90k', ttm: '9 min', inRange: '9 of 11' },
+          { name: 'Standard', label: 'For most tasks', tasks: '7', merged: '5', rounds: '0.6', perMerged: 'about 390k', ttm: '19 min', inRange: '3 of 5' },
+          { name: 'Strong', label: 'For big or risky tasks', tasks: '2', merged: '1', rounds: '1.0', perMerged: 'about 660k', ttm: '1.2 h', inRange: '1 of 1' }
+        ],
+        tierNote: 'Usage per merged counts building and reviews of merged pull requests, as the number above (work thrown away is apart); merged pull requests of the three kinds add up to it. Light tasks ran on the strong launcher (no light launcher works), so their numbers show the strong agent doing light work. Estimates were in range for 13 of 17 tasks; actual usage was 1.3 times the estimate on average.',
+        limits: [
+          { text: 'Usage budget: starts held 3 times (Thu 10:00 to 12:00 UTC), the 5-hour budget was used up.' },
+          { text: 'Hourly fire limit: 0. Plan limits reported by agents: 1 (Thu 11:40, 5-hour window at 96%).' },
+          { text: 'Runs stopped by their limit: 1 (builder-b, 180 min). Tasks set aside after 3 review rounds: 0.' }
+        ],
+        raw: 'read 230k, written 160k, re-read 21M, saved to cache 1.1M', cost: 'about $19.40 from 44 runs (the agents’ own estimate)'
+      },
+      agents, ghReviews: few ? 'octo-owner 1 changes asked' : 'octo-owner 4 changes asked, 2 approved'
+    };
+  }
+}
+</script>
+</body>
+</html>

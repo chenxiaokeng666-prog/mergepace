@@ -1,0 +1,230 @@
+package web
+
+import (
+	"context"
+	"html"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/agents"
+	"github.com/mergepace/mergepace/internal/dispatch"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/stuck"
+)
+
+// #2911: a reviewer launcher that runs as no one, whose reviewer runs get
+// no approval key for that reason only, says so on its row with "Use my
+// account for the reviewer launchers"; one that runs as someone and one
+// that starts no reviewers don't; after the press, the line goes.
+func TestAgentsLauncherRowNoApprovalKey(t *testing.T) {
+	t.Parallel()
+	site, _, _, browser, _ := runsAsSite(t)
+	const action = `action="/r/acme/app/setup/reviewers-run-as-me"`
+	_, body := get(t, browser, site.URL+"/r/acme/app/team")
+	page := html.UnescapeString(body)
+	if n := strings.Count(page, noKeyRunsAsText); n != 1 {
+		t.Fatalf("the no-key line shows %d times, want once (l-1's row)\n%s", n, body)
+	}
+	if n := strings.Count(body, action); n != 1 {
+		t.Fatalf("%d one-click fixes, want one on l-1's row", n)
+	}
+	// On l-1's row: after its name, before the next launcher's.
+	_, row, _ := strings.Cut(page, `value="l-1"`)
+	if i := strings.Index(row, `value="l-2"`); i >= 0 {
+		row = row[:i]
+	}
+	_, before, _ := strings.Cut(page, "ID l-1")
+	if !strings.Contains(row, "Use my account for the reviewer launchers") || !strings.Contains(before, noKeyRunsAsText) {
+		t.Errorf("the line or the button isn't on l-1's row")
+	}
+
+	if code, _ := postPage(t, browser, site.URL, "/r/acme/app/setup/reviewers-run-as-me", nil); code != http.StatusOK {
+		t.Fatalf("the press: %d", code)
+	}
+	_, body = get(t, browser, site.URL+"/r/acme/app/team")
+	if strings.Contains(html.UnescapeString(body), noKeyRunsAsText) || strings.Contains(body, action) {
+		t.Error("the line stays once the launcher runs as the admin")
+	}
+}
+
+// #2911: an admin pauses and resumes one launcher from its row: the row
+// then says it is paused and offers Resume; the resume clears its kept
+// "same account" hold, so it starts again at once. A launcher held by a
+// paused agent isn't resumed there; write access isn't enough, and a key
+// can't use the page address.
+func TestAgentsLauncherPauseResume(t *testing.T) {
+	t.Parallel()
+	site, app, _, browser, set := runsAsSite(t)
+	var kicked []string
+	app.Launch.Kick = func(repo string) { kicked = append(kicked, repo) }
+	pause := func(path, id string) (int, string) {
+		t.Helper()
+		return postPage(t, browser, site.URL, path, url.Values{"launcher": {id}})
+	}
+	paused := func(id string) bool {
+		t.Helper()
+		l, _, err := app.findLauncher(context.Background(), "acme/app", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Paused
+	}
+
+	if code, _ := pause("/r/acme/app/agents/launcher-pause", "l-9"); code != http.StatusNotFound {
+		t.Fatalf("unknown launcher: %d", code)
+	}
+	if code, _ := pause("/r/acme/app/agents/launcher-pause", "l-3"); code != http.StatusSeeOther || !paused("l-3") {
+		t.Fatalf("pause: %d, paused %v", code, paused("l-3"))
+	}
+	if !slices.ContainsFunc(app.Events.Recent("acme/app", 50), func(e events.Event) bool {
+		return e.Kind == events.LauncherPaused && e.Launcher == "l-3" && e.Agent == "octo"
+	}) {
+		t.Error("the pause isn't recorded with who pressed")
+	}
+	_, body := get(t, browser, site.URL+"/r/acme/app/team?launcher=paused")
+	page := html.UnescapeString(body)
+	for _, w := range []string{launcherPausedNotice, launcherPausedText, `aria-label="Resume l-3"`, `action="/r/acme/app/agents/launcher-resume"`} {
+		if !strings.Contains(page, w) {
+			t.Errorf("page lacks %q", w)
+		}
+	}
+
+	// A kept "same account" hold of the launcher goes with the resume.
+	app.sameAccount.mu.Lock()
+	app.sameAccount.init()
+	app.sameAccount.reads.Put("acme/app", sameAccountRead{held: map[string]dispatch.CantApprove{"l-3": dispatch.CantApproveSameAccount}, at: time.Now()})
+	app.sameAccount.mu.Unlock()
+	if code, _ := pause("/r/acme/app/agents/launcher-resume", "l-3"); code != http.StatusSeeOther || paused("l-3") {
+		t.Fatalf("resume: %d, paused %v", code, paused("l-3"))
+	}
+	// Background work may read the holds again after the resume and keep
+	// that fresh answer: only the old hold of l-3 must be gone.
+	app.sameAccount.mu.Lock()
+	read, ok := app.sameAccount.reads.Get("acme/app")
+	app.sameAccount.mu.Unlock()
+	_, kept := read.held["l-3"]
+	kept = ok && kept
+	if kept || !slices.Contains(kicked, "acme/app") {
+		t.Errorf("after the resume: hold kept %v, dispatcher kicked %v", kept, kicked)
+	}
+
+	// Held by a paused agent: Resume on the agent's row resumes it.
+	if _, _, err := app.Settings.Update("acme/app", func(st *settings.Settings) {
+		st.PauseAgentWith("builder-1", "octo", time.Now(), "", "l-3")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := pause("/r/acme/app/agents/launcher-pause", "l-3"); code != http.StatusSeeOther || !paused("l-3") {
+		t.Fatalf("pause again: %d", code)
+	}
+	if code, body := pause("/r/acme/app/agents/launcher-resume", "l-3"); code != http.StatusConflict || !strings.Contains(body, "the agent builder-1 is paused") || !paused("l-3") {
+		t.Fatalf("resume under a paused agent: %d %q, paused %v", code, body, paused("l-3"))
+	}
+
+	// Write access only: refused, nothing changes.
+	set("write")
+	if code, _ := pause("/r/acme/app/agents/launcher-pause", "l-1"); code != http.StatusForbidden || paused("l-1") {
+		t.Fatalf("write access: %d, paused %v", code, paused("l-1"))
+	}
+	// A key on the page address.
+	req, _ := http.NewRequest(http.MethodPost, site.URL+"/r/acme/app/agents/launcher-pause", strings.NewReader("launcher=l-1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer x")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized) || paused("l-1") {
+		t.Fatalf("a key: %d, paused %v", resp.StatusCode, paused("l-1"))
+	}
+}
+
+// A claim whose agent went quiet reads the same in Stuck now, Working now
+// and on Agents: "quiet for 1 h 5 min", and Agents doesn't show it as plain
+// Working.
+func TestQuietClaimReadsTheSameEverywhere(t *testing.T) {
+	t.Parallel()
+
+	app, _, _ := launcherServer(t)
+	const repo = "acme/app"
+	ctx := context.Background()
+	now := app.Now()
+	if _, err := app.Router.Leases.Grant(repo, "octo/builder-a", "#9", []string{"a.go"}, 2*time.Hour, now.Add(-65*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SeenAgents.Store.NoteAgent(ctx, repo, agents.Agent{Name: "octo/builder-a", Via: agents.ViaStart, FirstSeen: now.Add(-2 * time.Hour), LastSeen: now.Add(-65 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "quiet for 1 h 5 min"
+
+	var stuckWhy string
+	for _, it := range app.stuckNow(ctx, repo, route.Status{}, nil) {
+		if it.Kind == stuck.ClaimQuiet {
+			stuckWhy = it.Why
+		}
+	}
+	if !strings.Contains(stuckWhy, want) || strings.Contains(stuckWhy, "(#") {
+		t.Errorf("Stuck now says %q, want it to say %q", stuckWhy, want)
+	}
+	active := app.Router.Leases.Active(repo, now)
+	if len(active) != 1 {
+		t.Fatalf("%d claims, want 1", len(active))
+	}
+	if got := quietText(active[0].LastNews(), now); got != want {
+		t.Errorf("Working now says %q, want %q", got, want)
+	}
+	rows, err := app.agentStatuses(repo, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != statusQuiet || !strings.Contains(rows[0].Detail, want) {
+		t.Errorf("Agents shows %+v, want Quiet with %q", rows, want)
+	}
+}
+
+// #4311: with launchers but no agent that has called in, "Agents by role"
+// still shows the empty hint and the missing role's Add (launchers aren't
+// agents), and the "Start it on GitHub events" steps say what the
+// same-account reviewer loses.
+func TestAgentsByRoleEmptyWithOnlyLaunchers(t *testing.T) {
+	t.Parallel()
+	app, _, _ := launcherServer(t)
+	var out strings.Builder
+	d := pageData{Repo: "acme/app", Tab: tabAgents, APIOn: true, CanWrite: true,
+		AgentRows: []agentRow{{Name: "l-1", Status: statusQuiet, IsLauncher: true}}}
+	d.Add.Roles = []roleNeed{{Role: "builder", Need: 2, Short: 2}}
+	if err := app.pageTemplates("agents").ExecuteTemplate(&out, "yours", d); err != nil {
+		t.Fatal(err)
+	}
+	body := html.UnescapeString(out.String())
+	for _, want := range []string{"No agent has asked for work yet.", "none working; 2 more would help · 2 missing", "Add a builder"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("only launchers: Agents by role lacks %q\n%s", want, body)
+		}
+	}
+	if d.HasAgents() {
+		t.Error("a launcher counts as an agent")
+	}
+	d.AgentRows = append(d.AgentRows, agentRow{Name: "octo/b", Status: statusQuiet})
+	if !d.HasAgents() {
+		t.Error("a real agent doesn't count")
+	}
+}
+
+// #4311: the steps for starting from GitHub events warn that a builder and
+// a reviewer on one account stop the reviewer's approvals counting.
+func TestGitHubEventsStepsWarnSameAccountReviewer(t *testing.T) {
+	t.Parallel()
+	site, _, _, browser, _ := runsAsSite(t)
+	_, body := get(t, browser, site.URL+"/r/acme/app/team")
+	if !strings.Contains(html.UnescapeString(body), "the reviewer's approvals stop counting once the builder claims a task. Give the reviewer its own access key") {
+		t.Error("the GitHub events steps lack the same-account reviewer hint")
+	}
+}

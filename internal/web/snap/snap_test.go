@@ -1,0 +1,170 @@
+package snap
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeHost is the server the cache runs on, with a clock the test sets.
+type fakeHost struct{ now *time.Time }
+
+func (f fakeHost) Now() time.Time      { return *f.now }
+func (fakeHost) Log() *slog.Logger     { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func (fakeHost) Listening(string) bool { return false }
+func (fakeHost) Notify(string)         {}
+func (fakeHost) ByJob(string) bool     { return false }
+func (fakeHost) RegisterJob(string, func(context.Context, string, time.Time) (time.Time, error)) error {
+	return nil
+}
+func (fakeHost) WakeJob(context.Context, string, string) error { return nil }
+func (fakeHost) AsPerson(ctx context.Context, _ *http.Request, _ string) context.Context {
+	return ctx
+}
+
+// copyOf is one server copy with a test page whose reads wait for release
+// and count in reads.
+type copyOf struct {
+	h       fakeHost
+	page    *Page[fakeHost, string]
+	cache   *Cache[string]
+	reads   atomic.Int64
+	release chan struct{}
+}
+
+func newCopy(t *testing.T, name string, st Store, now *time.Time) *copyOf {
+	t.Helper()
+	c := &copyOf{h: fakeHost{now}, cache: &Cache[string]{Store: st}, release: make(chan struct{})}
+	c.page = &Page[fakeHost, string]{
+		Name: name, Job: "test-" + name,
+		Fresh: 5 * time.Minute, MaxAge: 10 * time.Minute, Timeout: time.Minute, Coalesce: 10 * time.Second,
+		Cache: func(fakeHost) *Cache[string] { return c.cache },
+		Read: func(_ fakeHost, ctx context.Context, _ string) (string, bool) {
+			c.reads.Add(1)
+			select {
+			case <-c.release:
+			case <-ctx.Done():
+			}
+			return name + " read", false
+		},
+		Keep:   func(d string) bool { return d != "failed" },
+		Encode: func(d string) ([]byte, error) { return []byte(d), nil },
+		Decode: func(b []byte) (string, error) {
+			if string(b) == "garbage" {
+				return "", errors.New("another shape")
+			}
+			return string(b), nil
+		},
+	}
+	t.Cleanup(func() {
+		select {
+		case <-c.release:
+		default:
+			close(c.release)
+		}
+		c.cache.WG.Wait()
+	})
+	return c
+}
+
+func (c *copyOf) started() int {
+	c.cache.Mu.Lock()
+	defer c.cache.Mu.Unlock()
+	return c.cache.Reads
+}
+
+// A new copy with saved data answers from it at once and starts one read
+// behind it.
+func TestNewCopyAnswersFromSaved(t *testing.T) {
+	t.Parallel()
+	st := &MemoryStore{}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	if err := st.SavePageSnap(context.Background(), "acme/app", "home", []byte("saved"), now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	c := newCopy(t, "home", st, &now)
+	res, ok := c.page.Entry(c.h, nil, "acme/app")
+	if !ok || res.D != "saved" || !res.Saved {
+		t.Fatalf("got %+v, %v, want the saved data", res, ok)
+	}
+	if n := c.started(); n != 0 {
+		t.Fatalf("%d reads for fresh saved data, want 0", n)
+	}
+}
+
+// readsOnce checks that a visit to page finds nothing usable saved and starts
+// exactly one read.
+func readsOnce(t *testing.T, page, savedPage, saved string) {
+	t.Helper()
+	st := &MemoryStore{}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	st.SavePageSnap(context.Background(), "acme/app", savedPage, []byte(saved), now)
+	c := newCopy(t, page, st, &now)
+	if res, ok := c.page.Entry(c.h, nil, "acme/app"); ok {
+		t.Fatalf("showed %+v", res)
+	}
+	if n := c.started(); n != 1 {
+		t.Fatalf("%d reads, want 1", n)
+	}
+}
+
+// Each page reads only its own saved rows.
+func TestPagesKeptApart(t *testing.T) {
+	t.Parallel()
+	readsOnce(t, "team", "today", "cards")
+}
+
+// A save never replaces newer data, and a failed or unreadable read is
+// never saved.
+func TestSaveKeepsNewer(t *testing.T) {
+	t.Parallel()
+	st := &MemoryStore{}
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	a := newCopy(t, "rules", st, &now)
+	b := newCopy(t, "rules", st, &now)
+	b.page.Save(b.h, "acme/app", "newer", false, now.Add(time.Minute))
+	a.page.Save(a.h, "acme/app", "older", false, now)
+	a.page.Save(a.h, "acme/app", "failed", false, now.Add(2*time.Minute))
+	a.page.Save(a.h, "acme/app", "unreadable", true, now.Add(3*time.Minute))
+	data, at, _, _ := st.PageSnap(context.Background(), "ACME/app", "rules")
+	if string(data) != "newer" || !at.Equal(now.Add(time.Minute)) {
+		t.Fatalf("kept %q at %s, want the newer read", data, at)
+	}
+}
+
+// Saved data that can't be decoded is skipped and one read starts.
+func TestUnusableSavedSkipped(t *testing.T) {
+	t.Parallel()
+	readsOnce(t, "report", "report", "garbage")
+}
+
+// Memory keeps at most MaxRepos repositories, the least recently asked
+// for going first.
+func TestMemoryBounded(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	c := newCopy(t, "home", nil, &now)
+	close(c.release)
+	for i := range MaxRepos + 5 {
+		now = now.Add(time.Second)
+		c.page.Peek(c.h, nil, "acme/r"+strconv.Itoa(i))
+		c.cache.WG.Wait()
+	}
+	c.cache.Mu.Lock()
+	defer c.cache.Mu.Unlock()
+	if n := len(c.cache.M); n > MaxRepos {
+		t.Fatalf("%d repositories kept, want at most %d", n, MaxRepos)
+	}
+	if _, ok := c.cache.M["acme/r0"]; ok {
+		t.Fatal("the least recently asked for was kept")
+	}
+	if _, ok := c.cache.M["acme/r"+strconv.Itoa(MaxRepos+4)]; !ok {
+		t.Fatal("the latest was dropped")
+	}
+}

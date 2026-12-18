@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rules for mergepace/mergepace (proposed)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#fafaf8}
+a{color:#1f6f5c}a:hover{color:#14493d}
+button{font-family:inherit}
+details>summary{cursor:pointer;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1d1d1b; background: #fafaf8; min-height: 100vh; box-sizing: border-box">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid #e4e2dc; background: #ffffff">
+<strong style="font-size: 17px">Mergepace</strong>
+<span style="color: #6b6a66; font-size: 15px">mergepace/mergepace</span>
+<nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto">
+<a href="#" style="padding: 10px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b">Overview</a>
+<a href="#" aria-current="page" style="padding: 10px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b; background: #e9f3f0; font-weight: 600">Rules</a>
+<a href="#" style="padding: 10px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b">Agents</a>
+<a href="#" style="padding: 10px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b">Setup (2)</a>
+</nav>
+<div style="display: flex; align-items: center; gap: 8px">
+<a href="#" aria-label="Notifications: 5 need you" style="min-width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; text-decoration: none; color: #1d1d1b; gap: 4px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span style="font-size: 13px; font-weight: 600">5</span></a>
+<a href="#" aria-label="Account menu: Help, Report a problem, Account, Sign out" style="width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: #f1efe9; color: #1d1d1b; text-decoration: none; font-weight: 600">S</a>
+</div>
+</header>
+
+<main style="max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; display: flex; flex-direction: column; gap: 24px">
+
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 700">Rules</h1>
+<a href="#history" style="font-size: 15px">Recent changes</a>
+</div>
+
+<section aria-labelledby="now-title" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+<h2 id="now-title" style="margin: 0; font-size: 19px">What's on now</h2>
+<span style="font-size: 14px; color: #1f6f5c; background: #e9f3f0; padding: 4px 10px; border-radius: 999px">✓ Agents take tasks and merge</span>
+</div>
+<p style="margin: 0; font-size: 16px; line-height: 1.5">A pull request merges when its tests pass and:</p>
+<ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden">
+<sc-for list="{{rules}}" as="r" hint-placeholder-count="6">
+<li style="display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 12px 16px; border-top: 1px solid #efede8; font-size: 15px; align-items: center">
+<span>{{r.when}}</span>
+<span style="font-weight: 600; text-align: right">{{r.then}}</span>
+</li>
+</sc-for>
+</ul>
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center">
+<a href="#" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 8px; background: #1f6f5c; color: #ffffff; text-decoration: none; font-weight: 600">Change who may merge</a>
+<a href="#" style="font-size: 15px">Edit rule lines in Customize</a>
+<span style="font-size: 14px; color: #6b6a66">Try it on a pull request: <a href="#">check #3021</a></span>
+</div>
+</section>
+
+<section id="limits" aria-labelledby="limits-title" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 20px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 4px; flex: 999 1 320px"><h2 id="limits-title" style="margin: 0; font-size: 17px">How much agents may do</h2>
+<p style="margin: 0; font-size: 15px; color: #6b6a66">10 at once · 2 reviewers · 1,000 agent starts a day. Set in one place, on Agents.</p></div>
+<a href="#" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #c9c6bd; color: #1d1d1b; text-decoration: none">Change on Agents</a>
+</section>
+
+<section aria-labelledby="who-title" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<h2 id="who-title" style="margin: 0; font-size: 19px">What Mergepace may do</h2>
+<div role="radiogroup" aria-label="What Mergepace may do" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{modes}}" as="m" hint-placeholder-count="3">
+<button type="button" role="radio" aria-checked="{{m.checked}}" onClick="{{m.pick}}" style="{{m.style}}">
+<span style="font-weight: 600; font-size: 16px">{{m.mark}}{{m.name}}</span>
+<span style="font-size: 14px; color: #6b6a66; line-height: 1.4">{{m.text}}</span>
+</button>
+</sc-for>
+</div>
+<sc-if value="{{modeAsking}}" hint-placeholder-val="{{false}}">
+<div role="alert" style="background: #fdf3e1; border: 1px solid #ecd6a8; border-radius: 10px; padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+<span style="flex: 999 1 320px; font-size: 15px; color: #5c3d00"><strong>Looser:</strong> {{modeLooser}} Nothing is saved yet.</span>
+<button type="button" onClick="{{modeConfirm}}" style="min-height: 44px; padding: 0 16px; border-radius: 8px; border: 0; background: #1f6f5c; color: #ffffff; font-weight: 600; cursor: pointer">Use it</button>
+<button type="button" onClick="{{modeCancel}}" style="min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #c9c6bd; background: #ffffff; cursor: pointer">Keep {{modeSavedName}}</button>
+</div>
+</sc-if>
+<p style="margin: 0; font-size: 14px; color: #6b6a66">Agents take tasks, people merge: no agent merges; Mergepace's check still holds people's merges to these rules. Watch only: its check holds nothing. Each choice that lets more through asks first.</p>
+</section>
+
+<section aria-labelledby="more-title" style="display: flex; flex-direction: column; gap: 8px">
+<h2 id="more-title" style="margin: 0 0 4px; font-size: 17px">More settings</h2>
+<sc-for list="{{more}}" as="s" hint-placeholder-count="5">
+<details style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 10px">
+<summary style="padding: 14px 16px; min-height: 20px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 15px"><strong>{{s.name}}</strong><span style="color: #6b6a66">{{s.now}}</span></summary>
+<p style="margin: 0; padding: 0 16px 14px; font-size: 14px; color: #6b6a66">Follows Saving: lowering saves with Undo; anything looser asks first.</p>
+</details>
+</sc-for>
+</section>
+
+<section id="history" aria-labelledby="hist-title" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 20px 24px; display: flex; flex-direction: column; gap: 8px">
+<h2 id="hist-title" style="margin: 0; font-size: 17px">Recent changes</h2>
+<sc-for list="{{history}}" as="h" hint-placeholder-count="2">
+<div style="display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; font-size: 14px; border-top: 1px solid #efede8; padding-top: 8px">
+<span>{{h.what}}</span><span style="display: inline-flex; gap: 12px; align-items: center"><span style="color: #6b6a66">{{h.when}}</span><button type="button" style="min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #c9c6bd; background: #ffffff; cursor: pointer">Restore</button></span>
+</div>
+</sc-for>
+</section>
+
+</main>
+
+<sc-if value="{{toast}}" hint-placeholder-val="{{false}}">
+<div role="status" style="position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #1d1d1b; color: #ffffff; border-radius: 10px; padding: 10px 10px 10px 18px; display: flex; align-items: center; gap: 14px; font-size: 15px; max-width: calc(100% - 32px); box-sizing: border-box">
+<span>{{toastText}}</span>
+<button type="button" onClick="{{undo}}" style="min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #5cc4a6; background: transparent; color: #5cc4a6; font-weight: 600; cursor: pointer">Undo</button>
+</div>
+</sc-if>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1700}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      limits: [
+        { key: 'agents', name: 'Most agents at once', help: 'New tasks stop starting at this many. Also slows down when pull requests pile up.', unit: 'agents', value: 10, saved: 10, min: 1, max: 50, step: 1, source: 'Set here', def: '· server default 8' },
+        { key: 'reviewers', name: 'Reviewers at once', help: 'Reviewer agents on this repository’s pull requests, counted inside agents at once.', unit: 'reviewers', value: 2, saved: 2, min: 1, max: 50, step: 1, source: 'Set here', def: '' },
+        { key: 'starts', name: 'Agent starts a day', help: 'Every start counts: builders, reviewers, planner. Resets 24 h after each start.', unit: 'starts a day', value: 1000, saved: 1000, min: 1, max: 1000, step: 1, source: 'Set here', def: '' },
+        { key: 'merges', name: 'Merges an hour', help: 'Most pull requests Mergepace merges in an hour.', unit: 'an hour', value: '[N]', saved: '[N]', min: 1, max: 60, step: 1, source: 'From server', def: '· locked: only stricter', locked: true }
+      ],
+      asking: null,
+      mode: 'full', pendingMode: null,
+      toast: null,
+      history: [
+        { what: 'octo-owner: Agent starts a day 999 → 1,000 (Agents › How much)', when: 'today, 9:58' },
+        { what: 'octo-owner: Agent starts a day 200 → 1,000 (Agents › How much)', when: 'Thu, 3:02 PM' },
+        { what: 'octo-owner: new rule: sensitive code needs 2 reviewer agents', when: 'Thu, 11:40 AM' }
+      ]
+    };
+  }
+  fmt(l, v) { return (typeof v === 'number' ? v : v) + ' ' + l.unit; }
+  setLimit(i, v) {
+    const limits = this.state.limits.map((x, j) => j === i ? Object.assign({}, x, { value: v }) : x);
+    return limits;
+  }
+  save(i, v, prev) {
+    const l = this.state.limits[i];
+    const limits = this.state.limits.map((x, j) => j === i ? Object.assign({}, x, { value: v, saved: v }) : x);
+    const what = l.name + ': ' + prev + ' → ' + v;
+    this.setState({ limits, asking: null, toast: { i, prev, text: 'Saved. ' + what }, history: [{ what, when: 'just now' }].concat(this.state.history).slice(0, 4) });
+  }
+  step(i, dir) {
+    const l = this.state.limits[i];
+    if (typeof l.saved !== 'number') return;
+    const base = this.state.asking === i ? l.saved : l.value;
+    const v = Math.min(l.max, Math.max(l.min, base + dir * l.step));
+    if (v === base) return;
+    if (dir < 0) { this.save(i, v, l.saved); return; }
+    this.setState({ limits: this.setLimit(i, v), asking: i, toast: null });
+  }
+  renderVals() {
+    const s = this.state;
+    const limits = s.limits.map((l, i) => ({
+      name: l.name, help: l.help, source: l.source, def: l.def,
+      labelId: 'lim-' + l.key,
+      shown: String(l.value),
+      savedShown: String(l.saved),
+      asking: s.asking === i,
+      looser: 'up to ' + l.value + ' ' + l.unit + ', instead of ' + l.saved + '.',
+      down: () => this.step(i, -1),
+      up: () => this.step(i, 1),
+      downLabel: 'Lower ' + l.name,
+      upLabel: 'Raise ' + l.name,
+      confirm: () => this.save(i, l.value, l.saved),
+      cancel: () => this.setState({ limits: this.setLimit(i, l.saved), asking: null })
+    }));
+    const modeDefs = [
+      { id: 'watch', rank: 0, name: 'Watch only', text: 'Shows what it would do. Hands out nothing.' },
+      { id: 'hand', rank: 1, name: 'Agents take tasks, people merge', text: 'Agents get tasks; no agent merges. People merge on [host].' },
+      { id: 'full', rank: 2, name: 'Agents take tasks and merge', text: 'Agents get tasks; pull requests merge as the rules above say.' }
+    ];
+    const modes = modeDefs.map((m) => {
+      const on = s.mode === m.id;
+      return {
+        name: m.name, text: m.text, mark: on ? '✓ ' : '', checked: on ? 'true' : 'false',
+        pick: () => { const cur = modeDefs.find((x) => x.id === s.mode); if (m.rank > cur.rank) { this.setState({ pendingMode: m.id }); } else { this.setState({ mode: m.id, pendingMode: null }); } },
+        style: 'display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 16px; min-height: 44px; border-radius: 10px; cursor: pointer; background: ' + (on ? '#e9f3f0' : '#ffffff') + '; border: ' + (on ? '2px solid #1f6f5c' : '1px solid #c9c6bd') + '; color: #1d1d1b'
+      };
+    });
+    return {
+      rules: [
+        { when: 'Tests not passing', then: 'Nobody merges' },
+        { when: 'Risky files (122 patterns: CI, agent rules, migrations…)', then: '2 reviewer agents' },
+        { when: 'A security alert is open', then: '2 reviewer agents' },
+        { when: 'Sensitive code (deploy/, internal/access and 4 more)', then: '2 reviewer agents' },
+        { when: 'Only docs, up to 300 lines', then: 'The builder merges it' },
+        { when: 'Anything else', then: '1 reviewer agent' }
+      ],
+      limits, modes,
+      modeAsking: !!s.pendingMode,
+      modeLooser: s.pendingMode ? (function () { const a = modeDefs.find((x) => x.id === s.mode), b = modeDefs.find((x) => x.id === s.pendingMode); const steps = []; if (a.rank < 1 && b.rank >= 1) { steps.push('agents get tasks and Mergepace starts them'); steps.push('Mergepace\'s check starts holding people\'s merges to the rules'); } if (a.rank < 2 && b.rank >= 2) { steps.push('Mergepace and agents may merge what the rules allow'); } return '“' + b.name + '” instead of “' + a.name + '”: ' + steps.join('; ') + '.'; })() : '',
+      modeSavedName: (modeDefs.find((x) => x.id === s.mode) || {}).name,
+      modeConfirm: () => this.setState({ mode: s.pendingMode, pendingMode: null }),
+      modeCancel: () => this.setState({ pendingMode: null }),
+      more: [
+        { name: 'Task labels', now: 'agent-ready' },
+        { name: 'Which files a task holds', now: 'The files its task names' },
+        { name: 'Instructions for agents', now: 'Built-in + 3 here' },
+        { name: 'Stop using Mergepace here', now: 'Asks first and lists what stops' }
+      ],
+      history: s.history,
+      toast: !!s.toast,
+      toastText: s.toast ? s.toast.text : '',
+      undo: () => {
+        const t = s.toast; if (!t) return;
+        const limits2 = s.limits.map((x, j) => j === t.i ? Object.assign({}, x, { value: t.prev, saved: t.prev }) : x);
+        this.setState({ limits: limits2, toast: null, history: [{ what: s.limits[t.i].name + ': back to ' + t.prev, when: 'just now' }].concat(s.history).slice(0, 4) });
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

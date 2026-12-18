@@ -1,0 +1,721 @@
+:root {
+  --bg: #fafaf8; --fg: #1d1d1b; --muted: #6b6a66; --card: #ffffff; --line: #e4e2dc;
+  --accent: #1f6f5c; --accent-fg: #ffffff; --ctl: #8a8883; --bad: #b3261e; --bad-bg: #fcebea; --warn: #8a5a00; --warn-bg: #fdf3e1;
+  --ok: #14573f; --ok-bg: #e3f3ec; --neutral: #3d3c39; --neutral-bg: #f2f1ed;
+  --bar: #1f6f5c; --radius: 10px;
+  --good: #1a7f37; --good-bg: #e3f3ec; --highlight: #c79a3f; --pill-line: transparent;
+  --ink: #1d1d1b; --ink-fg: #ffffff; /* the dark "Sign in with GitHub" button, the same in both themes */
+  /* Scales (#4146): every size, space and corner comes from these. */
+  --fs-xs: 12px; --fs-sm: 14px; --fs-md: 16px; --fs-lg: 20px; --fs-xl: 26px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+  --r-sm: 6px; --r-md: 10px; --r-round: 999px;
+  font-family: Inter, system-ui, sans-serif;
+}
+/* Dark theme (#4140): a designed set, not the light layout inverted. Deep neutral
+   surfaces, one step lighter cards, pale tints for text on tinted cards and pills
+   (all 4.5:1 or better), and borders and pill outlines at 3:1 or better. TestDarkPaletteContrast checks every pair. */
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #121211; --fg: #ecebe6; --muted: #a8a7a1; --card: #1c1b19; --line: #3d3b37;
+    --accent: #5cc4a6; --accent-fg: #0a231c; --ctl: #8f8d87; --bad: #ffb4ab; --bad-bg: #3f1f1c; --warn: #f5cd7a; --warn-bg: #3b2e12; --bar: #5cc4a6;
+    --ok: #9fe0c0; --ok-bg: #16322a; --neutral: #d6d5cf; --neutral-bg: #2a2926;
+    --good: #8fd6b4; --good-bg: #16322a; --highlight: #d9b064; --pill-line: color-mix(in srgb, currentColor 60%, transparent); }
+  body.plain .github { border: 1px solid var(--ctl); } /* the dark button keeps an edge on a dark page */
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); line-height: 1.55; min-height: 100vh; display: flex; flex-direction: column; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.top { display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--card); flex-wrap: nowrap; }
+.top > * { flex-shrink: 0; }
+.top > .menu-wrap:has(.repo-button) { flex-shrink: 1; min-width: 0; }
+.repo-button { max-width: 100%; }
+.crumbs ol { display: flex; align-items: center; gap: 4px; list-style: none; margin: 0; padding: 0; font-size: 14px; }
+.crumbs li + li::before, .crumbs + .menu-wrap::before { content: "›"; color: var(--muted); margin-right: 4px; }
+.crumbs { flex-shrink: 1; min-width: 0; }
+.crumbs a { color: var(--fg); text-decoration: none; }
+.crumbs a:hover { text-decoration: underline; }
+.crumbs + .menu-wrap { display: flex; align-items: center; }
+/* Phones: only the parent link stays, shortened to fit, so "where you are" is always there. */
+@media (max-width: 599px) { .crumbs li:not(:last-child) { display: none; } .crumbs li + li::before { content: none; } .crumbs a { display: block; max-width: 28vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+.repo-button .repo-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* Phones (#2934): the picker keeps a readable label (the short name, owner dropped), the title wraps, the tabs scroll inside their bar and nothing widens the page. */
+@media (max-width: 599px) {
+  .top { gap: 8px; padding-left: 12px; padding-right: 12px; }
+  .top > .menu-wrap:has(.repo-button) { flex: 1 1 auto; min-width: 5rem; }
+  .crumbs { flex-shrink: 100; } /* the crumb gives way first: the picker keeps its short name whole */
+  .repo-button { width: 100%; justify-content: space-between; padding: 0 10px; }
+  .repo-button .repo-owner { display: none; }
+  .page-head h1 { min-width: 0; overflow-wrap: anywhere; font-size: 22px; }
+  .tabs { max-width: 100%; }
+  html, body { overflow-x: clip; }
+  /* Menus (#5289): anchored to the bar, not their button, so they open between the 16px gutters and never run off the screen. */
+  .top { position: relative; }
+  .top .menu-wrap { position: static; }
+  .top .menu, .top .menu-right { left: 16px; right: 16px; width: auto; }
+}
+/* Below 900px Help and Report a problem live in the account menu, so the bar stays one row. */
+.narrow-only { display: list-item; }
+@media (min-width: 900px) { .narrow-only { display: none; } }
+@media (max-width: 899px) { .top .wide-only { display: none; } }
+.brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; color: var(--fg); text-decoration: none; }
+.spacer { flex: 1; }
+/* The repository's tabs sit in the top bar (#4135); the picked one is tinted. Under 600px they take a row of their own and scroll inside it. */
+nav[aria-label="Repository"] { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; min-width: 0; }
+nav[aria-label="Repository"] a { flex: none; white-space: nowrap; min-height: 44px; display: inline-flex; align-items: center; padding: 0 14px; font-size: 15px; color: var(--fg); text-decoration: none; border-radius: 8px; }
+nav[aria-label="Repository"] a:hover { background: var(--neutral-bg); }
+nav[aria-label="Repository"] a[aria-current="page"] { font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
+/* Only the no-tab fallback in repohead.html uses this; tabs normally sit in the top bar. */
+.tabs { margin-top: 12px; }
+@media (max-width: 599px) { .top { flex-wrap: wrap; } .top > nav[aria-label="Repository"] { order: 5; flex: 1 1 100%; } }
+.skip { position: absolute; left: -999px; top: 0; background: var(--card); color: var(--fg); padding: 12px 16px; z-index: 20; border: 2px solid var(--accent); border-radius: 8px; }
+.skip:focus { left: 8px; top: 8px; }
+.menu-wrap { position: relative; }
+.menu-button { display: flex; align-items: center; gap: 8px; font: inherit; font-size: 14px; font-weight: 400; min-height: 44px; margin: 0; padding: 0 12px; border: 1px solid var(--ctl); border-radius: 8px; background: var(--card); color: var(--fg); cursor: pointer; }
+.menu-button[aria-expanded="true"] { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
+.account-button { width: 44px; justify-content: center; padding: 0; border-radius: 99px; font-weight: 600; background: var(--bg); }
+.menu { position: absolute; z-index: 10; top: calc(100% + 6px); left: 0; width: min(380px, calc(100vw - 32px)); background: var(--card); border: 1px solid var(--ctl); border-radius: 12px; padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.08); }
+.menu[hidden], #session-alert[hidden] { display: none; }
+.menu-right { left: auto; right: 0; width: min(280px, calc(100vw - 32px)); }
+.menu ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.menu li a, .menu-links a, .menu-item { display: flex; align-items: center; min-height: 44px; padding: 0 10px; border-radius: 8px; color: var(--fg); text-decoration: none; font-size: 15px; }
+.menu li a[aria-current="page"] { background: color-mix(in srgb, var(--accent) 12%, var(--card)); font-weight: 600; }
+.menu .menu-name { flex: 1; }
+.menu .menu-going { margin-left: 10px; font-size: .8125rem; font-weight: 400; white-space: nowrap; }
+.menu .menu-going.red { color: var(--bad); }
+.menu .menu-going.amber { color: var(--warn); }
+.menu .menu-going.green { color: var(--accent); }
+.menu li a:hover, .menu li a.active, .menu-item:hover { background: var(--bg); }
+.menu-links { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; }
+.menu-links a { color: var(--accent); text-decoration: underline; }
+.menu .hint { margin: 8px 10px 0; font-size: 13px; }
+.menu form { display: block; margin: 0; }
+.menu-item { width: 100%; margin: 0; text-align: left; font: inherit; font-size: 15px; font-weight: 400; background: none; border: 0; border-radius: 8px; cursor: pointer; }
+.find { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; }
+.find input { font-weight: 400; min-height: 44px; }
+.who-box { padding: 4px 10px 10px; border-bottom: 1px solid var(--line); }
+.who-name { font-size: 15px; font-weight: 600; }
+main { max-width: 1120px; margin: 0 auto; padding: 1.5rem; flex: 1 0 auto; width: 100%; box-sizing: border-box; }
+footer.running { max-width: 1120px; margin: 0 auto; padding: 0 1.5rem 1.5rem; width: 100%; box-sizing: border-box; }
+h1 { font-size: 1.6rem; font-weight: 600; margin: .5rem 0 .25rem; }
+h2 { font-size: 1.1rem; font-weight: 600; margin: 0 0 .75rem; }
+.lede { color: var(--muted); margin-top: 0; max-width: 60ch; }
+.hero { margin-bottom: 2rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
+.form { display: grid; gap: .5rem; max-width: 420px; }
+label { font-weight: 500; }
+input, select { font: inherit; max-width: 100%; padding: .6rem .7rem; border: 1px solid var(--ctl); border-radius: 8px; background: var(--bg); color: var(--fg); }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--bad); }
+/* One button shape: button and a.button look the same (UI design, "Rules for
+   every screen"). Outlined by default; the page's one next step is .primary
+   (filled); removing or cancelling is .danger (outlined, red text). */
+button, a.button, summary.button { display: inline-block; box-sizing: border-box; font: inherit; font-weight: 600; line-height: 1.3; padding: .6rem 1rem; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: var(--accent); cursor: pointer; margin-top: .5rem; text-decoration: none; }
+button.primary, a.button.primary, summary.button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button.danger, a.button.danger, summary.button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+/* Remove or cancel asks first: the outlined red button opens the question,
+   and the red button inside it does it. */
+summary.button { list-style: none; }
+summary.button::-webkit-details-marker { display: none; }
+details.ask-first form p { margin: 0 0 .3rem; }
+/* While the question is open, the button that opened it is the way back: it
+   reads "Keep …" (.ask-back) in the plain outlined style, so the only red
+   button on screen is the one inside that does it. Pure CSS: no :has(). */
+details.ask-first > summary .ask-back { display: none; }
+details.ask-first[open] > summary .ask-go { display: none; }
+details.ask-first[open] > summary .ask-back { display: inline; }
+details.ask-first[open] > summary.button.danger { color: var(--accent); border-color: currentColor; }
+.hint { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+/* A labelled control inside a row's body (the brake fold's selects and ticks, #5369): the label and its select fit the card at phone width. */
+.ui-row-body details, .ui-row-body details > p { min-width: 0; max-width: 100%; }
+.brake-control { overflow-wrap: anywhere; }
+.brake-control label { max-width: 100%; }
+.brake-control select { max-width: 100%; min-width: 0; }
+/* The admin bypass's "Looser:" line hides only while its box is unticked:
+   a browser without :has() keeps showing it, as confirm is always sent. */
+.admin-bypass:has(input[name=admin_bypass]:not(:checked)) .looser { display: none; }
+/* Rules › "How work is handed out" (#2407): the planner's and the
+   improver's own fields show live for the choice picked, so turning on
+   "Everything" with follow-ups takes one save. The page draws them for
+   the choice saved, which a browser without :has() keeps; .keep is a
+   field the last save was refused over, never hidden. */
+#planner:has(input[name=planner][value=questions_and_plans]:checked, input[name=planner][value=all]:checked) .planner-plans,
+#planner:has(input[name=planner][value=all]:checked) .planner-all,
+#improver:has(input[name=improver][value=daily]:checked, input[name=improver][value=every_6h]:checked) .improver-more { display: block; }
+#planner:has(input[name=planner][value=off]:checked, input[name=planner][value=questions]:checked) .planner-plans:not(.keep),
+#planner:has(input[name=planner][value=off]:checked, input[name=planner][value=questions]:checked, input[name=planner][value=questions_and_plans]:checked) .planner-all,
+#improver:has(input[name=improver][value=off]:checked) .improver-more { display: none; }
+.error { color: var(--bad); margin: 0; font-size: .95rem; }
+.error-card { border-color: var(--bad); background: var(--bad-bg); }
+.muted { color: var(--muted); }
+.list { padding-left: 1.2rem; margin: .25rem 0; }
+.list.compact li { margin: .15rem 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .75rem; margin: 1rem 0; }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; display: flex; flex-direction: column; gap: .15rem; }
+.tile .num { font-size: 1.7rem; font-weight: 600; }
+.tile .lbl { font-weight: 500; }
+.tile .sub { color: var(--muted); font-size: .85rem; }
+.tile.bad { background: var(--bad-bg); border-color: var(--bad); }
+.tile.bad .num { color: var(--bad); }
+.tile.warn { background: var(--warn-bg); }
+.tile.warn .num { color: var(--warn); }
+.timeline { display: block; width: 100%; height: 22px; background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 6px; overflow: hidden; }
+.timeline .red { fill: var(--bad); }
+.timeline-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: .8rem; margin: .3rem 0 .6rem; }
+td.path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; word-break: break-all; }
+td .n, td.n { white-space: nowrap; }
+.bar { display: inline-block; width: 55%; height: 10px; background: var(--line); border-radius: 5px; margin-right: .5rem; vertical-align: middle; }
+.bar rect { fill: var(--bar); }
+.tag { font-family: system-ui, sans-serif; font-size: .72rem; background: var(--warn-bg); color: var(--warn); padding: .05rem .4rem; border-radius: 4px; }
+.progress { display: flex; align-items: center; gap: .6rem; }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; margin: 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+.soon ul { margin: .5rem 0 1rem; }
+
+
+/* Live board */
+.panel h2 { margin-top: 0; }
+.stats { list-style: none; padding: 0; }
+.stats li { margin: .3rem 0; }
+.good { color: var(--good); }
+.bad { color: var(--bad); }
+form.inline { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+
+/* All repositories */
+ul.cards { list-style: none; padding: 0; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+.card.repo { display: flex; flex-direction: column; gap: .4rem; }
+.card.repo .actions { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.card.repo form { margin: 0; }
+ul.inline-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
+form.settings fieldset { border: 0; padding: 0; margin: 0 0 1.1rem; display: grid; gap: .4rem; }
+form.settings legend { font-weight: 600; margin-bottom: .4rem; }
+form.settings .row { display: flex; gap: 1rem; flex-wrap: wrap; }
+form.settings .row > div { display: grid; gap: .3rem; }
+textarea { font: inherit; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); width: 100%; box-sizing: border-box; }
+button.secondary { margin-left: .5rem; }
+.page-head h1 { margin: 0; font-size: 26px; font-weight: 700; }
+.page-head, .section-head { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.page-head .links, .section-head .periods { margin-left: auto; display: flex; gap: 1rem; color: var(--muted); font-size: .95rem; }
+.section-head { margin-top: 2rem; }
+.periods a[aria-current] { color: var(--fg); font-weight: 600; text-decoration: none; }
+.tile .num small { font-size: 1rem; color: var(--muted); font-weight: 400; }
+ul.rows, ol.rows { list-style: none; padding: 0; margin: 0; }
+ul.rows li, ol.rows li { display: flex; gap: 1rem; align-items: baseline; padding: .55rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+ul.rows li:last-child, ol.rows li:last-child { border-bottom: 0; }
+ul.rows .who, ol.rows .who { min-width: 10rem; font-weight: 500; }
+ul.rows .what, ol.rows .what { flex: 1; min-width: 12rem; }
+ul.rows .when, ol.rows .when { white-space: nowrap; font-size: .9rem; }
+ul.rows .path, ol.rows .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
+.working-details, .ui-fold { margin-top: .25rem; font-size: .85rem; color: var(--muted); }
+.working-details summary, .ui-fold summary { cursor: pointer; }
+.working-details .path { display: block; margin-top: .25rem; word-break: break-all; }
+.warn { color: var(--warn); }
+.empty { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+.empty p { flex: 1; min-width: 16rem; margin: 0; }
+ol.steps li { margin: .5rem 0; }
+/* Copy box: write it only with {{template "copyline" (dict ...)}} in layout.html.
+   ID, Label, Text; Rows (a textarea; leave out for a one-line input); Secret
+   (no autofill, no spellcheck); Block (a <p>, not a <span>); Button and
+   ButtonLabel (the button's text and spoken label). */
+.copyline { display: flex; gap: .4rem; margin-top: .4rem; max-width: 36rem; }
+.copyline input { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+.copyline button { margin-top: 0; }
+details.card summary { cursor: pointer; font-weight: 600; }
+.crumb { margin: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skel { display: block; border-radius: 6px; background: var(--line); background: linear-gradient(90deg, var(--line) 25%, color-mix(in srgb, var(--line) 45%, transparent) 50%, var(--line) 75%); background-size: 200% 100%; animation: shimmer 1.4s ease-in-out infinite; }
+.skel-num { width: 3.5rem; height: 1.9rem; margin-bottom: .5rem; }
+.skel-line { width: 70%; height: .8rem; margin: .3rem 0; }
+.skel-line.short { width: 45%; }
+.skel-title { width: 8rem; height: 1rem; margin-bottom: 1rem; }
+.skel-row { width: 100%; height: 1.1rem; margin: .7rem 0; }
+.progress-line { display: flex; align-items: center; gap: .6rem; color: var(--muted); margin: .5rem 0 0; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skel { animation: none; } }
+.chip { display: inline-block; margin: 0 .4rem .4rem 0; padding: .4rem .8rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-weight: 500; }
+.chip.on { border: 2px solid var(--accent); padding: calc(.4rem - 1px) calc(.8rem - 1px); font-weight: 600; background: color-mix(in srgb, var(--accent) 14%, transparent); }
+fieldset.presets { border: 0; padding: 0; margin: 0 0 1rem; }
+fieldset.presets legend { font-weight: 600; margin-bottom: .5rem; }
+ol.rule-list { list-style: none; padding: 0; margin: 0; }
+.rule details { border-bottom: 1px solid var(--line); }
+.rule summary { display: flex; flex-wrap: wrap; gap: .8rem; align-items: baseline; padding: .7rem 0; cursor: pointer; list-style: none; }
+.rule summary::-webkit-details-marker { display: none; }
+.rule summary .num { color: var(--muted); min-width: 1.2rem; }
+.rule summary .what { flex: 1; }
+.rule summary::after { content: "Edit"; color: var(--accent); font-size: .9rem; }
+.rule details[open] summary::after { content: "Close"; }
+.rule details fieldset { border: 0; padding: 0 0 1rem 2rem; margin: 0; }
+.pill { white-space: nowrap; font-size: .85rem; padding: .15rem .6rem; border-radius: 6px; }
+.pill.agent_merges { background: color-mix(in srgb, var(--good) 14%, transparent); }
+.pill.reviewer_agent { background: var(--warn-bg); }
+.pill.people, .pill.never { background: var(--bad-bg); }
+fieldset.rule, .rule fieldset { min-width: 0; }
+fieldset.rule { border: 0; border-top: 1px solid var(--line); padding: .8rem 0 0; margin: .8rem 0 0; }
+.rule legend, fieldset.rule legend { font-weight: 600; padding: 0 .3rem; }
+.rule .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .6rem .9rem; }
+.rule label, fieldset.rule label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; font-weight: 500; font-size: .9rem; }
+.rule .then, fieldset.rule .then { display: flex; gap: .9rem; flex-wrap: wrap; margin-top: .7rem; }
+.row-actions { display: flex; gap: 1rem; margin-top: .4rem; }
+button.link { background: none; border: 0; padding: .2rem 0; margin: 0; color: var(--accent); font-weight: 500; text-decoration: underline; }
+.verdict { border-radius: 8px; padding: .6rem .8rem; margin-top: .7rem; }
+.verdict.good { background: color-mix(in srgb, var(--good) 12%, transparent); color: inherit; }
+.verdict.warn { background: var(--warn-bg); color: inherit; }
+.verdict p { margin: .2rem 0; }
+form.try .inline { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+form.try .inline button { margin-top: 0; }
+form.rules .actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+
+/* Phones: the page's gutters shrink. (Controls are 44px at every width:
+   "Tap targets", at the end.) */
+@media (max-width: 599px) {
+  .top { padding: 12px 16px; }
+  main { padding: 1rem; }
+}
+
+/* Help link in the header, and the user guide at /docs. */
+.help-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; font-size: 15px; }
+.docs { max-width: 1120px; margin-left: auto; margin-right: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+@media (min-width: 900px) { .docs { grid-template-columns: 240px minmax(0, 1fr); align-items: start; } .docs-contents { position: sticky; top: 1rem; } }
+.docs-contents { margin: 0; }
+.docs-contents-title { font-size: 15px; font-weight: 600; margin: 0 0 .5rem; }
+.docs-contents ul { list-style: none; margin: 0; padding: 0; }
+.docs-contents li { margin: .25rem 0; }
+.docs-contents li.sub { padding-left: 1rem; }
+.docs-main { min-width: 0; grid-column: -2 / -1; } /* last column, also when a short page has no "On this page" list */
+.docs-find[hidden], .docs-body [hidden] { display: none; }
+.docs-find { display: flex; flex-direction: column; gap: 6px; max-width: 40ch; margin-bottom: 1rem; }
+.docs-find label { font-weight: 600; }
+.docs-find .hint { margin: 0; min-height: 1.5em; }
+.docs-body { max-width: 72ch; }
+.docs-body h1 { margin-top: 0; }
+.docs-body pre { overflow-x: auto; padding: 1rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.docs-table { overflow-x: auto; margin: 1rem 0; }
+.docs-body table { border-collapse: collapse; font-size: .92rem; min-width: 100%; }
+.docs-body th, .docs-body td { text-align: left; vertical-align: top; padding: .45rem .75rem .45rem 0; border-bottom: 1px solid var(--line); }
+.docs-body th { font-weight: 600; color: var(--muted); }
+.docs-body blockquote { margin: 1rem 0; padding: .5rem 1rem; border-left: 3px solid var(--line); color: var(--muted); }
+.docs-body :target { background: var(--warn-bg); border-radius: 6px; }
+
+/* Pause (#724, #2762): an outline button under the tabs on the Overview, never
+   the screen's filled button. And the banner while paused. */
+.pause-form { margin: .4rem 0 1rem; }
+.pause-form button.secondary { margin-left: 0; }
+.pause-form .hint { flex-basis: 100%; margin: .2rem 0 0; }
+.pause-banner form { margin: .4rem 0; }
+.pause-banner summary { cursor: pointer; }
+
+/* Standalone pages (sign-in, worker sign-in, Add agents): same look as the
+   rest, no styles in the templates. */
+body.plain { margin: 0; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body.plain main { max-width: 520px; margin: 40px auto; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 32px; }
+body.plain main.wide { max-width: 640px; }
+body.plain h1 { margin: 0; font-size: 24px; }
+body.plain h2 { font-size: 18px; margin: 24px 0 8px; }
+body.plain .lede, body.plain .hint { color: var(--muted); font-size: 15px; }
+body.plain .ask { padding: 12px 14px; border-radius: 10px; border: 2px solid var(--accent); }
+body.plain fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 16px 0; padding: 12px 16px; }
+body.plain label { display: block; margin: 8px 0; font-size: 15px; }
+body.plain textarea { box-sizing: border-box; width: 100%; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical; }
+body.plain form.row { display: inline; }
+body.plain form:not(.row) button.primary { width: 100%; }
+/* "Make the line to copy" is outlined while a code's row holds the next
+   step; that part refreshes by itself, so once no row has a filled button
+   left (the code finished), the button fills again without a reload.
+   It also fills while a row is "approved", or "waiting" with a problem
+   in its line: neither shows a filled button. That's harmless: making a
+   line is a fine next step there too. */
+main:has(#setup-rows):not(:has(#setup-rows .primary)) button.make-line { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); width: 100%; }
+body.plain.signin main { max-width: 420px; display: block; }
+body.plain .brand { font-weight: 700; font-size: 20px; }
+body.plain .lede { margin: 8px 0 0; }
+body.plain .github { margin-top: 20px; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; border-radius: 10px; background: var(--ink); color: var(--ink-fg); font-size: 16px; font-weight: 600; text-decoration: none; }
+body.plain .github:hover { color: var(--ink-fg); }
+body.plain.signin form { margin: 0; }
+body.plain.signin label { display: flex; flex-direction: column; gap: 6px; margin-top: 18px; font-weight: 600; }
+body.plain.signin input { min-height: 48px; padding: 0 12px; }
+/* The password form's button keeps its space from the field above; the
+   GitHub link stays at least 48px tall on every screen. */
+body.plain.signin form button { margin-top: 20px; }
+/* The company sign-in disclosure sits under the GitHub button with the same
+   space as the fields, and its summary is a clear, tappable line. */
+body.plain.signin details.company-signin { margin-top: var(--sp-5); }
+body.plain.signin details.company-signin > summary { cursor: pointer; min-height: 48px; display: flex; align-items: center; font-weight: 600; }
+/* Choice cards on the plain pages (Sign in a worker's role): the
+   one-per-line label rules above outweigh .choice, so put its grid back.
+   Keep this after every body.plain label rule. */
+body.plain label.choice { display: grid; margin: 0; font-size: inherit; font-weight: 400; }
+
+/* All repositories (UI design, build order 3). A word with every colour. */
+.org-head { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.org-head h1 { flex: 1; margin: 0; }
+/* All repositories, part 2 (#4129): Find a repository and Show above the
+   list, then "Showing 25 of 312", Previous/Next 25 and the links. Every
+   control is at least 44px tall. */
+.org-find { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4); margin: 0 0 var(--sp-4); }
+.org-find p { margin: 0; }
+.org-find-field { display: flex; flex-direction: column; gap: var(--sp-1); flex: 1 1 220px; }
+.org-find-field label { font-weight: 600; }
+.org-show { flex: 2 1 320px; min-width: 0; border: 0; padding: 0; margin: 0; }
+
+.org-show .choices { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); margin: 0; }
+.org-show .choice { min-height: 44px; align-items: center; }
+.org-show .choice input[type="radio"] { grid-row: 1; align-self: center; margin: 0; }
+.org-find button, .org-pager a.button { min-height: 44px; margin-top: 0; }
+.org-pager { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); margin: var(--sp-4) 0; }
+.org-pager p { margin: 0; }
+.org-pager a.button { display: inline-flex; align-items: center; }
+.org-pager-link { display: inline-flex; align-items: center; min-height: 44px; }
+a.tile { color: inherit; text-decoration: none; }
+.going { white-space: nowrap; font-size: .85rem; font-weight: 600; padding: .15rem .6rem; border-radius: 6px; background: var(--card); border: 1px solid var(--line); }
+.going.red { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
+.going.amber { background: var(--warn-bg); color: var(--warn); }
+.going.green { color: var(--accent); }
+/* A group's header on one line (wrapping on narrow screens), its own
+   marker first, as in the mockup. */
+.org-group > summary { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; list-style: none; }
+.org-group > summary::-webkit-details-marker { display: none; }
+.org-group > summary::before { content: "▸"; color: var(--muted); }
+.org-group[open] > summary::before { content: "▾"; }
+.org-group > summary h3 { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 0; }
+/* Rules: the four answers (UI design, "Rules page: one choice"). Each is a
+   button with aria-pressed; the one in force has the accent border. */
+.answer-list { display: flex; flex-direction: column; gap: .75rem; }
+.answer { display: flex; flex-direction: column; gap: .25rem; width: 100%; margin: 0; padding: 1rem; text-align: left; font-weight: 400; color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.answer.on { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+button.answer:disabled { cursor: default; }
+.answer-title { font-weight: 600; font-size: 1rem; }
+.answer-text { color: var(--muted); font-size: .9rem; }
+.pill.recommended { color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; font-size: .75rem; font-weight: 600; margin-left: .4rem; }
+.always-on { padding: .75rem .9rem; border-radius: 8px; background: var(--bg); font-size: .9rem; margin: .75rem 0 0; }
+.saved-line { color: var(--accent); margin: 0; min-height: 1.5em; }
+
+/* Customize your rules: each rule a bordered row, its sentence wrapping;
+   a picker opens as a panel under its row; the Save/Discard bar stays at
+   the bottom of the screen. */
+#customize button, #customize summary.button { margin-top: 0; }
+#customize button.secondary { margin-left: 0; }
+.custom-lines { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.custom-lines > li, .custom-else { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); font-size: 15px; }
+.custom-lines > li.always-on, .custom-else { background: color-mix(in srgb, var(--line) 40%, var(--card)); border-color: transparent; padding: 14px 16px; }
+.custom-lines > li.picking { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 4%, var(--card)); padding: 11px 15px; }
+.custom-lines .grip { color: var(--ctl); cursor: grab; padding: 0 4px; }
+.custom-lines select, .custom-else select, .custom-lines input[type="number"] { min-height: 44px; padding: 0 10px; background: var(--card); font-size: 14px; }
+.custom-lines input[type="number"] { width: 6.5em; }
+.custom-lines button.pick { min-height: 44px; padding: 0 12px; border: 1px solid var(--ctl); background: var(--card); color: var(--fg); font-weight: 400; font-size: 14px; }
+.custom-lines button.pick[aria-expanded="true"] { border-color: var(--accent); }
+.custom-lines button.drop { min-width: 44px; min-height: 44px; padding: 0 6px; border: 0; color: var(--muted); font-size: 18px; font-weight: 400; }
+.custom-lines .then { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.custom-lines .then button, .custom-lines .then summary.button { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; font-size: 14px; }
+.add-cond { position: relative; }
+.add-cond > div { position: absolute; z-index: 5; top: calc(100% + 4px); right: 0; min-width: 16rem; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: var(--card); border: 1px solid var(--ctl); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.08); }
+.add-cond > div button { text-align: left; }
+.picker-panel { flex: 1 1 100%; min-width: 0; margin: 4px 0 0; padding: 12px; display: flex; flex-direction: column; gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+.picker-panel[hidden] { display: none; }
+.picker-panel legend { float: left; width: 100%; padding: 0 0 6px; font-size: 13px; }
+.picker-panel label { display: flex; gap: 10px; align-items: center; min-height: 44px; font-weight: 400; }
+.picker-panel input[type="checkbox"] { width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--accent); flex: none; }
+.picker-panel input[type="text"] { flex: 1; min-width: 0; }
+.picker-panel details label { flex-wrap: wrap; }
+.picker-panel button.more { align-self: flex-start; min-height: 44px; padding: 0 4px; border: 0; color: var(--accent); font-weight: 500; text-decoration: underline; }
+.picker-panel .hint { margin: 4px 0; }
+.picker-panel .depth-1 { padding-left: 24px; }
+.picker-panel .depth-2 { padding-left: 48px; }
+.picker-panel .depth-3 { padding-left: 72px; }
+.picker-panel .depth-4 { padding-left: 96px; }
+.picker-panel .depth-5 { padding-left: 120px; }
+.add-rule { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.add-rule button { min-height: 44px; padding: 0 14px; border-style: dashed; font-weight: 400; font-size: 14px; }
+#customize-bar { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end; margin: 1rem 0 0; border-radius: 0; border-width: 1px 0 0; padding: 14px 24px; }
+#customize-bar > .hint { margin-right: auto; }
+#customize-bar .button, #customize-bar button { min-height: 44px; margin: 0; }
+@media (max-width: 600px) {
+  .custom-lines .then { margin-left: 0; }
+  .picker-panel .depth-3, .picker-panel .depth-4, .picker-panel .depth-5 { padding-left: 72px; }
+}
+
+/* The first run (firstrun.go): four steps, the one to do now marked. */
+.first-steps { list-style: none; padding: 0; margin: 0; display: grid; gap: .75rem; }
+.first-steps > li { border-left: 3px solid var(--line); padding: .25rem 0 .25rem .9rem; }
+.first-steps > li[aria-current="step"] { border-left-color: var(--accent); }
+.first-steps h3 { margin: 0 0 .25rem; font-size: 1rem; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.first-steps p { margin: .25rem 0; }
+.first-steps .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.copyline textarea { flex: 1; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+
+/* Agents page: one row per agent or key (UI design, Connect mockup). */
+.agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .75rem 0; border-top: 1px solid var(--line); }
+.agent-main { flex: 1 1 18rem; min-width: 0; }
+.agent-name { font-weight: 600; overflow-wrap: anywhere; }
+.agent-row form { margin: 0; }
+/* An open confirm question takes its own full-width line under the row's details. */
+.agent-row > details.ask-first[open] { flex-basis: 100%; }
+.status { font-size: .8rem; font-weight: 600; padding: .15rem .5rem; border-radius: 6px; background: var(--neutral-bg); color: var(--neutral); white-space: nowrap; }
+/* Theme colours only (#3000), so the dark theme reads at 4.5:1 or better too. */
+.status:not(.card) { border: 1px solid var(--pill-line); }
+.status.bad { background: var(--bad-bg); color: var(--bad); }
+.status.warn { background: var(--warn-bg); color: var(--warn); }
+.status.ok { background: var(--ok-bg); color: var(--ok); }
+.keys-head { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; justify-content: space-between; }
+.keys-head h2 { margin: 0; }
+.just-made { padding: .9rem; border: 2px solid var(--highlight); border-radius: 10px; margin: .75rem 0; }
+.note { padding: .75rem .9rem; border-radius: 10px; background: var(--neutral-bg); }
+
+/* The page title of a sub-page (the repository's name is the page's h1), and the bell's count, which stays visible on phones. */
+h2.page-title { font-size: 1.6rem; font-weight: 600; margin: .5rem 0 .25rem; }
+.bell { white-space: nowrap; flex: none; }
+.bell .tag { display: inline-block; flex: none; }
+
+/* The Overview's status card: the worst item decides its colour. */
+.card.status.ok { background: var(--good-bg); }
+.card.status.warn { background: var(--warn-bg); border-color: var(--warn); }
+.card.status.bad { background: var(--bad-bg); border-color: var(--bad); }
+.card.status h2 { margin: 0 0 .25rem; }
+.card.status p { margin: 0; }
+/* Colour is never the only signal (#3000): a warning or a problem also gets a "!" mark, hidden from screen readers (the title says it). */
+.card.status.warn h2::before, .card.status.bad h2::before { content: "!"; content: "!" / ""; display: inline-flex; align-items: center; justify-content: center; width: 1.25em; height: 1.25em; margin-right: .4em; border-radius: 50%; font-size: .85em; font-weight: 700; vertical-align: .1em; }
+.card.status.warn h2::before { background: var(--warn); color: var(--warn-bg); }
+.card.status.bad h2::before { background: var(--bad); color: var(--bad-bg); }
+.count { font-size: .85rem; font-weight: 500; color: var(--muted); }
+
+/* Report screen (UI design, build order 4): period group, the day strip of
+   tests on main, and the filtered list of everything that happened. */
+.report-head { margin-top: .5rem; }
+.report-head h2 { flex: 1; margin: 0; }
+.report-head .button { margin-top: 0; }
+/* "Download the data (JSON)" is off until the report is read (#3062). */
+.report-download { display: inline-flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.report-download .button:disabled { opacity: .6; cursor: default; }
+.report-download .hint { margin: 0; }
+a.back { display: inline-block; margin-top: 1rem; }
+a.chip { text-decoration: none; min-height: 44px; box-sizing: border-box; display: inline-flex; align-items: center; margin-bottom: 0; }
+a.chip[aria-pressed="true"] { font-weight: 600; }
+.periods-group, .filters { display: flex; flex-wrap: wrap; gap: .4rem; }
+.periods-group a.chip, .filters a.chip { margin: 0; }
+.daystrip { display: flex; gap: 3px; height: 22px; }
+.daystrip span { flex: 1; border-radius: 4px; background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.daystrip span.red { background: var(--bad); }
+.legend { display: flex; gap: 1rem; color: var(--muted); font-size: .85rem; }
+.legend i { display: inline-block; width: .8rem; height: .8rem; border-radius: 3px; vertical-align: -1px; background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.legend i.red { background: var(--bad); }
+.activity-list { margin-top: .75rem; }
+.activity-list .when { min-width: 8rem; color: var(--muted); }
+
+/* A button that posts without a reload, waiting for its answer (app.js):
+   disabled and shown busy, so a second tap doesn't post twice. */
+button[aria-busy="true"], input[type="submit"][aria-busy="true"], form.htmx-request button[type="submit"]:disabled { cursor: progress; opacity: 0.6; }
+
+/* Tap targets (UI design, "Patterns for every page" item 8; #3040): every
+   control is at least 44px to tap, at every width and on every page. A
+   checkbox or radio is tapped through its label, a fold through its
+   summary line, so those get the height (min-height, not a bigger box).
+   Kept last so a page's own smaller sizes don't win. The label rule is
+   inside :where() (no weight), so a page that lays out its own labels
+   (one per line on the plain pages, a grid in .rule) keeps its layout and
+   only gets the height. */
+button, a.button, summary.button { min-height: 44px; min-width: 44px; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea { min-height: 44px; }
+:where(label:has(> input[type="checkbox"]), label:has(> input[type="radio"])) { display: inline-flex; align-items: center; gap: .5rem; }
+label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 44px; }
+:where(label:has(> input[type="checkbox"]), label:has(> input[type="radio"])) > input { flex: none; }
+summary { min-height: 44px; box-sizing: border-box; padding-block: .6rem; }
+
+/* A stepper (− value +) stays on one line (#3040): its buttons and value
+   never wrap apart, at any width; only a label inside it wraps. The
+   stepper on Rules, and each number's row on Agents › How much. */
+.set-control > [role="group"]:has(> strong) { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: .4rem; max-width: 100%; }
+.set-control > [role="group"]:has(> strong) > * { white-space: nowrap; flex: none; margin-top: 0; }
+/* The stepper block (layout.html): − value + on one line, at any width. */
+.stepper { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: .4rem; max-width: 100%; vertical-align: middle; }
+.stepper > * { white-space: nowrap; flex: none; margin-top: 0; }
+.stepper input[type="number"] { width: 6em; min-width: 0; }
+/* Its hidden first button (layout.html) takes no room: .sr-only wins over the button minimums. */
+.sr-only { min-width: 0; min-height: 0; }
+/* The range ("1 to 8") has one width in every row, so the boxes line up, and never wraps. */
+.stepper + .hint { display: inline-block; min-width: 6.5em; white-space: nowrap; }
+.stepper button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+
+/* A button that can't be pressed looks it: Customize's Move up on the first rule and Move down on the last (#2932). */
+.custom-lines .then button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* "Stop using Mergepace": a plain link at the very bottom of More settings, well away from Save and Discard (#2932). */
+.stop-link { margin-top: 2.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+
+/* Overview: the status line holds the answer, tests on main, agents working and a small Pause (#2928). */
+/* Today's status card (#4134): the shared status card's look (padding, corners, a tint that follows the answer's tone) around the live answer and the Pause fold. */
+.status-line { padding: var(--sp-4) var(--sp-5); border-radius: var(--r-md); }
+.status-line:has(.status.warn) { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.status-line:has(.status.bad) { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.status-line:has(.status.ok) { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.status-line .status h2 { font-size: var(--fs-lg); font-weight: 700; margin: 0 0 .35rem; }
+.status-line .status.warn h2 { color: var(--warn); }
+.status-line .status.bad h2 { color: var(--bad); }
+.status-line .status.ok h2 { color: var(--ok); }
+.status-line p, .status-line .need { overflow-wrap: anywhere; }
+.status-line #status-live > .card { margin: 0 0 .5rem; border: 0; padding: 0; box-shadow: none; background: none; }
+.status-line .facts { margin: .25rem 0 .5rem; }
+.status-line #pause-block .card { margin: .5rem 0 0; }
+.pause-fold { display: inline-block; }
+.pause-fold > summary { cursor: pointer; color: var(--muted); min-height: 44px; display: inline-flex; align-items: center; }
+#more > summary { cursor: pointer; }
+#more > .card, #more > details.card { border: 0; box-shadow: none; padding: 0; margin: .75rem 0 0; background: none; }
+
+/* The Agents page's "Add an agent" button, first on the page, at the right (#2997). */
+.agents-add { display: flex; justify-content: flex-end; margin: .75rem 0; }
+
+/* The chosen place stays outlined and bold: the page's one filled button is "Add an agent" (#2997). */
+.where a.button[aria-current="true"] { font-weight: 600; border-color: var(--accent); }
+
+/* Shared components (#4133): what every page is built from, as in
+   docs/design/ui/mockups/after-launch. Templates in layout.html
+   ("statuscard", "rows", "row", "pill"); data in components.go.
+   Colours come only from the variables at the top, so light and dark
+   follow one set. */
+/* A read-only list, one entry per line (rules lists shown without a field). */
+.lines { white-space: pre-line; }
+.status-card { background: var(--neutral-bg); border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-4) var(--sp-5); margin: 1rem 0 1.5rem; }
+.status-card.warn { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.status-card.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.status-card.ok { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.status-card h2 { font-size: var(--fs-lg); font-weight: 700; margin: 0 0 .35rem; }
+.status-card.warn h2 { color: var(--warn); }
+.status-card.bad h2 { color: var(--bad); }
+.status-card.ok h2 { color: var(--ok); }
+.status-card p { margin: 0; font-size: var(--fs-md); color: var(--fg); overflow-wrap: anywhere; }
+.sc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .9rem; }
+.sc-actions .ui-act, .ui-row-side .ui-act { margin: 0; }
+.ui-act { display: inline-flex; }
+.ui-act, .ui-act button { margin: 0; }
+a.button.ui-act, form.ui-act button, button.ui-act { min-height: 44px; align-items: center; }
+/* A button row ("Allow" beside "Open on GitHub"): its form sits in line with the link, not above it (#4708). */
+.when form { display: inline; }
+
+.ui-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--card); }
+.ui-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; padding: var(--sp-3) var(--sp-4); min-height: 56px; }
+.ui-row + .ui-row { border-top: 1px solid var(--line); }
+.ui-row-main { display: flex; flex-direction: column; gap: .1rem; min-width: min(14rem, 100%); flex: 1 1 14rem; }
+.ui-row-title { font-weight: 500; overflow-wrap: anywhere; }
+.ui-row-line { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.ui-row-wrap { flex-wrap: wrap; }
+.ui-row-body { flex: 1 1 100%; min-width: 0; }
+.ui-row-side { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; flex: 0 1 auto; max-width: 100%; margin-left: auto; }
+.ui-row-side form { margin: 0; }
+.ui-row-side .stepper, .ui-row-side .stepper form.inline { flex-wrap: nowrap; align-items: center; gap: .4rem; }
+.ui-row-side .stepper input[type="number"] { width: 4.5em; min-width: 0; }
+.ui-row-side .stepper button { margin-top: 0; }
+
+.ui-pill { display: inline-flex; align-items: center; white-space: nowrap; font-size: var(--fs-xs); font-weight: 500; padding: var(--sp-1) var(--sp-2); border-radius: var(--r-round); background: var(--neutral-bg); color: var(--neutral); }
+.ui-pill.warn { background: var(--warn-bg); color: var(--warn); }
+.ui-pill.bad { background: var(--bad-bg); color: var(--bad); }
+.ui-pill.ok { background: var(--ok-bg); color: var(--ok); }
+.ui-pill.warn::before, .ui-pill.bad::before { content: "!"; content: "!" / ""; font-weight: 700; margin-right: .3em; }
+
+/* Choice cards: equal cards with a radio, a title and up to two short
+   lines; the picked one is tinted and checked. Markup:
+   <div class="choices"><label class="choice"><input type="radio" …>
+   <span class="choice-title">Normal</span><span class="choice-line">…</span></label>…</div> */
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .75rem; margin: .5rem 0; }
+.choice { position: relative; display: grid; grid-template-columns: auto 1fr; column-gap: .6rem; row-gap: .15rem; align-content: start; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--ctl); border-radius: var(--r-md); background: var(--card); cursor: pointer; font-weight: 400; }
+.choice input[type="radio"] { grid-column: 1; grid-row: 1 / span 2; align-self: start; margin: .35rem 0 0; accent-color: var(--accent); }
+.choice-title { grid-column: 2; grid-row: 1; }
+.choice-title { font-weight: 600; }
+.choice-line { grid-column: 2; color: var(--muted); font-size: var(--fs-sm); }
+.choice:has(input:checked) { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--card)); padding: calc(var(--sp-3) - 1px) calc(var(--sp-4) - 1px); }
+.choice:has(input:checked) .choice-title::before { content: "✓ "; content: "✓ " / ""; }
+.choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Phones: rows stack, their action goes full width. */
+@media (max-width: 599px) {
+  .ui-row { flex-direction: column; align-items: stretch; }
+  .ui-row-side { justify-content: space-between; flex-wrap: wrap; min-width: 0; }
+  .ui-row-side .ui-act { flex: 1 1 100%; }
+  .ui-row-side .ui-act, .ui-row-side .ui-act button { flex: 1; justify-content: center; }
+  .status-card { padding: var(--sp-4); }
+}
+
+/* Shared components, part 2 (#4146): notice, looser confirm, saved/undo,
+   empty state, skeleton rows and the one table style. Templates
+   "notice", "looser", "saved", "empty", "skeleton", "table". */
+.ui-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3) var(--sp-4); margin: var(--sp-4) 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--neutral-bg); }
+.ui-notice.warn { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+.ui-notice.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.ui-notice.ok { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.ui-notice p { margin: 0; flex: 1 1 20rem; color: var(--fg); overflow-wrap: anywhere; }
+.ui-notice .ui-act { margin: 0; }
+.ui-looser { padding: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; border-radius: var(--r-md); background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.ui-looser-title { font-weight: 600; color: var(--warn); margin: 0 0 var(--sp-1); }
+.ui-looser ul { margin: 0 0 var(--sp-3); padding-left: var(--sp-5); }
+.ui-looser-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.ui-looser-actions .ui-act { margin: 0; }
+.ui-saved { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; font-size: var(--fs-sm); }
+.ui-saved .ui-act, .ui-saved .ui-act button { margin: 0; padding: var(--sp-1) var(--sp-3); }
+.ui-empty { padding: var(--sp-5) var(--sp-4); text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r-md); }
+.ui-empty p { margin: 0 0 var(--sp-3); }
+.ui-empty p:last-child { margin: 0; }
+.ui-skeleton { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r-md); }
+.ui-skeleton li { padding: var(--sp-3) var(--sp-4); }
+.ui-skeleton li + li { border-top: 1px solid var(--line); }
+.ui-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-md); }
+.ui-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.ui-table caption { text-align: left; font-weight: 600; padding: var(--sp-3) var(--sp-4) 0; }
+.ui-table th, .ui-table td { text-align: left; padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line); vertical-align: top; }
+.ui-table th { font-weight: 500; color: var(--muted); }
+.ui-table tr:last-child td { border-bottom: 0; }
+.ui-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ui-table .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-sm); word-break: break-all; }
+.ui-table .n { white-space: nowrap; }
+.ui-table .bar { vertical-align: middle; }
+.ui-table-wrap + .ui-table-wrap, .ui-table-wrap + p, p + .ui-table-wrap { margin-top: var(--sp-3); }
+@media (max-width: 599px) {
+  .ui-table-wrap:has(.stack) { border: 0; }
+  .ui-table.stack thead { position: absolute; left: -9999px; }
+  .ui-table.stack, .ui-table.stack tbody, .ui-table.stack tr, .ui-table.stack th, .ui-table.stack td { display: block; }
+  .ui-table.stack tr { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); background: var(--card); }
+  .ui-table.stack th, .ui-table.stack td { border: 0; padding: var(--sp-1) 0; }
+  /* Only a cell with a label gets one: an actions cell shows no lone ": ". */
+  .ui-table.stack td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
+  .ui-table.stack .num { text-align: left; }
+  /* A long state ("acme uses 450 of 500 …") wraps inside the row on a phone. */
+  .ui-table.stack .going, .ui-table.stack .pill { white-space: normal; display: inline-block; }
+}
+
+/* A choice card that posts or loads on its own (the Team page's "Who works
+   here"): its form takes no space of its own, so the cards stay a grid. */
+.choice-form { display: contents; }
+
+/* A launcher's row: Pause and Change folded under More (#4136). */
+.agent-row > details.conn-more { flex-basis: auto; }
+.agent-row > details.conn-more[open] { flex-basis: 100%; }
+.conn-more-body { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-start; margin-top: .5rem; }
+.conn-more-body form { margin: 0; }
+
+/* Add a task's "Files it may change": many top folders wrap into rows, each
+   box its own size, with no sideways scroll at 375 px. */
+fieldset:has(> .pick-list) { min-width: 0; }
+.pick-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); margin: var(--sp-2) 0; }
+.pick-list label { min-width: 0; max-width: 100%; min-height: 44px; overflow-wrap: anywhere; }
+
+/* Phones (#4139): Today, Team and Rules match TodayPhone, TeamPhone and
+   RulesPhone. Lines wrap, rows stack, buttons take the full width and
+   nothing is wider than the screen at 375 px. */
+@media (max-width: 640px) {
+  .sc-actions { flex-direction: column; align-items: stretch; }
+  .sc-actions .ui-act, .sc-actions .ui-act button { width: 100%; justify-content: center; }
+  .status-card, .ui-row-main, .ui-row-body { min-width: 0; max-width: 100%; }
+  .pill, .going, .status, .ui-pill, ul.rows .when, ol.rows .when { white-space: normal; }
+  ul.rows li, ol.rows li { gap: .25rem .75rem; }
+  ul.rows .who, ol.rows .who, ul.rows .what, ol.rows .what { min-width: 0; flex: 1 1 100%; overflow-wrap: anywhere; }
+  .choices { grid-template-columns: 1fr; }
+  .set-control { min-width: 0; max-width: 100%; }
+  fieldset { min-width: 0; max-width: 100%; }
+}
+
+/* Phones (#5663): on Rules and Team the label is the tap target. Each tick or
+   round box is at least 24 px, its label at least 44 px tall, and a long label
+   wraps beside the box instead of running past the right edge. */
+@media (max-width: 599px) {
+  :where(label:has(> input[type="checkbox"]), label:has(> input[type="radio"])) { display: flex; align-items: flex-start; gap: var(--sp-2); }
+  label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-width: 0; max-width: 100%; min-height: 44px; padding: var(--sp-2) 0; overflow-wrap: anywhere; }
+  label > input[type="checkbox"], label > input[type="radio"] { flex: none; width: 24px; height: 24px; margin: 0; }
+  .brake-control, .brake-control label { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+}

@@ -1,0 +1,98 @@
+# Organizations and projects
+
+An **organization** is the top level of Mergepace: it holds your
+**projects**, the **people** who may change them, and the **code and work**
+they use. You make it in Mergepace, so it doesn't depend on any one git host.
+One organization can hold code from several places (a GitHub organization, a
+GitLab group, your own GitHub account) and work from a tracker (a Jira site,
+a Linear workspace). Its projects use all of it, and its rules apply to every
+repository in them.
+
+A person with one repository doesn't need to think about this: the first
+project is made inside an organization on the way, and you can see it from
+the header.
+
+## Words on screen
+
+- **Organization**: a Mergepace organization, with its name, such as
+  "organization FABRIKAM".
+- **Code account**: a GitHub organization or account, or a GitLab group or
+  user. Its name always comes with the host, such as "GitHub organization
+  mergepace" or "your GitHub account octo-owner".
+- **Work source**: a tracker connection, such as "Jira site acme.atlassian.net".
+- **Link to** and **Unlink from**: how code and work join or leave an
+  organization.
+
+## Make an organization
+
+Press **New organization** in the header's switcher, or on the home page.
+Type its name and press **Make organization**. That is the only question.
+
+Its page then opens on **Linked**, with **Link code** ready.
+
+## Link code and work
+
+On **Linked**, press **Link to** next to a code account you own. You need to
+be the owner of that account on its host and an Admin of the organization.
+If you are an Admin but not the owner, the page says "Ask an owner of GitHub
+organization acme to link it".
+
+Each code account can belong to only one organization. If it is already
+linked to another, the list says so and you can't pick it here.
+
+Use **Connect work** to add a tracker. Its connection belongs to this
+organization, and only this organization's projects use it.
+
+Once a code account is linked, its repositories can join the organization's
+projects. A repository that isn't in a project gets no agents and no merges
+from Mergepace.
+
+## Projects
+
+**Projects** lists the organization's projects, problems first. **New
+project** makes one inside the organization. A project belongs to exactly one
+organization, and it can hold repositories from any code account linked to
+it, on any host.
+
+## Who can do what
+
+Each person has one role in the organization:
+
+- **Owner**: made the organization, or owns a linked code account on its host.
+  Owners can delete the organization.
+- **Admin**: can change rules and limits, link and unlink code, and manage
+  people. A change that makes rules looser also needs admin on each repository
+  it reaches, on the host.
+- **Member**: has write access to at least one of the organization's
+  repositories on its host.
+- **Viewer**: can read the organization's pages.
+
+Owners and Admins add more people on **People**. Identity provider groups
+can be given a role there too.
+
+## Rules and limits
+
+**Rules** and **How much** apply to every repository in the organization's
+projects, unless a project or a repository sets its own. See [How to set rules
+for an organization](how-to/set-rules-for-an-organization.md) and
+[Organization rules in detail](reference/organization-rules-in-detail.md).
+
+## Decisions
+
+The Rules tab's **Decisions** link (`/o/<organization>/decisions`) lists the
+decisions people recorded for the organization's repositories, newest first,
+with the repository and the issue each one answers. It only lists: press a
+decision to open it on its repository. See [Decisions](../decisions.md).
+
+## Unlink code, or delete the organization
+
+- **Unlink** on **Linked** takes a code account's repositories out of the
+  organization's projects. The page first lists what gets looser, and only
+  the admins of those repositories can finish it.
+- **Delete organization** is at the bottom of **Rules › More**. Only an Owner
+  can do it: type the organization's name and press **Delete organization**.
+  Its projects, settings and connections go with it, and its code accounts are
+  unlinked. Nothing changes on the code host.
+
+If the Mergepace GitHub App is removed from a code account, only that account
+is unlinked. The organization keeps its other code, projects and connections.

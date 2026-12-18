@@ -1,0 +1,209 @@
+// Package agent holds the agent adapters: one for each coding agent that
+// `mergepace work` can run by name. An adapter says how to run one start
+// headless, its headless defaults, its tier presets, how to check, install
+// and sign in to the agent, and how to read the agent's usage from its
+// output; nothing outside an adapter names an agent or a model. Adding one is a file here, its test
+// (agenttest.Run) and a docs page. Design: docs/design/launch, "Agent
+// adapters with presets".
+package agent
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/mergepace/mergepace/internal/integration"
+	"github.com/mergepace/mergepace/internal/usage"
+)
+
+// Adapter is one coding agent.
+type Adapter interface {
+	// Name is the name `--agent` takes, e.g. "claude".
+	Name() string
+	// Spec describes the adapter on the integrations base (Area agent).
+	Spec() integration.Spec
+	// Command is the command for one run: the agent's headless command,
+	// then extra (the person's own arguments, passed on as they are), then
+	// "--" and task as the last argument, so an option that takes a list
+	// can't swallow the task. It never changes extra.
+	Command(extra []string, task string) []string
+	// Defaults are the headless defaults that come first in extra: the
+	// narrowest tool and sandbox options the agent offers that still let it
+	// edit files in its folder, run commands, push and call Mergepace. Never
+	// an option that skips every permission. The person may replace them
+	// (mergepace work --agent-args). They can't limit the network: that is
+	// the container's job. Every call returns a new slice.
+	Defaults() []string
+	// SetByDefaults returns the arguments in args that set something
+	// Defaults also sets (a tool list, a permission mode, a sandbox), as
+	// they appear in args; nil when there are none. mergepace work refuses
+	// such arguments next to the defaults, because some agents add repeated
+	// lists up, which would make saved arguments looser.
+	SetByDefaults(args []string) []string
+	// SetByTier returns the arguments in args that set something the tier
+	// presets set (the model, or how hard it reasons), as they appear in
+	// args; nil when there are none. When the person's own arguments for
+	// every run (mergepace work --args) set it, the worker leaves the
+	// presets out, so a model chosen before the presets existed still runs.
+	SetByTier(args []string) []string
+	// Tier is the adapter's preset for tier ("light", "standard" or
+	// "strong"): the arguments that pick its model or setting, using the
+	// vendor's stable aliases. nil for a tier it has no preset for, or a
+	// name it doesn't know. Every call returns a new slice.
+	Tier(tier string) []string
+	// Looser returns, in plain words, what args allow that Defaults don't:
+	// one line for each option that widens them (a broader permission
+	// mode, more tools, folders outside the agent's own, no sandbox) or
+	// that the adapter can't compare with them (an option it doesn't
+	// know, a settings file or profile it can't read), which counts as
+	// looser, and one for each control the defaults set that args leave
+	// out (the agent's own settings then decide, which Mergepace can't
+	// read, so that counts as looser too). args are every argument a run gets before the task (the
+	// defaults or the person's --agent-args, then --args and the tier's).
+	// nil when nothing is looser. mergepace work and mergepace setup list
+	// these under "Looser:" before the worker starts.
+	Looser(args []string) []string
+	// Setup is how a person checks, installs and signs in to the agent.
+	Setup() Setup
+	// Collector reads one run's output into a usage report. Every call
+	// returns a new collector.
+	Collector() usage.Collector
+}
+
+// Enver is an adapter whose headless runs need environment variables of
+// their own, set by mergepace work for every run (after the computer's, so
+// they win): for example, to keep the agent from loading tools it would
+// otherwise bring from the person's own account.
+type Enver interface {
+	// Env is the variables every run gets. Every call returns a new map.
+	Env() map[string]string
+}
+
+// RunEnv is a's Env when it is an Enver; nil when it isn't, or a is nil.
+func RunEnv(a Adapter) map[string]string {
+	if e, ok := a.(Enver); ok {
+		return e.Env()
+	}
+	return nil
+}
+
+// Setup is how a person gets an agent ready on a machine (used by
+// mergepace work, and by mergepace setup).
+type Setup struct {
+	// Check is a command that succeeds when the agent is installed, e.g.
+	// its --version; it never asks anything and never changes anything.
+	Check []string
+	// Install is the one command a person runs to install the agent, from
+	// the vendor's official source.
+	Install string
+	// SignIn is the one command a person runs to sign in to the agent.
+	SignIn string
+	// SignedIn is a command that succeeds only when the agent is signed
+	// in on this machine; like Check, it never asks or changes anything.
+	// Its output is never shown or sent anywhere: Mergepace never sees the
+	// agent's own sign-in.
+	SignedIn []string
+	// SignedInSays, when set, reads the output of SignedIn when it
+	// succeeded and reports whether it says the agent is signed in, for an
+	// agent whose check doesn't fail when signed out. nil: succeeding is
+	// enough.
+	SignedInSays func(out string) bool
+	// KeyEnv is the name of the environment variable that holds the
+	// agent's API key when it runs without a person signed in (in CI),
+	// e.g. ANTHROPIC_API_KEY. "" when the adapter doesn't say: then a
+	// person names it. Only the name, never a value.
+	KeyEnv string
+}
+
+// Tiers are the tier names, weakest first.
+var Tiers = []string{"light", "standard", "strong"}
+
+// registry holds the adapters by name.
+var registry = new(integration.Registry[Adapter])
+
+// Register adds a to the registry. It panics on a nil adapter or a name
+// that is empty, badly formed or already taken (see integration.Registry).
+// Adapters call it from an init function.
+func Register(a Adapter) { registry.Register(a) }
+
+// For returns the adapter registered under name.
+func For(name string) (Adapter, bool) { return registry.Lookup(name) }
+
+// Names returns the registered names, sorted.
+func Names() []string { return registry.Names() }
+
+// All returns the registered adapters in name order.
+func All() []Adapter { return registry.All() }
+
+// withTask is argv, extra, "--", task: the shape every adapter's headless
+// command has.
+func withTask(argv []string, extra []string, task string) []string {
+	out := make([]string, 0, len(argv)+len(extra)+2)
+	out = append(out, argv...)
+	out = append(out, extra...)
+	return append(out, "--", task)
+}
+
+// looserArgs walks args for Looser: each option is looked up in known
+// (option name → how many values follow it, and what it allows beyond
+// the defaults: "" when nothing). An option given as "name=value" carries
+// its value. An option not in known, and a bare argument no option took,
+// can't be compared, so it counts as looser.
+func looserArgs(args []string, known map[string]looserOpt) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, value, hasValue := strings.Cut(a, "=")
+		o, ok := known[name]
+		if !ok || !strings.HasPrefix(name, "-") {
+			out = append(out, fmt.Sprintf("%s: an option Mergepace can't compare with the headless defaults", a))
+			continue
+		}
+		var values []string
+		switch {
+		case hasValue:
+			values = []string{value}
+		case o.values < 0: // a list: every argument up to the next option
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				values = append(values, args[i])
+			}
+		default:
+			for n := 0; n < o.values && i+1 < len(args); n++ {
+				i++
+				values = append(values, args[i])
+			}
+		}
+		if o.looser != nil {
+			if l := o.looser(values); l != "" {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// looserOpt is one option Looser knows: how many values follow it (-1: a
+// list) and what it allows beyond the defaults (nil or "": nothing).
+type looserOpt struct {
+	values int
+	looser func(values []string) string
+}
+
+// always is a looserOpt.looser that always says line.
+func always(line string) func([]string) string {
+	return func([]string) string { return line }
+}
+
+// optionsNamed returns the arguments in args that are one of names, given
+// as "name" or "name=value".
+func optionsNamed(args []string, names ...string) []string {
+	var out []string
+	for _, a := range args {
+		name, _, _ := strings.Cut(a, "=")
+		if slices.Contains(names, name) {
+			out = append(out, a)
+		}
+	}
+	return out
+}

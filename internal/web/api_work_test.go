@@ -1,0 +1,270 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/agenttoken"
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/launcher"
+	"github.com/mergepace/mergepace/internal/route"
+)
+
+// silentStarts is a LauncherStore with one start to check (silentEndStore),
+// saving a silent end once as store.DB does.
+type silentStarts struct {
+	LauncherStore
+	mu    sync.Mutex
+	start launcher.Start
+	saved int
+	words string
+}
+
+func (f *silentStarts) Start(_ context.Context, repo, id string) (launcher.Start, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !strings.EqualFold(repo, f.start.Repo) || id != f.start.ID {
+		return launcher.Start{}, false, nil
+	}
+	return f.start, true, nil
+}
+
+func (f *silentStarts) NoteStartSilentEnd(_ context.Context, _, _ string, at time.Time, words string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.start.SilentEnd.IsZero() {
+		return false, nil
+	}
+	f.start.SilentEnd, f.start.LastWords = at, words
+	f.saved++
+	f.words = words
+	return true, nil
+}
+
+// silentHost is the pull request the check reads (#9, open, head c2 made
+// at headAt), its comments and reviews, and the comments posted on it.
+// fail makes every read fail.
+type silentHost struct {
+	changeHost
+	mu       sync.Mutex
+	headAt   time.Time
+	comments []github.Comment
+	reviews  []github.Review
+	posted   []string
+	fail     bool
+}
+
+func (h *silentHost) GetPull(_ context.Context, owner, name string, n int) (github.PullDetail, error) {
+	var p github.PullDetail
+	if h.fail || !strings.EqualFold(owner+"/"+name, "acme/app") || n != 9 {
+		return p, errors.New("can't read")
+	}
+	p.State, p.Head.SHA = "open", "c2"
+	return p, nil
+}
+
+func (h *silentHost) CommitTime(_ context.Context, _, _, sha string) (time.Time, error) {
+	if sha != "c2" {
+		return time.Time{}, errors.New("unknown commit")
+	}
+	return h.headAt, nil
+}
+
+func (h *silentHost) PullComments(context.Context, string, string, int) ([]github.Comment, error) {
+	return h.comments, nil
+}
+
+func (h *silentHost) PullReviews(context.Context, string, string, int) ([]github.Review, error) {
+	return h.reviews, nil
+}
+
+func (h *silentHost) CommentIssue(_ context.Context, _, _ string, n int, body string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n != 9 {
+		return errors.New("wrong pull request")
+	}
+	h.posted = append(h.posted, body)
+	return nil
+}
+
+func (h *silentHost) bodies() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.posted...)
+}
+
+// #6617: a builder fixing a review that got its claim and ended with no
+// push and no comment gets one Mergepace comment with its last words, as
+// quoted data with secrets hidden, and the dispatcher is asked to run; a
+// builder that pushed, commented or was reviewed after its start, a start
+// of another kind or without a claim, and a pull request that can't be
+// read change nothing (fail closed).
+func TestNoteSilentEnd(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	builder := launcher.Start{ID: "s-00aa", Repo: "acme/app", Role: launcher.RoleBuilder, Rule: "changes", PR: 9, Task: "#3", At: at, ClaimGranted: true}
+	const words = "Stopped: @octo the test needs a database ```rm``` token: mpt_abcdefgh12345678"
+	type result struct {
+		saved  int
+		posted []string
+		kicks  int
+	}
+	optIn := true
+	run := func(st launcher.Start, host *silentHost) result {
+		t.Helper()
+		store := &silentStarts{start: st}
+		var kicks int
+		var mu sync.Mutex
+		s := &Server{Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return at.Add(time.Hour) }}
+		s.Launch.Store = store
+		s.Launch.KickIfLaunchers = func(string) { mu.Lock(); kicks++; mu.Unlock() }
+		s.ChangeHost = host
+		s.Router = &route.Router{ConfigFor: func(string) (config.Config, error) {
+			cfg := config.Default()
+			cfg.Handoff.OpenPullRequest = optIn
+			return cfg, nil
+		}}
+		s.noteSilentEnd(context.Background(), "Acme/App", "s-00aa", words)
+		s.noteSilentEnd(context.Background(), "acme/app", "s-00aa", "again") // once per start
+		s.Launch.kicks.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return result{store.saved, host.bodies(), kicks}
+	}
+
+	got := run(builder, &silentHost{headAt: at.Add(-time.Hour),
+		comments: []github.Comment{{CreatedAt: at.Add(-time.Minute)}}, reviews: []github.Review{{SubmittedAt: at.Add(-time.Minute)}}})
+	if got.saved != 1 || len(got.posted) != 1 || got.kicks != 1 {
+		t.Fatalf("silent end: saved %d, posted %q, kicks %d: want one each", got.saved, got.posted, got.kicks)
+	}
+	body := got.posted[0]
+	for _, want := range []string{"A builder ended without a fix or an answer. Its last words:\n\n````text\n", "token: [hidden]", "builder on the strong tier"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("comment %q: want %q", body, want)
+		}
+	}
+	if strings.Contains(body, "mpt_") {
+		t.Errorf("comment %q shows the key", body)
+	}
+	if i := strings.Index(body, "@octo"); i < strings.Index(body, "````text") || i > strings.LastIndex(body, "````") {
+		t.Errorf("comment %q: the words must sit inside the code block", body)
+	}
+
+	// Without the opt-in (handoff.open_pull_request), nothing is posted on
+	// the user's repository: the silent end is still saved and the
+	// dispatcher still runs (AGENTS.md, "Read-only by default").
+	optIn = false
+	if got := run(builder, &silentHost{headAt: at.Add(-time.Hour)}); got.saved != 1 || len(got.posted) != 0 || got.kicks != 1 {
+		t.Fatalf("without the opt-in: saved %d, posted %q, kicks %d: want saved and kicked, nothing posted", got.saved, got.posted, got.kicks)
+	}
+	optIn = true
+
+	ci := builder
+	ci.Rule = "ci_failing"
+	if got := run(ci, &silentHost{headAt: at.Add(-time.Hour)}); got.saved != 1 || len(got.posted) != 1 || strings.Contains(got.posted[0], "strong tier") {
+		t.Fatalf("CI fixer: %+v: want one comment that promises no strong builder", got)
+	}
+
+	merge := builder
+	merge.Rule = "merge"
+	noClaim := builder
+	noClaim.ClaimGranted = false
+	for name, tc := range map[string]struct {
+		st   launcher.Start
+		host *silentHost
+	}{
+		"pushed after its start":    {builder, &silentHost{headAt: at.Add(time.Minute)}},
+		"commented after its start": {builder, &silentHost{headAt: at.Add(-time.Hour), comments: []github.Comment{{CreatedAt: at.Add(time.Minute)}}}},
+		"reviewed after its start":  {builder, &silentHost{headAt: at.Add(-time.Hour), reviews: []github.Review{{SubmittedAt: at.Add(time.Minute)}}}},
+		"pull request unreadable":   {builder, &silentHost{fail: true}},
+		"another kind of start":     {merge, &silentHost{headAt: at.Add(-time.Hour)}},
+		"no claim granted":          {noClaim, &silentHost{headAt: at.Add(-time.Hour)}},
+	} {
+		if got := run(tc.st, tc.host); got.saved != 0 || len(got.posted) != 0 || got.kicks != 0 {
+			t.Errorf("%s: %+v: want nothing saved or posted", name, got)
+		}
+	}
+}
+
+// #6617: the worker's end of a builder start carries its last words, and
+// /api/v1/work/end checks the end before giving the key's claims back; an
+// end without check_silent checks nothing.
+func TestWorkEndChecksSilentEnd(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	tokens, err := agenttoken.NewSigner(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, worker, err := tokens.MakeWorker([]string{"acme/app"}, agenttoken.RoleBuilder, "octo", 5, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := func(body func(key string) string) *silentHost {
+		t.Helper()
+		key, _, err := tokens.MakeStart(worker, "acme/app", "s-00aa", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := &silentHost{headAt: now.Add(-2 * time.Hour)}
+		s := &Server{Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }, Tokens: tokens, Issued: &agenttoken.Registry{}}
+		s.Launch.Store = &silentStarts{start: launcher.Start{ID: "s-00aa", Repo: "acme/app", Role: launcher.RoleBuilder, Rule: "changes", PR: 9, At: now.Add(-time.Hour), ClaimGranted: true}}
+		s.ChangeHost = host
+		s.Router = &route.Router{ConfigFor: func(string) (config.Config, error) {
+			cfg := config.Default()
+			cfg.Handoff.OpenPullRequest = true // posting is opt-in
+			return cfg, nil
+		}}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/work/end", strings.NewReader(body(key)))
+		r = r.WithContext(context.WithValue(r.Context(), keyClaimsKey{}, worker))
+		w := httptest.NewRecorder()
+		s.apiWorkEnd(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("work/end: %d %s", w.Code, w.Body)
+		}
+		return host
+	}
+	host := end(func(key string) string {
+		return `{"token":"` + key + `","check_silent":true,"last_words":"I couldn't run the tests."}`
+	})
+	if got := host.bodies(); len(got) != 1 || !strings.Contains(got[0], "I couldn't run the tests.") {
+		t.Fatalf("posted %q: want the builder's last words once", got)
+	}
+	if got := end(func(key string) string { return `{"token":"` + key + `"}` }).bodies(); len(got) != 0 {
+		t.Fatalf("posted %q for an end that asked no check", got)
+	}
+}
+
+// TestSilentEndCommentSaysWhatComesNext: the comment on a silent end says
+// what Mergepace does next in each case: a strong builder after a light
+// one, and after a strong one either another strong builder or a hold for a
+// person (that depends on the count, so the comment names both).
+func TestSilentEndCommentSaysWhatComesNext(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		review, strong bool
+		want, not      string
+	}{
+		{"review, light builder", true, false, "Next, Mergepace starts a builder on the strong tier for this review.", "waits for a person"},
+		{"review, strong builder", true, true, "If two strong builders end this way, Mergepace holds the pull request for a person.", "starts a builder on the strong tier"},
+		{"CI fixer", false, false, "", "strong"},
+	} {
+		body := silentEndComment("I couldn't run the tests.", tc.review, tc.strong)
+		if tc.want != "" && !strings.Contains(body, tc.want) {
+			t.Errorf("%s: comment %q: want %q", tc.name, body, tc.want)
+		}
+		if strings.Contains(body, tc.not) {
+			t.Errorf("%s: comment %q: must not say %q", tc.name, body, tc.not)
+		}
+	}
+}

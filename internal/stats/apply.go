@@ -1,0 +1,154 @@
+package stats
+
+import (
+	"time"
+
+	"github.com/mergepace/mergepace/internal/config"
+)
+
+// Applying an auto suggestion (design, "Suggestions that act", kind 2).
+// Decide is pure: the background worker reads the facts, asks Decide on
+// each tick and applies only what it allows (AutoApplies, build step 3).
+const (
+	// ApplyHeldFor is how far apart the two ticks in a row must be on which
+	// the suggestion's condition held.
+	ApplyHeldFor = 15 * time.Minute
+	// ApplyQuietFor is how long after an admin set the setting by hand at a
+	// level, or after the same rule was undone there, Mergepace doesn't
+	// apply it there again (it shows as ask meanwhile).
+	ApplyQuietFor = 30 * 24 * time.Hour
+	// FirstFor is how long rule 10 hands the blocker out first
+	// (routing.first, at most config.MaxFirstDays).
+	FirstFor = config.MaxFirstDays * 24 * time.Hour
+)
+
+// The settings an auto suggestion changes, by their names in the levels
+// and the server's file.
+const (
+	TargetOneAtATime = "routing.one_at_a_time" // rule 9: add the file
+	TargetFirst      = "routing.first"         // rule 10: hand the blocker out first
+)
+
+// AutoTarget is the change an auto suggestion makes: the setting and what
+// it adds there. Neither change is ever looser: a longer
+// routing.one_at_a_time list or one more task handed out first only holds
+// work or reorders it.
+type AutoTarget struct {
+	Setting string // TargetOneAtATime or TargetFirst
+	// Path is the file added to routing.one_at_a_time (TargetOneAtATime).
+	Path string
+	// Ref is the task handed out first (TargetFirst), as routing.first keeps
+	// it (config.NormalFirstRef); it is handed out first for FirstFor.
+	Ref string
+}
+
+// Target is the change s makes when it is applied; ok is false when s
+// isn't one of the two auto rows (rule 9 for a file that isn't generated,
+// rule 10 for a task), or its file or task can't be read: then a person
+// decides (fail closed).
+func Target(s Suggestion) (AutoTarget, bool) {
+	if s.Kind != KindAuto {
+		return AutoTarget{}, false
+	}
+	switch s.ID {
+	case SuggestFileClash:
+		p := numberOf(s, "File")
+		if p == "" || config.OneAtATimeError([]string{p}) != nil {
+			return AutoTarget{}, false
+		}
+		return AutoTarget{Setting: TargetOneAtATime, Path: p}, true
+	case SuggestWaitsOnTask:
+		// routing.first holds tasks: a pull request the tasks wait on is
+		// never handed out, so a person gets it reviewed and merged.
+		if s.HostLink != HostTask {
+			return AutoTarget{}, false
+		}
+		ref := config.NormalFirstRef(s.HostRef)
+		if config.FirstRefError(ref) != nil {
+			return AutoTarget{}, false
+		}
+		return AutoTarget{Setting: TargetFirst, Ref: ref}, true
+	}
+	return AutoTarget{}, false
+}
+
+// numberOf is the value of s's number labelled label, or "".
+func numberOf(s Suggestion, label string) string {
+	for _, n := range s.Numbers {
+		if n.Label == label {
+			return n.Value
+		}
+	}
+	return ""
+}
+
+// ApplyFacts are what Decide needs about the level the suggestion is for
+// and the setting it changes (Target). The zero value is facts that
+// couldn't be read: it gives ask.
+type ApplyFacts struct {
+	// Read is true when the facts below were read. False (they couldn't
+	// be) gives ask.
+	Read bool
+	// Apply is suggestions.apply in force at the level: config.SuggestionsAuto
+	// or config.SuggestionsAsk; anything else counts as ask.
+	Apply string
+	// LockedAbove is true when a level above locks the setting Target
+	// changes (locked or stricter: Mergepace never applies over a lock).
+	LockedAbove bool
+	// SetByHand is when an admin last set that setting by hand at this
+	// level; zero when never.
+	SetByHand time.Time
+	// Undone is when the same rule was last undone at this level; zero when
+	// never.
+	Undone time.Time
+}
+
+// The reasons Decide gives, in plain words. Each one but WhyApplied says
+// why the suggestion shows as ask.
+const (
+	WhyApplied      = "Mergepace made this change: it held on two checks 15 minutes apart."
+	WhyNotAuto      = "A person decides this one."
+	WhyNotRead      = "Mergepace couldn't read this level's settings, so a person decides."
+	WhyAskSet       = "Apply suggestions is set to ask here, so a person decides."
+	WhyLocked       = "A level above locks this setting, so a person decides."
+	WhySetByHand    = "An admin changed this setting here in the last 30 days, so a person decides."
+	WhyUndone       = "This change was undone here in the last 30 days, so a person decides."
+	WhyNotHeldTwice = "Mergepace makes this change once it holds on two checks 15 minutes apart."
+)
+
+// Decide says whether the auto suggestion s is applied now, at the level
+// facts are about, and why. seen are the times of the ticks in a row on
+// which s's condition held, oldest first, ending with this tick (a tick on
+// which it didn't hold starts the list again). It applies only when s is
+// one of the two auto rows (Target), the facts were read, suggestions.apply
+// in force is auto, the setting isn't locked above, no admin set it by hand
+// at this level and the same rule wasn't undone there in the last
+// ApplyQuietFor, and the condition held on the last two ticks, at least
+// ApplyHeldFor apart. Otherwise s shows as ask, with the reason. A time
+// after now can't be trusted: it counts as recent (fail closed).
+func Decide(s Suggestion, seen []time.Time, facts ApplyFacts, now time.Time) (apply bool, why string) {
+	if _, ok := Target(s); !ok {
+		return false, WhyNotAuto
+	}
+	switch {
+	case !facts.Read:
+		return false, WhyNotRead
+	case config.CleanSuggestions(facts.Apply) != config.SuggestionsAuto:
+		return false, WhyAskSet
+	case facts.LockedAbove:
+		return false, WhyLocked
+	case within(facts.SetByHand, ApplyQuietFor, now):
+		return false, WhySetByHand
+	case within(facts.Undone, ApplyQuietFor, now):
+		return false, WhyUndone
+	}
+	if n := len(seen); n < 2 || seen[n-1].After(now) || seen[n-1].Sub(seen[n-2]) < ApplyHeldFor {
+		return false, WhyNotHeldTwice
+	}
+	return true, WhyApplied
+}
+
+// within reports whether t is set and less than d before now, or after now.
+func within(t time.Time, d time.Duration, now time.Time) bool {
+	return !t.IsZero() && now.Sub(t) < d
+}

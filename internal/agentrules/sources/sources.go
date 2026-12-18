@@ -1,0 +1,118 @@
+// Package sources is where the documents agents may read come from (a web
+// page, and later Google Docs, Confluence, Notion, SharePoint). Each
+// source is an adapter on the shared base (internal/integration): a Spec in
+// the area integration.AreaDocSource, registered in Default. Nothing outside
+// an adapter's own file names its service.
+//
+// The limits every source shares are enforced here, in Fetch, not left to
+// each adapter. An adapter's test runs the suite in sourcetest.
+package sources
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/mergepace/mergepace/internal/integration"
+)
+
+// The limits every source shares.
+const (
+	// MaxDocBytes is the most text of one document; the rest is cut.
+	MaxDocBytes = 200 * 1024
+	// MaxFolderDocs is the most documents read from one folder.
+	MaxFolderDocs = 50
+	// CutNote ends a document that was cut.
+	CutNote = "[cut at 200 KB]"
+)
+
+// Doc is one document, as text: Markdown or plain text.
+type Doc struct {
+	Title string
+	Text  string
+	// Version changes when the text changes and not otherwise: a hash of the
+	// text, or the service's own revision.
+	Version string
+}
+
+// Changes is how a source learns a document changed.
+type Changes string
+
+// The ways a source learns of changes.
+const (
+	ChangesEvent Changes = "event" // the service tells Mergepace
+	ChangesDaily Changes = "daily" // Mergepace reads it once a day
+)
+
+// DocSource reads documents from one kind of service.
+type DocSource interface {
+	// Name is the registered name, the same as Spec().Name.
+	Name() string
+	// Spec describes the source; its Area is integration.AreaDocSource.
+	Spec() integration.Spec
+	// Check says what is wrong with an address, in plain words that also say
+	// what a good one looks like; nil when it is fine. It makes no call.
+	Check(address string) error
+	// Read reads one document. Its errors never hold a secret or the
+	// service's answer. Callers use Fetch, which adds the shared limits.
+	Read(ctx context.Context, address string) (Doc, error)
+	// Changes says how the source learns of changes.
+	Changes() Changes
+}
+
+// Default holds the registered doc sources.
+var Default integration.Registry[DocSource]
+
+// Fetch reads the document at address from src: it checks the address, reads
+// it, and applies the shared limits (the text is cut at MaxDocBytes, on a
+// character boundary, with a plain note).
+func Fetch(ctx context.Context, src DocSource, address string) (Doc, error) {
+	if err := src.Check(address); err != nil {
+		return Doc{}, err
+	}
+	doc, err := src.Read(ctx, address)
+	if err != nil {
+		return Doc{}, err
+	}
+	doc.Text = CutText(doc.Text)
+	if doc.Version == "" {
+		doc.Version = VersionOf(doc.Text)
+	}
+	return doc, nil
+}
+
+// CutText cuts text to MaxDocBytes (never inside a character) and adds
+// CutNote when it did.
+func CutText(text string) string {
+	if len(text) <= MaxDocBytes {
+		return text
+	}
+	cut := text[:MaxDocBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return strings.TrimRight(cut, " \n") + "\n\n" + CutNote + "\n"
+}
+
+// CapFolder keeps the first MaxFolderDocs items of a folder and says in plain
+// words when it dropped some ("" when it didn't).
+func CapFolder[T any](items []T) ([]T, string) {
+	if len(items) <= MaxFolderDocs {
+		return items, ""
+	}
+	return items[:MaxFolderDocs], fmt.Sprintf("Read the first %d of %d documents in this folder.", MaxFolderDocs, len(items))
+}
+
+// VersionOf is the version of a text: a hash of it.
+func VersionOf(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// ErrNotText is returned when an address answers with something that isn't
+// text (an image, a file to download).
+var ErrNotText = errors.New("That address isn't a text page. Give the address of a page or document, not of a file to download.")

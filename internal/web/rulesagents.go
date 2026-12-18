@@ -1,0 +1,1165 @@
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mergepace/mergepace/internal/access"
+	"github.com/mergepace/mergepace/internal/agentrules"
+	"github.com/mergepace/mergepace/internal/agentrules/sources"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// Rules › More settings › Rules for agents (docs/design/projects, "Rules
+// for agents add up", "Screens"): the rules from the levels above read
+// only, each with where it comes from, then this level's own rules (title
+// and text blocks), saved together with one Save and Discard. One section
+// (agentRulesView, the agent-rules-fold template) serves every level: the
+// repository's Rules page, where the repository's references (a document's
+// place and address, with its pin) are set too and a reference's newer
+// version waits for an admin to read the changes and accept it, and the
+// organization's and project's Rules pages (levelAgentRules in
+// levelpages.go). Each viewer sees the organization's and project's rules
+// only when their read-level answer would carry them; others see
+// "From organization acme (not shown)", with no titles.
+
+// agentRulesWarning is the warning above the rules.
+const agentRulesWarning = "Never put secrets in rules: every agent reads them."
+
+// agentRulesOrder ends the section: the order rules win in.
+const agentRulesOrder = "If rules disagree, the higher level wins: server, then organization, then project, then repository."
+
+// agentRulesMaxForm bounds the form: ten rules and ten references with
+// room to spare.
+const agentRulesMaxForm = 128 << 10
+
+// The actions of the section.
+const (
+	agentRulesSave   = "save"   // Save: the rules and references as the form shows them
+	agentRulesAccept = "accept" // Accept the held version of one reference
+	// agentRulesStarter is Use the starter rules (an organization with no
+	// rules of its own): the starter set saved as its own rules.
+	agentRulesStarter = "starter"
+)
+
+// diffMaxLines is the most lines of one side Show changes compares, and
+// diffShown the most changed lines it shows.
+const (
+	diffMaxLines = 1500
+	diffShown    = 200
+)
+
+// ReferenceStore is the part of the database the section reads and writes
+// through; the launcher store (store.DB) has it, found by type assertion as
+// the account store is. Without it, references show as not read yet.
+type ReferenceStore interface {
+	References(ctx context.Context, level, repo string) ([]store.StoredReference, error)
+	ReferencesHeld(ctx context.Context, level, repo string) (int64, string, error)
+	AcceptReference(ctx context.Context, id int64, heldPin string, by store.Who, level levels.Ref) (store.StoredReference, bool, error)
+}
+
+// referenceStore is the store the section uses, or nil.
+func (s *Server) referenceStore() ReferenceStore {
+	if s.Launch.Store != nil {
+		if rs, ok := s.Launch.Store.(ReferenceStore); ok {
+			return rs
+		}
+	}
+	return nil
+}
+
+// ruleRow is one rule of the section: where it is in the saved list (At),
+// its title and text.
+type ruleRow struct {
+	At          int
+	Title, Text string
+	Chars       int
+	Removed     bool // Remove this rule was ticked in a form shown again
+	// BeforeLock marks a rule set before a level above locked rules
+	// ("Added before acme locked rules"): it can only be removed.
+	BeforeLock string
+}
+
+// diffLine is one changed line of Show changes: Mark is "+" (new) or "-"
+// (gone).
+type diffLine struct{ Mark, Text string }
+
+// refRow is one reference of the section.
+type refRow struct {
+	At          int
+	Source      string // the source's name (git, web)
+	SourceTitle string
+	Address     string
+	Title       string
+	Pin         string // what is pinned: "" while nothing has been read
+	PinShown    string // the pin as a short code
+	LastRead    time.Time
+	Problem     string // why the last read failed, or the cap's refusal
+	Held        bool
+	HeldPin     string
+	HeldRead    time.Time
+	ID          int64 // the saved row: Accept and Show changes name it
+	ShowChanges bool  // Show changes was asked for this one (?changes=<ID>)
+	Changes     []diffLine
+	ChangesCut  bool // more changed lines than are shown, or too long to compare
+	ChangesNote string
+	NotRead     bool // nothing read yet
+	Removed     bool // Remove this document was ticked in a form shown again
+}
+
+// sourceChoice is one place documents come from, for the picker.
+type sourceChoice struct{ Name, Title, Hint string }
+
+// agentRulesView is the section, at any level.
+type agentRulesView struct {
+	Repo    string
+	CanEdit bool
+	Note    string // why nothing can be changed just now
+	Version string
+	// Open: a link asked for this section (?open=agent-rules), or a save
+	// of it was just answered.
+	Open bool
+	// Lock is the lock question below the rules, on an organization's or
+	// project's page for its admins (levelpages.go).
+	Lock *levelRow
+	// Post is where the form posts and Page the page the section is on
+	// (Discard, Show changes). Target is the part of the page an htmx
+	// answer replaces and Select the part of the answer it takes (""
+	// takes the whole answer: the repository's Rules body).
+	Post, Page, Target, Select string
+	// Setting is what a level's page posts with the form
+	// (levelRulesSave), beside Version, the setting's version there.
+	Setting string
+	// Here names this level's own rules, None says there are none yet and
+	// EditWho who can change them, for someone who can't.
+	Here, None, EditWho string
+	// StarterOffer shows Use the starter rules (#5347).
+	StarterOffer bool
+	// Above is the rules (and on a repository's page the server's
+	// references) from the levels above, read only, each with where it
+	// comes from; an organization or project whose rules the viewer may
+	// not see is one row "From organization acme (not shown)", with no
+	// titles. LockNote says which level above locked rules, and who can
+	// unlock them.
+	Above    []uiRow
+	LockNote string
+	// Starter says only the server's rules apply here ("Only the starter
+	// rules apply here"): no organization, project or repository rules.
+	Starter string
+	// HiddenHere: this level's own rules aren't shown to the viewer
+	// ("(not shown)", in Above's words).
+	HiddenHere string
+	// RefsHere: references are set in this section. RefsVersion is, on an
+	// organization's or a project's page, the version of its references
+	// the form read (Version is its rules'); on a repository's page
+	// Version covers both. RefsOrg names the organization a repository
+	// file must be in ("this repository's organization"), RefsHiddenWho
+	// who sees the references not shown, and RefsLocked says a level above
+	// locked references.
+	RefsHere                                        bool
+	RefsVersion, RefsOrg, RefsHiddenWho, RefsLocked string
+	// ReadOnly is the repository's own rules and references as text, for
+	// someone who can't change them (never greyed-out fields).
+	ReadOnly []uiRow
+	// Own rules and references, for the form.
+	Rules []ruleRow
+	Refs  []refRow
+	// RefsHidden counts the references not shown to this viewer: only
+	// people whose read-level answer carries references (live code host
+	// write on the repository, or its admins) see them.
+	RefsHidden int
+	// LooserUI is the "Looser:" confirm (the shared looser block).
+	LooserUI *uiLooser
+	Sources  []sourceChoice
+	// RoomRule, RoomRef: another rule, another reference fits.
+	RoomRule, RoomRef bool
+	// What the form posted again when it was refused, so nothing typed is lost.
+	NewTitle, NewText                        string
+	NewRefSource, NewRefAddress, NewRefTitle string
+	Problem                                  string
+	Saved                                    string
+	Unchanged                                bool
+	Stale                                    bool
+	Looser                                   []string
+	Confirm                                  string
+	NoSignIn                                 bool // adding references needs sign-in
+	Warning, Order                           string
+	MaxRules, MaxRefs                        int
+	MaxChars, MaxBlockChars                  int
+	Chars                                    int // the level's characters so far
+}
+
+// agentRulesVersion is the version a save sends back: a hash of the rules
+// and references, so a save over a change made meanwhile is refused.
+func agentRulesVersion(st settings.Settings) string {
+	b, _ := json.Marshal(struct {
+		B []agentrules.Block
+		R []agentrules.Reference
+	}{st.AgentRules, st.AgentReferences})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// shortPin is a pin the way the page shows it: a commit's first letters, a
+// long hash cut.
+func shortPin(p string) string {
+	if utf8.RuneCountInString(p) > 12 {
+		return string([]rune(p)[:12])
+	}
+	return p
+}
+
+// ownRules is the repository's rules that aren't principles (those have
+// their own section), where they sit in the saved list.
+func ownRules(blocks []agentrules.Block) []ruleRow {
+	var out []ruleRow
+	for i, b := range blocks {
+		if !b.IsPrinciple() {
+			out = append(out, ruleRow{At: i, Title: b.Title, Text: b.Text, Chars: b.Chars()})
+		}
+	}
+	return out
+}
+
+// sourceChoices are the doc sources this server reads, for the picker.
+func sourceChoices() []sourceChoice {
+	var out []sourceChoice
+	for _, n := range sources.Default.Names() {
+		if src, ok := sources.Default.Lookup(n); ok {
+			out = append(out, sourceChoice{Name: n, Title: src.Spec().Title})
+		}
+	}
+	return out
+}
+
+// refRows are refs with what is saved of each: its pin, when it was read,
+// why it couldn't be, and a newer version waiting. Show changes is worked
+// out only for the saved reference showID names (0: none), when a person
+// asks for it, never for every reference on every view.
+func refRows(refs []agentrules.Reference, saved []store.StoredReference, showID int64) []refRow {
+	byKey := map[string]store.StoredReference{}
+	for _, r := range saved {
+		byKey[r.Reference.Key()] = r
+	}
+	var out []refRow
+	for i, r := range refs {
+		row := refRow{At: i, Source: r.Source, Address: r.Address, Title: r.Title, NotRead: true}
+		if src, ok := sources.Default.Lookup(r.Source); ok {
+			row.SourceTitle = src.Spec().Title
+		} else {
+			row.SourceTitle = r.Source
+		}
+		if st, ok := byKey[r.Key()]; ok {
+			row.ID, row.Pin, row.PinShown, row.LastRead = st.ID, st.Pin, shortPin(st.Pin), st.LastRead
+			row.NotRead = st.Pin == ""
+			row.Problem = st.Problem
+			if st.HeldPin != "" {
+				row.Held, row.HeldPin = true, st.HeldPin
+				row.HeldRead = st.LastRead
+				if showID != 0 && st.ID == showID {
+					row.ShowChanges = true
+					row.Changes, row.ChangesCut, row.ChangesNote = lineDiff(st.PinnedText, st.HeldText)
+				}
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// lineDiff is the lines that differ between was and now, in order, "-" for
+// a line that is gone and "+" for one that is new. It compares whole lines
+// (a longest common subsequence), and says plainly when the documents are
+// too long to compare here.
+func lineDiff(was, now string) (out []diffLine, cut bool, note string) {
+	a, b := strings.Split(was, "\n"), strings.Split(now, "\n")
+	if len(a) > diffMaxLines || len(b) > diffMaxLines {
+		return nil, true, "These versions are too long to compare here. Read the document itself, then accept."
+	}
+	// at(i, j) is the length of the common part of a[i:] and b[j:], in one
+	// flat table (worked out only when Show changes is asked for).
+	w := len(b) + 1
+	lcs := make([]int32, (len(a)+1)*w)
+	at := func(i, j int) int32 { return lcs[i*w+j] }
+	for i := len(a) - 1; i >= 0; i-- {
+		for j := len(b) - 1; j >= 0; j-- {
+			if a[i] == b[j] {
+				lcs[i*w+j] = at(i+1, j+1) + 1
+			} else {
+				lcs[i*w+j] = max(at(i+1, j), at(i, j+1))
+			}
+		}
+	}
+	add := func(mark, text string) {
+		if len(out) >= diffShown {
+			cut = true
+			return
+		}
+		out = append(out, diffLine{mark, text})
+	}
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		switch {
+		case i < len(a) && j < len(b) && a[i] == b[j]:
+			i, j = i+1, j+1
+		case i < len(a) && (j == len(b) || at(i+1, j) >= at(i, j+1)):
+			add("-", a[i])
+			i++
+		default:
+			add("+", b[j])
+			j++
+		}
+	}
+	if cut {
+		note = "Only the first " + strconv.Itoa(diffShown) + " changed lines are shown."
+	}
+	return out, cut, note
+}
+
+// agentRulesLooser is what a save of this section makes looser
+// (settings.RulesPageLooser); a variable so a test can make a save looser.
+var agentRulesLooser = settings.RulesPageLooser
+
+// notSentPlainRules is the titles, as saved, of the plain rules of blocks
+// that the form takes out (Remove ticked, or both fields cleared) or edits
+// (a changed title or text), by their place in the saved list, so a rule
+// added in the same post never hides a removal. An edited rule counts as
+// the levels count it: the rule as it was is no longer sent
+// (levels.SettingLooser), so one decision serves both places.
+func notSentPlainRules(blocks []agentrules.Block, f agentRulesForm) []string {
+	var out []string
+	for i, b := range blocks {
+		if b.IsPrinciple() {
+			continue
+		}
+		t, tok := f.title[i]
+		x, xok := f.text[i]
+		cleared := tok && xok && cleanLine(t) == "" && strings.TrimSpace(x) == ""
+		if f.remove[i] || cleared || !sameJSON(agentrules.Clean([]agentrules.Block{b}), agentrules.Clean([]agentrules.Block{editedBlock(b, i, f)})) {
+			out = append(out, b.Title)
+		}
+	}
+	return out
+}
+
+// editedBlock is block b, at place i in the saved list, with the form's
+// title and text put in.
+func editedBlock(b agentrules.Block, i int, f agentRulesForm) agentrules.Block {
+	if t, ok := f.title[i]; ok {
+		b.Title = cleanLine(t)
+	}
+	if t, ok := f.text[i]; ok {
+		b.Text = strings.TrimSpace(strings.ReplaceAll(t, "\r\n", "\n"))
+	}
+	return b
+}
+
+// removedReferences is the titles of the references the form takes out
+// (Remove ticked), by their place in the saved list; a reference added in the
+// same post never hides a removal. A title edited in the same post still
+// names the saved one.
+func removedReferences(refs []agentrules.Reference, f agentRulesForm) []string {
+	var out []string
+	for i, r := range refs {
+		if f.refRemove[i] {
+			out = append(out, r.Title)
+		}
+	}
+	return out
+}
+
+// agentRulesJump is ?open= that opens More settings on Rules for agents.
+const agentRulesJump = "agent-rules"
+
+// The words of the section that differ by level.
+const (
+	agentRulesNoneRepo  = "This repository has no rules of its own yet."
+	agentRulesNoneLevel = "No rules are set here yet."
+)
+
+// newAgentRulesView is the section's parts that are the same at every
+// level.
+func newAgentRulesView(r *http.Request) *agentRulesView {
+	return &agentRulesView{Open: rulesJump(r) == agentRulesJump, Warning: agentRulesWarning, Order: agentRulesOrder,
+		MaxRules: agentrules.MaxBlocks, MaxRefs: agentrules.MaxReferences,
+		MaxChars: agentrules.MaxLevelChars, MaxBlockChars: agentrules.MaxBlockChars}
+}
+
+// agentRulesViewFor is the section for the Rules form sf as saved.
+func (s *Server) agentRulesViewFor(r *http.Request, repo string, sf *settingsForm) *agentRulesView {
+	if s.Settings == nil || sf == nil {
+		return nil
+	}
+	st, base := sf.Settings, s.Settings.Base
+	v := newAgentRulesView(r)
+	v.Repo, v.CanEdit, v.Version, v.Sources, v.RefsHere = repo, sf.CanEdit && !sf.Loading && !sf.Moving, agentRulesVersion(st), sourceChoices(), true
+	v.RefsOrg, v.RefsHiddenWho = "this repository's organization", "only people who can push to this repository see them"
+	v.Post, v.Page, v.Target = repoPath(repo)+"/rules/agent-rules", repoPath(repo)+"/rules", "#"+rulesBodyID
+	v.Here, v.None, v.EditWho = "This repository's rules", agentRulesNoneRepo, "Only the repository's admins can change these."
+	switch {
+	case sf.CanEdit && sf.Loading:
+		v.Note = "Saved settings are still loading. Try again in a minute."
+	case sf.CanEdit && sf.GivenUp:
+		v.Note = givenUpNote
+	case sf.CanEdit && sf.Moving:
+		v.Note = "This repository's settings are being moved just now. Try again in a minute."
+	}
+	v.NoSignIn = s.Auth == nil
+	v.Rules = ownRules(st.AgentRules)
+	for _, b := range st.AgentRules {
+		v.Chars += b.Chars()
+	}
+	v.RoomRule = len(st.AgentRules) < agentrules.MaxBlocks
+	// References show only to viewers whose read-level answer carries
+	// them (docs/design/projects, "Screens"); the rest see a count, and
+	// nothing about them is read.
+	showRefs := s.refsShown(r, repo, sf)
+	// The rules from above, as agents get them (rulesLevels): the
+	// organization's and project's only for a viewer whose read-level
+	// answer carries them (readerRules): on a private repository, or with
+	// live write on it.
+	server := agentrules.Server(s.serverAgentRules())
+	stack := []agentrules.Level{server, agentrules.Repository(strings.ToLower(repo), st.AgentRules)}
+	if lv, ok := s.rulesLevels(r.Context(), repo, server); ok {
+		stack = lv
+	} else if s.levelsOn(r.Context()) {
+		v.Note = strings.TrimSpace(v.Note + " The organization's and project's rules can't be read just now, so they aren't shown.")
+	}
+	seeAbove := showRefs
+	if !seeAbove {
+		private, known := s.repoPrivate(r.Context(), repo)
+		seeAbove = known && private
+	}
+	v.fillAbove(agentrules.Stack(stack...), agentrules.LevelRepository, stackLockName(stack), seeAbove, true)
+	v.RoomRef = showRefs && len(st.AgentReferences) < agentrules.MaxReferences
+	if showRefs {
+		var serverSaved, repoSaved []store.StoredReference
+		if db := s.referenceStore(); db != nil {
+			var err error
+			if serverSaved, err = db.References(r.Context(), store.RefLevelServer, ""); err != nil {
+				s.Log.Warn("rules for agents: couldn't read the server's references", "err", err)
+			}
+			if repoSaved, err = db.References(r.Context(), store.RefLevelRepository, repo); err != nil {
+				s.Log.Warn("rules for agents: couldn't read the repository's references", "repo", repo, "err", err)
+			}
+		}
+		for _, ref := range refRows(s.serverRefsShown(r.Context(), repo, base.AgentReferences, serverSaved), serverSaved, 0) {
+			v.Above = append(v.Above, uiRow{Title: ref.Title, Line: ref.line(), Pill: &uiPill{Text: "from this server"}})
+		}
+		// Show changes only for someone who may accept it.
+		var showID int64
+		if v.CanEdit && r.Method == http.MethodGet {
+			showID, _ = strconv.ParseInt(r.URL.Query().Get("changes"), 10, 64)
+		}
+		v.Refs = refRows(st.AgentReferences, repoSaved, showID)
+	} else {
+		v.RefsHidden = s.refsHiddenCount(r.Context(), repo, base.AgentReferences)
+	}
+	v.fillReadOnly()
+	return v
+}
+
+// refsHiddenCount is the "N references not shown" number for a viewer who
+// can't see references: only the server's references this viewer's
+// server-level view may see (serverRefsShown, the same rule as for those
+// shown to people who can), and none of the repository's own, which they
+// can't see. A server reference whose visibility can't be read (its saved
+// copy isn't there) isn't counted, so the number never reveals another
+// organization's private ones. Saved copies are read only when a listed
+// reference isn't public.
+func (s *Server) refsHiddenCount(ctx context.Context, repo string, listed []agentrules.Reference) int {
+	var saved []store.StoredReference
+	for _, ref := range listed {
+		if referencePublic(ref) {
+			continue
+		}
+		if db := s.referenceStore(); db != nil {
+			var err error
+			if saved, err = db.References(ctx, store.RefLevelServer, ""); err != nil {
+				s.Log.Warn("rules for agents: couldn't read the server's references", "err", err)
+				saved = nil
+			}
+		}
+		break
+	}
+	return len(s.serverRefsShown(ctx, repo, listed, saved))
+}
+
+// serverRefsShown are the server's references listed that repo's Rules
+// screen shows: the public ones, and the others only when they are sent
+// for repo (serverRefFor: a repository of repo's own organization, by the
+// owner ID saved at its first read). Another organization's private
+// reference isn't shown, not even counted, since on a shared server
+// nothing about one customer's references reaches another
+// (docs/design/projects, "Who may read what").
+func (s *Server) serverRefsShown(ctx context.Context, repo string, listed []agentrules.Reference, saved []store.StoredReference) []agentrules.Reference {
+	byKey := make(map[string]store.StoredReference, len(saved))
+	for _, st := range saved {
+		byKey[st.Reference.Key()] = st
+	}
+	owner := s.repoOwnerOnce(ctx, repo)
+	var out []agentrules.Reference
+	for _, ref := range listed {
+		if st, ok := byKey[ref.Key()]; referencePublic(ref) || (ok && s.serverRefFor(st, owner)) {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// fillReadOnly shows this level's rules and references as text to someone
+// who can't change them (never greyed-out fields).
+func (v *agentRulesView) fillReadOnly() {
+	if v.CanEdit {
+		return
+	}
+	for _, b := range v.Rules {
+		v.ReadOnly = append(v.ReadOnly, uiRow{Title: b.Title, Line: b.Text})
+	}
+	for _, ref := range v.Refs {
+		v.ReadOnly = append(v.ReadOnly, uiRow{Title: ref.Title, Line: ref.line()})
+	}
+}
+
+// askLooser puts the "Looser:" question of a save in the section: lines,
+// and Use it, which sends the form again with their key, or Cancel, back to
+// page.
+func (v *agentRulesView) askLooser(lines []string, page string) {
+	v.Looser, v.Confirm = lines, looserKey(lines)
+	v.LooserUI = &uiLooser{ID: "agent-rules-looser", Title: "Nothing is saved yet. This change is looser:", Lines: lines,
+		Use:  &uiAction{Label: "Use it", Form: "agent-rules-form", Name: "action", Value: agentRulesSave, Primary: true},
+		Keep: &uiAction{Label: "Cancel", Href: page + "?open=" + agentRulesJump + "#agent-rules"}}
+}
+
+// stackLockName is the name of the highest level of stack, above its last
+// one, that locks rules (agentrules.LockName), or "" when none does.
+func stackLockName(stack []agentrules.Level) string {
+	for _, l := range stack[:max(len(stack)-1, 0)] {
+		if l.Lock.Locks() {
+			return agentrules.LockName(l.From)
+		}
+	}
+	return ""
+}
+
+// rulesFromText names where a rule comes from, for its pill: "from this
+// server", "from organization acme", "from project Mobile app".
+func rulesFromText(f agentrules.From) string {
+	switch f.Level {
+	case agentrules.LevelServer:
+		return "from this server"
+	case agentrules.LevelOrganization:
+		return "from organization " + f.Name
+	case agentrules.LevelProject:
+		return "from project " + f.Name
+	}
+	return "from repository " + f.Name
+}
+
+// hiddenLevelText is what a viewer whose read-level answer doesn't carry a
+// level's rules sees of them: "From organization acme (not shown)".
+func hiddenLevelText(f agentrules.From) string {
+	return capitalize(rulesFromText(f)) + " (not shown)"
+}
+
+// onlyServerRules says whether no organization, project or repository sets
+// rules in rules (every rule in force, stacked), and then the line the
+// Rules page and Setup show: "Only the starter rules apply here." when
+// the server's are the starter rules, "No rules apply here yet." when
+// there are none.
+func onlyServerRules(rules []agentrules.Rule) (string, bool) {
+	starter := true
+	for _, r := range rules {
+		if r.From.Level != agentrules.LevelServer {
+			return "", false
+		}
+		if r.From.Label != agentrules.StarterLabel {
+			starter = false
+		}
+	}
+	switch {
+	case len(rules) == 0:
+		return "No rules apply here yet.", true
+	case starter:
+		return "Only the starter rules apply here.", true
+	}
+	return "Only this server's rules apply here.", true
+}
+
+// fillAbove fills the parts of the section that come from the levels above
+// own (an agentrules level name, the section's own): rules is every rule in
+// force down to own, stacked (server first), and lockedBy the name of the
+// highest level above that locks rules ("" when none). With seeAbove false
+// the organization's and project's rules show as "(not shown)" with no
+// titles; with seeHere false so do own's (on an organization's or project's
+// page). Principles aren't listed: they have their own section.
+func (v *agentRulesView) fillAbove(rules []agentrules.Rule, own, lockedBy string, seeAbove, seeHere bool) {
+	hidden := map[string]bool{}
+	for _, r := range rules {
+		fromAbove := r.From.Level == agentrules.LevelOrganization || r.From.Level == agentrules.LevelProject
+		if r.From.Level == own {
+			if fromAbove && !seeHere {
+				v.HiddenHere = hiddenLevelText(r.From)
+			}
+			continue
+		}
+		if fromAbove && !seeAbove {
+			if t := hiddenLevelText(r.From); !hidden[t] {
+				hidden[t] = true
+				v.Above = append(v.Above, uiRow{Title: t})
+			}
+			continue
+		}
+		if r.IsPrinciple() {
+			continue
+		}
+		v.Above = append(v.Above, uiRow{Title: r.Title, Line: r.Text, Pill: &uiPill{Text: rulesFromText(r.From)}})
+	}
+	if line, only := onlyServerRules(rules); only {
+		v.Starter = line
+	}
+	if lockedBy == "" {
+		return
+	}
+	who := "An admin of " + lockedBy + " can unlock them."
+	if lockedBy == agentrules.LockName(agentrules.From{}) {
+		who = "Whoever runs the server can unlock them."
+	}
+	v.LockNote = "🔒 " + lockedBy + " locked rules: nothing new can be added here, and rules added before the lock can only be removed. " + who
+	for i := range v.Rules {
+		v.Rules[i].BeforeLock = agentrules.From{AddedBeforeLock: lockedBy}.BeforeLockText()
+	}
+}
+
+// line is a reference's place and its pin, in a row's line.
+func (r refRow) line() string {
+	out := r.SourceTitle + ": " + r.Address
+	switch {
+	case r.Problem != "":
+		out += " · " + r.Problem
+	case r.NotRead:
+		out += " · not read yet"
+	default:
+		out += " · pinned " + r.PinShown + ", last read " + whenText(r.LastRead)
+	}
+	return out
+}
+
+// refsShown says whether the viewer of r may see references on repo's
+// Rules page: as a read-level answer carries them, to people with live
+// code host write on the repository (a grant never counts) and its admins.
+// Without sign-in everyone who reaches the page may change it (editAccess),
+// so they see them too. An access answer that can't be read shows none
+// (fail closed).
+func (s *Server) refsShown(r *http.Request, repo string, sf *settingsForm) bool {
+	return s.refsShownTo(r, repo, sf.CanEdit)
+}
+
+// refsShownTo is refsShown for a viewer who may (canEdit) or may not
+// change the repository's settings.
+func (s *Server) refsShownTo(r *http.Request, repo string, canEdit bool) bool {
+	if s.Auth == nil || canEdit {
+		return true
+	}
+	u := s.Auth.Current(r)
+	if u == nil || s.App == nil {
+		return false
+	}
+	role, err := s.accessCheck().Role(r.Context(), access.Who{Login: u.Login, AccountID: u.ID}, access.Repo(repo), false)
+	return err == nil && role >= access.Member
+}
+
+// agentRulesForm is what the form posted.
+type agentRulesForm struct {
+	title, text map[int]string // by place in the saved list
+	remove      map[int]bool
+	refTitle    map[int]string
+	refRemove   map[int]bool
+	newTitle    string
+	newText     string
+	newSource   string
+	newAddress  string
+	newRefTitle string
+	sentVersion string
+	acceptID    int64
+	acceptPin   string
+	confirm     string
+}
+
+// readAgentRulesForm reads the posted form: rule fields are named by their
+// place in the saved list (rule_title.3), so a removed or reordered list
+// never mixes them up (the version catches a list that changed).
+func readAgentRulesForm(r *http.Request) agentRulesForm {
+	f := agentRulesForm{title: map[int]string{}, text: map[int]string{}, remove: map[int]bool{},
+		refTitle: map[int]string{}, refRemove: map[int]bool{},
+		newTitle: r.PostFormValue("new_title"), newText: r.PostFormValue("new_text"),
+		newSource: r.PostFormValue("new_ref_source"), newAddress: strings.TrimSpace(r.PostFormValue("new_ref_address")),
+		newRefTitle: r.PostFormValue("new_ref_title"), sentVersion: r.PostFormValue("v"), confirm: postedConfirm(r)}
+	// The Accept button's value is the reference's ID and the version shown.
+	if id, pin, ok := strings.Cut(r.PostFormValue("accept"), ":"); ok {
+		f.acceptID, _ = strconv.ParseInt(id, 10, 64)
+		f.acceptPin = pin
+	}
+	for k, vals := range r.PostForm {
+		if len(vals) == 0 {
+			continue
+		}
+		name, num, ok := strings.Cut(k, ".")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(num)
+		if err != nil || n < 0 || n > 1000 {
+			continue
+		}
+		switch name {
+		case "rule_title":
+			f.title[n] = vals[0]
+		case "rule_text":
+			f.text[n] = vals[0]
+		case "rule_remove":
+			f.remove[n] = true
+		case "ref_title":
+			f.refTitle[n] = vals[0]
+		case "ref_remove":
+			f.refRemove[n] = true
+		}
+	}
+	return f
+}
+
+// cleanLine is a one-line field as typed: its edges trimmed.
+func cleanLine(s string) string { return strings.TrimSpace(s) }
+
+// sameOrg says whether a git address names a repository of owner's
+// organization: the same code host owner (docs/design/projects, "Who may
+// read what"). An address it can't read as owner/repo is refused.
+func sameOrg(address, owner string) (other string, ok bool) {
+	named, _, found := strings.Cut(strings.TrimSpace(address), "/")
+	if !found || named == "" {
+		return "", false
+	}
+	return named, strings.EqualFold(named, owner)
+}
+
+// formReferences is a level's references after the form f: each as saved,
+// those whose Remove is ticked left out and titles as posted, with what
+// the form can't show (who added it) kept; then the new one, if the form
+// adds one. A new one is refused with sign-in off, and a git one that
+// isn't in owner's organization (sameOrg); addedBy is who adds it.
+func formReferences(refs []agentrules.Reference, f agentRulesForm, owner, addedBy string, signedIn bool) ([]agentrules.Reference, string) {
+	var out []agentrules.Reference
+	for i, ref := range refs {
+		if f.refRemove[i] {
+			continue
+		}
+		if t, ok := f.refTitle[i]; ok {
+			ref.Title = cleanLine(t)
+		}
+		out = append(out, ref)
+	}
+	if f.newAddress != "" || cleanLine(f.newRefTitle) != "" {
+		ref := agentrules.Reference{Source: f.newSource, Address: f.newAddress, Title: cleanLine(f.newRefTitle), AddedBy: addedBy}
+		if why := newReferenceRefused(ref, owner, signedIn); why != "" {
+			return nil, why
+		}
+		out = append(out, ref)
+	}
+	return agentrules.CleanReferences(out), ""
+}
+
+// newReferenceRefused is why ref can't be added at a level of owner's
+// organization, or "": references are added only with sign-in on (they
+// come from the server's file otherwise), and a git one only from owner's
+// own organization.
+func newReferenceRefused(ref agentrules.Reference, owner string, signedIn bool) string {
+	if !signedIn {
+		return "References can only be added when people sign in. Add it to the server's file, or turn sign-in on."
+	}
+	if !strings.EqualFold(strings.TrimSpace(ref.Source), "git") {
+		return ""
+	}
+	if other, same := sameOrg(ref.Address, owner); !same {
+		if other == "" {
+			other = "that repository"
+		}
+		return other + " belongs to another organization. Copy the document into " + owner + "."
+	}
+	return ""
+}
+
+// agentRulesNext is the repository's settings after the form f, or why not
+// in plain words: the rules and references as posted, with what the form
+// can't show (roles, principles, ids, who added a reference, pins) kept.
+func agentRulesNext(st settings.Settings, f agentRulesForm, repo string, addedBy string, signedIn bool) (next settings.Settings, problem string) {
+	next = st
+	next.AgentRules = nextBlocks(st.AgentRules, f)
+	refs, why := formReferences(st.AgentReferences, f, ownerOf(repo), addedBy, signedIn)
+	if why != "" {
+		return st, why
+	}
+	next.AgentReferences = refs
+	if err := agentrules.Check("this repository", next.AgentRules); err != nil {
+		return st, err.Error()
+	}
+	if err := agentrules.CheckReferences("this repository", next.AgentReferences); err != nil {
+		return st, err.Error()
+	}
+	if err := agentrules.CheckPrincipleReferences("this repository", next.AgentRules, next.AgentReferences); err != nil {
+		return st, err.Error()
+	}
+	return next, ""
+}
+
+// nextBlocks is a level's rules after the form f, cleaned
+// (agentrules.Clean): each rule as posted, those whose Remove is ticked
+// left out, the new one added; principles and what the form can't show
+// (roles) kept. A rule the form didn't post (one added before a lock
+// above, shown as text) stays as it was.
+func nextBlocks(blocks []agentrules.Block, f agentRulesForm) []agentrules.Block {
+	var out []agentrules.Block
+	for i, b := range blocks {
+		if b.IsPrinciple() {
+			out = append(out, b)
+			continue
+		}
+		if f.remove[i] {
+			continue
+		}
+		out = append(out, editedBlock(b, i, f))
+	}
+	if title, text := cleanLine(f.newTitle), strings.TrimSpace(strings.ReplaceAll(f.newText, "\r\n", "\n")); title != "" || text != "" {
+		out = append(out, agentrules.Block{Title: title, Text: text})
+	}
+	return agentrules.Clean(out)
+}
+
+// keepPosted shows the form f as it was posted, so a refused save or the
+// "Looser:" question loses nothing typed or ticked, and Use it sends the
+// same change again: each rule's and reference's title, text and Remove,
+// and the new rule and reference.
+func (v *agentRulesView) keepPosted(f agentRulesForm) {
+	for i := range v.Rules {
+		at := v.Rules[i].At
+		if t, ok := f.title[at]; ok {
+			v.Rules[i].Title = t
+		}
+		if t, ok := f.text[at]; ok {
+			v.Rules[i].Text = t
+		}
+		v.Rules[i].Removed = f.remove[at]
+	}
+	for i := range v.Refs {
+		at := v.Refs[i].At
+		if t, ok := f.refTitle[at]; ok {
+			v.Refs[i].Title = t
+		}
+		v.Refs[i].Removed = f.refRemove[at]
+	}
+	v.NewTitle, v.NewText, v.NewRefSource, v.NewRefAddress, v.NewRefTitle = f.newTitle, f.newText, f.newSource, f.newAddress, f.newRefTitle
+}
+
+// agentRulesShow answers with the Rules page opened on this section, as
+// the other Rules sections do (savePrinciples): code is the status without
+// script; an htmx save that swaps the page's body gets 200 with the
+// problem inside it (hxRulesBody), since htmx drops other answers.
+func (s *Server) agentRulesShow(w http.ResponseWriter, r *http.Request, repo string, code int, edit func(v *agentRulesView)) {
+	sf := s.formFor(r, repo)
+	v := s.agentRulesViewFor(r, repo, sf)
+	if v != nil {
+		v.Open = true
+		if edit != nil {
+			edit(v)
+		}
+	}
+	sf.AgentRules = v
+	mf := s.newMergeForm(r, repo)
+	mf.Jump = agentRulesJump
+	if code == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "60")
+	}
+	w.WriteHeader(code)
+	s.renderRules(w, r, repo, mf, sf)
+}
+
+// saveAgentRules is POST /r/<owner>/<name>/rules/agent-rules: Save (the
+// rules and references as the form shows them) and Accept (the held version
+// of one of the repository's references). Admin access is checked again
+// here, whatever the page showed. A save is made only when the version sent
+// is still the one in force, read under the settings lock; one that could
+// let a pull request pass that failed before (a removed rule) lists the
+// "Looser:" lines first and saves only when "Use it" sends them back. A new
+// reference past the organization's 10 MB is refused before anything is
+// saved.
+func (s *Server) saveAgentRules(w http.ResponseWriter, r *http.Request) {
+	w = s.hxRulesBody(w, r)
+	if s.Settings == nil {
+		http.NotFound(w, r)
+		return
+	}
+	repo, ok := s.pathRepo(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, agentRulesMaxForm)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, formTooLarge, http.StatusRequestEntityTooLarge)
+		return
+	}
+	action := r.PostFormValue("action")
+	f := readAgentRulesForm(r)
+	if f.acceptID != 0 {
+		action = agentRulesAccept
+	}
+	problem := func(code int, msg string) {
+		s.agentRulesShow(w, r, repo, code, func(v *agentRulesView) {
+			v.Problem = msg
+			v.keepPosted(f)
+		})
+	}
+	if ok, p := s.mayEdit(r.Context(), r, repo); !ok {
+		if p != "" {
+			problem(http.StatusServiceUnavailable, p)
+			return
+		}
+		problem(http.StatusForbidden, "Nothing was saved: only the repository's admins can change rules for agents.")
+		return
+	}
+	if !s.settingsReady() {
+		problem(http.StatusServiceUnavailable, "Nothing was saved: saved settings are still loading. Try again in a minute.")
+		return
+	}
+	if _, _, err := s.editChecked(r.Context(), repo); editStop(err) {
+		problem(http.StatusServiceUnavailable, "Nothing was saved: "+err.Error())
+		return
+	}
+	switch action {
+	case agentRulesAccept:
+		s.acceptReference(w, r, repo, f)
+	case agentRulesSave:
+		s.saveAgentRulesForm(w, r, repo, f, problem)
+	default:
+		problem(http.StatusUnprocessableEntity, "Nothing was saved. Reload the page and try again.")
+	}
+}
+
+// acceptReference moves the pin of one of the repository's references to
+// the version it holds, when that is still the version the person read.
+func (s *Server) acceptReference(w http.ResponseWriter, r *http.Request, repo string, f agentRulesForm) {
+	db := s.referenceStore()
+	by := s.user(r)
+	if db == nil {
+		s.agentRulesShow(w, r, repo, http.StatusServiceUnavailable, func(v *agentRulesView) {
+			v.Problem = "Nothing was changed: saved references can't be reached just now. Try again in a minute."
+		})
+		return
+	}
+	// Only this repository's own references: the server's are accepted by
+	// whoever runs the server, not here.
+	own, err := db.References(r.Context(), store.RefLevelRepository, repo)
+	i := slices.IndexFunc(own, func(x store.StoredReference) bool { return x.ID == f.acceptID })
+	if err != nil || i < 0 {
+		s.agentRulesShow(w, r, repo, http.StatusConflict, func(v *agentRulesView) {
+			v.Stale = true
+		})
+		return
+	}
+	was := own[i]
+	// The move goes in the repository's audit, so its level is needed
+	// first: without it nothing is moved.
+	sr, err := s.levelsRepo(r.Context(), repo, s.readRepoID(r.Context(), repo))
+	if err != nil {
+		s.Log.Warn("rules for agents: couldn't read the repository for the audit, so nothing was accepted", "repo", repo, "err", err)
+		s.agentRulesShow(w, r, repo, http.StatusServiceUnavailable, func(v *agentRulesView) {
+			v.Problem = "Nothing was changed: the repository can't be read from the code host just now. Try again in a minute."
+		})
+		return
+	}
+	level := levels.Ref{Kind: levels.Repo, ID: store.RepoKey(sr.Host, sr.RepoID), Name: sr.Name}
+	got, moved, err := db.AcceptReference(r.Context(), f.acceptID, f.acceptPin, s.heldByOf(r).who(), level)
+	switch {
+	case err != nil:
+		s.Log.Warn("rules for agents: couldn't accept a reference", "repo", repo, "err", err)
+		s.agentRulesShow(w, r, repo, http.StatusServiceUnavailable, func(v *agentRulesView) {
+			v.Problem = "Nothing was changed: the new version couldn't be accepted just now. Try again in a minute."
+		})
+	case !moved:
+		s.agentRulesShow(w, r, repo, http.StatusConflict, func(v *agentRulesView) { v.Stale = true })
+	default:
+		// In the audit (AcceptReference); the log line says the same.
+		s.Log.Info("reference accepted", "repo", repo, "by", by, "reference", was.Ref(), "from", was.Pin, "to", got.Pin)
+		s.forgetMerge(repo)
+		s.afterSettings(repo)
+		s.agentRulesShow(w, r, repo, http.StatusOK, func(v *agentRulesView) {
+			v.Saved = "Accepted: “" + was.Title + "” now uses the new version. Agents get it from their next request."
+		})
+	}
+}
+
+// saveAgentRulesForm saves the rules and references as posted.
+func (s *Server) saveAgentRulesForm(w http.ResponseWriter, r *http.Request, repo string, f agentRulesForm, problem func(int, string)) {
+	_, uid := s.userID(r)
+	addedBy := ""
+	if uid != 0 {
+		addedBy = strconv.FormatInt(uid, 10)
+	}
+	signedIn := s.Auth != nil
+	// A new reference past the cap is refused before anything is saved.
+	if f.newAddress != "" {
+		if db := s.referenceStore(); db != nil {
+			held, holder, err := db.ReferencesHeld(r.Context(), store.RefLevelRepository, repo)
+			if err == nil && held >= agentrules.MaxReferenceBytes {
+				problem(http.StatusUnprocessableEntity, "Nothing was saved. "+agentrules.FullMessage(holder))
+				return
+			}
+		}
+	}
+	// A repository file must be one the person can read themselves,
+	// checked now with their own code host access (not a kept answer).
+	if why, code := s.mayReadReference(r, repo, f); why != "" {
+		problem(code, "Nothing was saved. "+why)
+		return
+	}
+	by, at := s.user(r), s.Now().UTC()
+	const (
+		saved = iota
+		unchanged
+		stale
+		ask
+		refused
+	)
+	var (
+		out   int
+		msg   string
+		lines []string
+	)
+	_, after, err := s.updateHeld(r.Context(), s.heldByOf(r), repo, func(st *settings.Settings) {
+		lines = nil
+		if agentRulesVersion(*st) != f.sentVersion {
+			out = stale
+			return
+		}
+		next, why := agentRulesNext(*st, f, repo, addedBy, signedIn)
+		if why != "" {
+			out, msg = refused, why
+			return
+		}
+		if agentRulesVersion(next) == agentRulesVersion(*st) {
+			out = unchanged
+			return
+		}
+		lines = agentRulesLooser(*st, next, notSentPlainRules(st.AgentRules, f), removedReferences(st.AgentReferences, f))
+		if len(lines) > 0 && f.confirm != looserKey(lines) {
+			out = ask
+			return
+		}
+		out = saved
+		st.AgentRules, st.AgentReferences = next.AgentRules, next.AgentReferences
+		st.UpdatedBy, st.UpdatedAt = by, at
+	})
+	switch {
+	case err != nil:
+		code, m, held := heldRefused(err, saveErrCode(w, err))
+		if !held {
+			m = "Nothing was saved: " + m
+		}
+		problem(code, m)
+		return
+	case out == stale:
+		s.agentRulesShow(w, r, repo, http.StatusConflict, func(v *agentRulesView) { v.Stale = true })
+		return
+	case out == refused:
+		problem(http.StatusUnprocessableEntity, "Nothing was saved. "+msg)
+		return
+	case out == ask:
+		s.agentRulesShow(w, r, repo, http.StatusConflict, func(v *agentRulesView) {
+			v.askLooser(lines, v.Page)
+			v.keepPosted(f)
+		})
+		return
+	case out == unchanged:
+		s.agentRulesShow(w, r, repo, http.StatusOK, func(v *agentRulesView) { v.Unchanged = true })
+		return
+	}
+	for _, l := range lines {
+		s.Log.Info("settings change", "repo", repo, "by", by, "change", l)
+	}
+	s.Log.Info("settings saved", "repo", repo, "by", by, "setting", "agent rules")
+	s.forgetMerge(repo)
+	s.forgetRulesFacts(repo)
+	s.queueRepoChecks(repo)
+	s.afterSettings(repo)
+	s.agentRulesShow(w, r, repo, http.StatusOK, func(v *agentRulesView) {
+		v.Saved = "Saved. Agents get the new rules from their next request."
+		v.Version = agentRulesVersion(after)
+	})
+}
+
+// gitRepoOf is the repository a git reference's address names
+// (owner/repo:path, owner/repo.wiki), or "" when it names none.
+func gitRepoOf(address string) string {
+	repoPart, _, _ := strings.Cut(strings.TrimSpace(address), ":")
+	owner, name, ok := strings.Cut(repoPart, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return ""
+	}
+	if wiki, ok := strings.CutSuffix(name, ".wiki"); ok && wiki != "" {
+		name = wiki
+	}
+	return owner + "/" + name
+}
+
+// mayReadReference is why the person on r can't add the new git reference
+// f posts on repo's page, with its status, or "" when they can
+// (mayReadNewReference).
+func (s *Server) mayReadReference(r *http.Request, repo string, f agentRulesForm) (string, int) {
+	if f.newAddress == "" {
+		return "", 0
+	}
+	return s.mayReadNewReference(r, ownerOf(repo), agentrules.Reference{Source: f.newSource, Address: f.newAddress})
+}
+
+// mayReadNewReference is why the person on r can't add ref at a level of
+// owner's organization, with its status, or "" when they can (or it isn't
+// a repository file, or another rule refuses it first:
+// newReferenceRefused). It asks the code host now whether the person can
+// read that repository (docs/design/projects, "The person must be able to
+// read it"); an answer that can't be had refuses (fail closed).
+func (s *Server) mayReadNewReference(r *http.Request, owner string, ref agentrules.Reference) (string, int) {
+	if !strings.EqualFold(strings.TrimSpace(ref.Source), "git") || s.Auth == nil {
+		return "", 0
+	}
+	if _, same := sameOrg(ref.Address, owner); !same {
+		return "", 0 // refused as another organization's
+	}
+	name := agentrules.Reference{Source: "git", Address: strings.TrimSpace(ref.Address)}.Ref()
+	target := gitRepoOf(ref.Address)
+	login, id := s.userID(r)
+	if target == "" {
+		return "", 0 // the source's own check says what is wrong
+	}
+	cantRead := "You can't read " + name + " yourself, so you can't add it here."
+	if login == "" || id == 0 || s.GitHub == nil {
+		return cantRead, http.StatusForbidden
+	}
+	tOwner, tName, _ := strings.Cut(target, "/")
+	perm, got, err := s.GitHub.Permission(r.Context(), tOwner, tName, login)
+	if err != nil {
+		s.Log.Warn("rules for agents: couldn't check who can read a reference", "owner", owner, "reference", name, "err", err)
+		return "Mergepace couldn't check that you can read " + name + " just now. Try again in a minute.", http.StatusServiceUnavailable
+	}
+	if got != id || access.FromCodeHost(perm) < access.Viewer {
+		return cantRead, http.StatusForbidden
+	}
+	return "", 0
+}

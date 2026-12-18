@@ -1,0 +1,140 @@
+package web
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/mergepace/mergepace/internal/codehost/githubhost/githubtest"
+	"github.com/mergepace/mergepace/internal/github"
+)
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+// teamSite is settingsSite whose git host also lists the repository's files
+// (docs/, internal/, cmd/ and a dot-folder), counting those reads.
+func teamSite(t *testing.T) (*httptest.Server, *Server, *atomic.Int64) {
+	t.Helper()
+	host := fakeHost(t)
+	t.Cleanup(host.Close)
+	var trees atomic.Int64
+	front := githubtest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/app/branches/main" {
+			io.WriteString(w, `{"commit":{"sha":"c1"}}`)
+			return
+		}
+		if r.URL.Path == "/repos/acme/app/git/trees/c1" {
+			trees.Add(1)
+			io.WriteString(w, `{"tree":[{"path":"README.md"},{"path":"cmd"},{"path":"cmd/main.go"},{"path":"docs/a.md"},{"path":".github/x.yml"},{"path":"internal/a/b.go"},{"path":"internal/c.go"}],"truncated":false}`)
+			return
+		}
+		githubtest.Proxy(host).ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	site, app := settingsSite(t)
+	app.GitHub = &github.Client{BaseURL: front.URL, HTTP: githubtest.HTTP(front)}
+	return site, app, &trees
+}
+
+// docs.watch is picked from the repository's top folders (cached), the
+// settings sit folded under "More roles", and nothing is typed.
+func TestRulesPageOffersTopFoldersForDocsWatch(t *testing.T) {
+	t.Parallel()
+
+	site, _, trees := teamSite(t)
+	c := noFollow()
+	for i := 0; i < 3; i++ {
+		_, body := get(t, c, site.URL+"/r/acme/app/rules?open=more")
+		for _, want := range []string{`<summary><strong>More roles</strong>`, `name="docs_watch" value="cmd/**"`, `name="docs_watch" value="docs/**"`, `name="docs_watch" value="internal/**"`, `<option value="weekly"`} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("view %d: missing %s:\n%s", i+1, want, body)
+			}
+		}
+		if strings.Contains(body, `value=".github/**"`) {
+			t.Error("a dot-folder is offered")
+		}
+	}
+	if n := trees.Load(); n != 1 {
+		t.Errorf("folders read %d times for 3 views, want 1", n)
+	}
+}
+
+// Turning docs tasks or release notes on shows "Looser:" first and saves
+// nothing until "Use it"; turning them off needs no confirmation; values
+// equal to the server's are not stored.
+func TestSettingsDocsAndReleaseNotes(t *testing.T) {
+	t.Parallel()
+
+	site, app, _ := teamSite(t)
+	c := noFollow()
+	f := goodForm()
+	f.Set("docs_tasks", "on")
+	f.Add("docs_watch", "internal/**")
+	f.Set("release_notes", "every_20_merges")
+	resp, body := sendForm(t, c, site.URL, f)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "Looser: docs tasks are on") || !strings.Contains(body, "Looser: release notes are on") {
+		t.Fatalf("on: %d, want both Looser lines:\n%s", resp.StatusCode, body)
+	}
+	if _, ok := app.Settings.Get("acme/app"); ok {
+		t.Fatal("saved before it was confirmed")
+	}
+	f.Set("confirm", looserKey([]string{
+		"Looser: docs tasks are on. After a merge that changes the watched folders and no docs, Mergepace makes a task for an agent, which can start one (up to 10 a day).",
+		"Looser: release notes are on. Mergepace makes a release-notes task every 20 merges, which can start an agent."}))
+	if resp, body := sendForm(t, c, site.URL, f); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("confirmed: %d\n%s", resp.StatusCode, body)
+	}
+	got, _ := app.Settings.Get("acme/app")
+	cfg := app.Settings.Config("acme/app")
+	if got.DocsTasks != "on" || !cfg.DocsTasksOn() || cfg.Docs.Watch[0] != "internal/**" || got.DocsPaths != nil || got.ReleaseNotesPath != "" {
+		t.Fatalf("saved %+v, config %+v", got, cfg)
+	}
+	if weekly, every, on := cfg.ReleaseNotesEvery(); weekly || every != 20 || !on {
+		t.Errorf("release notes %v %d %v", weekly, every, on)
+	}
+	// Off: no confirmation.
+	off := goodForm()
+	off.Add("docs_watch", "internal/**")
+	if resp, body := sendForm(t, c, site.URL, off); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("off: %d\n%s", resp.StatusCode, body)
+	}
+	if cfg := app.Settings.Config("acme/app"); cfg.DocsTasksOn() || cfg.ReleaseNotes != "off" {
+		t.Errorf("not off: %+v", cfg)
+	}
+	// A value that can't be read is refused with words, nothing saved.
+	bad := goodForm()
+	bad.Set("release_notes", "every_3_merges")
+	if resp, body := sendForm(t, c, site.URL, bad); resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "Release notes must be") {
+		t.Errorf("bad value: %d\n%s", resp.StatusCode, body)
+	}
+}
+
+// Only admins change them: a person with write access is refused and
+// nothing is saved.
+func TestSettingsDocsNeedAdmin(t *testing.T) {
+	t.Parallel()
+
+	site, app := connectorApp(t, "write")
+	browser, _ := signIn(t, site, "good")
+	f := goodForm()
+	f.Set("docs_tasks", "on")
+	f.Add("docs_watch", "cmd/**")
+	f.Set("release_notes", "weekly")
+	if resp, _ := sendForm(t, browser, site.URL, f); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("not an admin: %d, want 403", resp.StatusCode)
+	}
+	if _, ok := app.Settings.Get("acme/app"); ok {
+		t.Error("saved without admin access")
+	}
+}

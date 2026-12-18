@@ -1,0 +1,178 @@
+package gitlab
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/mergepace/mergepace/internal/codehost"
+)
+
+var _ codehost.CheckReporter = (*Adapter)(nil)
+
+// statusFake answers POST /projects/:id/statuses/:sha and records what it
+// was sent and every path asked.
+type statusFake struct {
+	mu     sync.Mutex
+	bodies []map[string]any
+	paths  []string
+}
+
+func (f *statusFake) handle(t *testing.T) func(http.ResponseWriter, *http.Request, string) bool {
+	return func(w http.ResponseWriter, r *http.Request, p string) bool {
+		f.mu.Lock()
+		f.paths = append(f.paths, r.Method+" "+p)
+		f.mu.Unlock()
+		switch {
+		case p == "/projects/101/pipelines":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":5,"status":"success","sha":"` + headSHA + `","ref":"main"}]`))
+			return true
+		case strings.Contains(p, "/statuses/"):
+		default:
+			return false
+		}
+		if r.Method != http.MethodPost {
+			t.Errorf("status sent as %s; want POST", r.Method)
+		}
+		if strings.HasPrefix(p, "/projects/404/") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"404 Commit Not Found ` + token + `"}`))
+			return true
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("status body: %v", err)
+		}
+		f.mu.Lock()
+		f.bodies = append(f.bodies, body)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":1}`))
+		return true
+	}
+}
+
+func TestReportCheckMapsEachState(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   codehost.CheckState
+		want string
+	}{
+		{codehost.CheckPending, "pending"},
+		{codehost.CheckPass, "success"},
+		{codehost.CheckFail, "failed"},
+		{"", "failed"},
+		{"passed", "failed"}, // unknown: fail closed, never a pass
+	} {
+		f := &statusFake{}
+		srv, _ := fakeGitLabWith(t, f.handle(t))
+		a := newAdapter(t, srv)
+		err := a.ReportCheck(context.Background(), "101", headSHA,
+			codehost.Check{State: tc.in, Title: "Ready to merge", URL: "https://mergepace.example/x"})
+		if err != nil {
+			t.Fatalf("ReportCheck(%q) = %v", tc.in, err)
+		}
+		if len(f.bodies) != 1 {
+			t.Fatalf("ReportCheck(%q) sent %d statuses; want 1", tc.in, len(f.bodies))
+		}
+		b := f.bodies[0]
+		if b["name"] != "mergepace" || b["state"] != tc.want || b["description"] != "Ready to merge" || b["target_url"] != "https://mergepace.example/x" {
+			t.Errorf("ReportCheck(%q) sent %v; want name mergepace, state %s", tc.in, b, tc.want)
+		}
+		if want := "POST /projects/101/statuses/" + headSHA; f.paths[0] != want {
+			t.Errorf("sent to %q; want %q", f.paths[0], want)
+		}
+	}
+}
+
+func TestReportCheckLeavesOutAnEmptyLink(t *testing.T) {
+	t.Parallel()
+	f := &statusFake{}
+	srv, _ := fakeGitLabWith(t, f.handle(t))
+	a := newAdapter(t, srv)
+	if err := a.ReportCheck(context.Background(), "101", headSHA, codehost.Check{State: codehost.CheckPass, Title: "ok", URL: "javascript:x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := f.bodies[0]["target_url"]; has {
+		t.Errorf("sent %v; a link that isn't a web address must be left out", f.bodies[0])
+	}
+}
+
+func TestReportCheckShortensALongSummary(t *testing.T) {
+	t.Parallel()
+	f := &statusFake{}
+	srv, _ := fakeGitLabWith(t, f.handle(t))
+	a := newAdapter(t, srv)
+	long := strings.Repeat("é line\n", 200)
+	if err := a.ReportCheck(context.Background(), "101", headSHA, codehost.Check{State: codehost.CheckFail, Title: "Waiting", Summary: long}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := f.bodies[0]["description"].(string)
+	if n := len([]rune(d)); n == 0 || n > 255 || !strings.HasPrefix(d, "Waiting é line é line") || !strings.HasSuffix(d, "…") || strings.Contains(d, "\n") {
+		t.Errorf("description = %q (%d characters); want one line of at most 255 ending in …", d, n)
+	}
+}
+
+func TestReportCheckRefusalsSayWhatToDo(t *testing.T) {
+	t.Parallel()
+	f := &statusFake{}
+	srv, _ := fakeGitLabWith(t, f.handle(t))
+	a := newAdapter(t, srv)
+	for repo, words := range map[string]string{
+		"403": "api scope",
+		"404": "doesn't know this repository or commit",
+	} {
+		err := a.ReportCheck(context.Background(), repo, headSHA, codehost.Check{State: codehost.CheckPass, Title: "ok"})
+		if err == nil || !strings.Contains(err.Error(), words) || strings.Contains(err.Error(), token) {
+			t.Errorf("project %s: error = %v; want one saying %q and holding no token", repo, err, words)
+		}
+	}
+}
+
+func TestReportCheckSendsNothingForABadTarget(t *testing.T) {
+	t.Parallel()
+	f := &statusFake{}
+	srv, hits := fakeGitLabWith(t, f.handle(t))
+	a := newAdapter(t, srv)
+	for _, c := range [][2]string{{"top/app", headSHA}, {"101", "not-a-sha"}, {"101", "../x"}} {
+		if err := a.ReportCheck(context.Background(), c[0], c[1], codehost.Check{State: codehost.CheckPass}); err == nil {
+			t.Errorf("ReportCheck(%q, %q) = nil; want an error", c[0], c[1])
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("made %d calls; want none", hits.Load())
+	}
+}
+
+// Mergepace's own status must never count as CI: runs come from pipelines
+// only, so posting the status changes nothing BranchRuns reads.
+func TestMergepaceStatusDoesNotChangeBranchRuns(t *testing.T) {
+	t.Parallel()
+	f := &statusFake{}
+	srv, _ := fakeGitLabWith(t, f.handle(t))
+	a := newAdapter(t, srv)
+	before, err := a.BranchRuns(context.Background(), "101", "main", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.ReportCheck(context.Background(), "101", headSHA, codehost.Check{State: codehost.CheckFail, Title: "no"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := a.BranchRuns(context.Background(), "101", "main", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 1 || len(after) != 1 || before[0] != after[0] {
+		t.Errorf("runs before %v, after %v; want the same", before, after)
+	}
+	for _, p := range f.paths {
+		if strings.Contains(p, "/statuses") && strings.HasPrefix(p, "GET") {
+			t.Errorf("the adapter read commit statuses (%s); it must leave out mergepace", p)
+		}
+	}
+}

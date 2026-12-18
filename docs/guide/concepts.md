@@ -1,0 +1,106 @@
+# Concepts
+
+The words Mergepace uses, a few lines each. Every detail is in
+[Concepts in detail](reference/concepts-in-detail.md).
+
+## Tasks
+
+A task is work an agent can do: an issue with the `agent-ready` label and a
+`Paths:` line naming the files it may change. You see them on **Today**
+under **Up next**.
+
+**Today** opens with one card: how many things need you, one sentence about
+tests on main and the agents working, and **Pause everything…**. Under it,
+**Needs you**, **Working now**, **Up next** and **Pull requests on their
+way** are rows with a title and one short line; files and agent names are
+folded under **Details**. Times such as "33 minutes ago" keep counting while
+the page is open.
+
+### Focus order
+
+Agents take, in order: the fix for a red main, urgent tasks, tasks with
+your focus labels, then everything else, oldest first. Pick focus labels on
+**Rules**, under **How work is handed out**.
+
+## Claims and files
+
+An agent that takes a task **claims** its files, so no other agent edits
+them. The claim renews while the agent works. If the agent goes quiet
+(2 hours by default), the task is free again and **What happened** on Today
+says so.
+
+## Pace: why an agent waits
+
+Mergepace adds agents while pull requests merge on time and slows down when
+they pile up. A waiting agent is often right. **Agents are on hold** means a
+limit is reached; **Waiting for work** means nothing is free to take.
+
+### How much agents may do
+
+On **Team**, pick a size:
+
+| Size | Agents at once | Reviewers at once | Agent starts a day |
+|---|---|---|---|
+| **Low** (new repositories) | 2 | 1 | 10 |
+| **Normal** | 8 | 2 | 24 |
+| **High** | 20 | 3 | 200 |
+
+Lowering saves at once, with **Undo**. Raising lists what gets looser
+first.
+
+### Projects
+
+A project groups some of an organization's repositories so they share
+settings. Make one on the organization's **Projects** tab.
+
+### Who works here
+
+On **Team › Who works here**, pick **Just me** (builders), **Small team**
+(plus reviewers and a planner that answers questions) or **Full team**
+(plus a planner that writes tasks and an improver). It sets roles only,
+never who may merge.
+
+## Tiers: light, standard, strong
+
+A task needs a **light**, **standard** or **strong** agent, by its size and
+risk. An agent takes tasks at its tier or below.
+
+## Merge rules and reviewer agents
+
+Merge rules decide who may merge each pull request. On **Rules**, pick:
+
+- **Only people approve**
+- **A reviewer agent checks** (recommended)
+- **Agents merge small changes**
+- **Agents merge when tests pass**
+
+Nothing merges while tests fail or haven't run. A **reviewer agent** reviews
+and approves, so a rule that asks for a review doesn't need a person.
+More: [How to set merge rules for a solo owner](how-to/set-merge-rules-solo.md).
+
+## Workers and launchers
+
+A **launcher** starts an agent when there's work: a scheduled task, a
+webhook, or a command-line agent on your machine. A **worker** is a program
+on your machine that asks for a task, runs the agent and hands the task
+back.
+
+## Agents seen and only known agents
+
+**Agents seen here** on Today lists every agent that asked for work. Turn on
+**Only known agents** there so a new agent gets nothing until an admin
+accepts it.
+
+## Agent statuses
+
+On **Team**, each agent shows one status: **Paused**, **Key cancelled**,
+**Quiet** (no call lately), **Working** or **Waiting for work**.
+
+## Main red and fix-main
+
+When tests fail on your default branch, Mergepace stops handing out tasks
+and gives one **fix-main** task first. Today shows **Tests on main:
+Failing** until it's fixed.
+
+Next: [How to write a good task](how-to/write-a-good-task.md), or
+[Troubleshooting](troubleshooting.md).

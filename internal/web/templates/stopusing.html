@@ -1,0 +1,141 @@
+{{define "content"}}
+{{template "repohead" .}}
+{{template "stopblock" .}}
+{{end}}
+
+{{define "stopblock"}}<div id="stop">
+{{with .Leave}}
+<section class="card" aria-labelledby="stop-title">
+  <h2 id="stop-title">Stop using Mergepace</h2>
+  {{if $.Error}}<p class="error" role="alert">{{$.Error}}</p>{{end}}
+  {{if .Done}}
+  <ol class="stop-steps" aria-label="What Mergepace did">
+    {{range .Done}}<li><strong>{{.Title}}:</strong> {{if .OK}}{{.Text}}{{else}}<span class="error" role="alert">{{.Text}}</span>{{end}}</li>{{end}}
+  </ol>
+  {{if .Failed}}<p>Nothing after that step was tried. Fix it, then press <strong>Stop using Mergepace</strong> again: what is done stays done.</p>
+  {{else if .NoApp}}<p role="status">Done. Mergepace stays paused here until someone resumes. {{if eq .LeaveNext "deleting"}}Mergepace is already deleting {{.Owner}}'s data (below).{{else if eq .LeaveNext "delete"}}To leave for good, press <strong>Delete this organization's data</strong> below.{{else if eq .LeaveNext "admin"}}To leave for good, press <strong>Remove {{.Owner}}</strong> below.{{else if eq .LeaveNext "nodb"}}To leave for good, restart this server: it has no database, so what Mergepace keeps about {{.Owner}} goes then, and its agents' claims when they expire.{{else}}To leave for good, ask whoever runs this server to remove {{.Owner}}'s data.{{end}}</p>
+  {{else}}<p role="status">Done. Mergepace stays paused here until someone resumes. To leave for good, uninstall the app on {{hostName}} next (<a href="/docs/how-to/uninstall">How to uninstall</a>).</p>{{end}}
+  {{else}}
+  <p>This removes what Mergepace left on {{hostName}} for {{$.Repo}}, in this order:</p>
+  <ol>
+    {{range .Plan}}<li>{{.}}</li>{{end}}
+  </ol>
+  <p>Your rules and history stay.{{with .ComeBack}} To come back: {{.}}.{{end}}</p>
+  {{if .CanEdit}}
+  {{if not .Failed}}
+  <details class="ask-first">
+    <summary class="button danger"><span class="ask-go">Stop using Mergepace</span><span class="ask-back">Keep using Mergepace</span></summary>
+    <form method="post" action="/r/{{$.Repo}}/stop" hx-post="/r/{{$.Repo}}/stop" hx-target="#stop" hx-swap="outerHTML" hx-sync="this:drop">
+      <p>Stop using Mergepace on {{$.Repo}}? Agents still at work are refused from their next call.{{if .HasKeys}} Keys can't be brought back: you make new ones if you come back.{{end}}</p>
+      <button type="submit" class="danger">Stop using Mergepace</button>
+    </form>
+  </details>
+  {{end}}
+  {{else}}<p class="hint">Only the repository's admins can do this.</p>{{end}}
+  {{end}}
+  {{if and .Done .Failed .CanEdit}}
+  <details class="ask-first">
+    <summary class="button danger"><span class="ask-go">Stop using Mergepace</span><span class="ask-back">Not now</span></summary>
+    <form method="post" action="/r/{{$.Repo}}/stop" hx-post="/r/{{$.Repo}}/stop" hx-target="#stop" hx-swap="outerHTML" hx-sync="this:drop">
+      <p>Try the remaining steps again?</p>
+      <button type="submit" class="danger">Stop using Mergepace</button>
+    </form>
+  </details>
+  {{end}}
+</section>
+<section class="card" aria-labelledby="left-title">
+  <h2 id="left-title">What Mergepace can't remove</h2>
+  <ul>
+    {{range .Left}}<li>{{.What}}. <a href="{{.Href}}"{{if not (hasPrefix .Href "/")}} rel="noopener noreferrer"{{end}}>{{.Link}}</a></li>{{end}}
+  </ul>
+</section>
+{{with .Org}}
+<section class="card" aria-labelledby="org-delete-title">
+  <h2 id="org-delete-title">Delete this organization's data</h2>
+  {{if .MembersURL}}
+  <p class="hint">{{.Refused}} <a href="{{.MembersURL}}" rel="noopener noreferrer">How ↗</a></p>
+  {{else if .Refused}}
+  {{if .Pressed}}<p class="error" role="alert">{{.Refused}}</p>{{else}}<p class="hint">Mergepace can't delete {{.Owner}}'s data here. {{.Refused}}</p>{{end}}
+  {{if .Uninstall}}<p class="hint"><a href="/docs/how-to/uninstall">How to uninstall</a></p>{{end}}
+  {{else if .Deleting}}
+  <p role="status">{{if .Confirming}}Waiting to confirm the app is uninstalled from {{.Owner}}…{{else if .HasTotal}}Deleting… ({{.Done}} of {{.Total}}){{else}}Deleting…{{end}}</p>
+  {{if and .NoHost (not .Confirming)}}<p class="hint">Mergepace started deleting {{.Owner}}'s data without knowing its {{hostName}} server, so its projects and its repositories' settings wait. {{if .CanFillHost}}Press <strong>Delete this organization's data</strong> below to delete them too.{{else if .ServerAdmin}}This server isn't connected to {{hostName}}: they stay until it is, then press <strong>Delete this organization's data</strong> again.{{else}}They stay until someone asks again on a server connected to {{hostName}}: ask whoever runs this server.{{end}}</p>
+  {{end}}
+  {{if and .Retrying (not .Confirming)}}<p class="hint">The last batch didn't go through. Mergepace tries again on its own{{if not .NoHost}}: nothing to do{{end}}.</p>{{end}}
+  <p class="hint">Mergepace deletes in small batches so nothing slows down. Reload this page to see how far it got.</p>
+  {{if and .NoHost .CanFillHost (not .Confirming)}}{{template "orgDeleteForm" $}}{{end}}
+  {{else}}
+  {{if .Unread}}<p class="error" role="alert">Mergepace couldn't read whether a deletion is under way just now. Reload in a minute.</p>
+  {{else if not .Due.IsZero}}<p role="status">The app was uninstalled from every repository of {{.Owner}}, so Mergepace deletes its data on {{when .Due}}. Install the app again before then to keep everything.</p>
+  {{else if not .Finished.IsZero}}<p role="status">{{.Owner}}'s data was deleted on {{when .Finished}}. What Mergepace saved since is deleted if you press the button again.</p>
+  {{end}}
+  <p>Deletes everything Mergepace keeps about {{.Owner}} on this server. Nothing changes on {{hostName}}.</p>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if not .Unread}}{{template "orgDeleteForm" $}}{{end}}
+  {{end}}
+</section>
+{{end}}
+{{with .AdminRemove}}
+<section class="card" aria-labelledby="admin-remove-title">
+  <h2 id="admin-remove-title">Remove {{.Owner}} from this server</h2>
+  {{if .Removing}}
+  <p role="status">Removing {{.Owner}}…{{if .HasTotal}} ({{.Done}} of {{.Total}}){{end}} Mergepace deletes in small batches so nothing slows down. Reload this page to see how far it got.</p>
+  {{if .NoHost}}<p class="hint">Mergepace started removing {{.Owner}} without knowing its {{hostName}} server, so its projects and its repositories' settings stay. {{if .CanFillHost}}Press <strong>Remove {{.Owner}}</strong> below to remove them too.{{else}}This server isn't connected to {{hostName}}: they stay until it is, then press <strong>Remove {{.Owner}}</strong> here again.{{end}}</p>
+  {{if .CanFillHost}}{{template "adminRemoveForm" .}}{{end}}{{end}}
+  {{else}}
+  {{if .Unread}}<p class="hint">Mergepace couldn't read whether a removal of {{.Owner}} is under way just now. Reload in a minute.</p>
+  {{else if not .Finished.IsZero}}<p role="status">{{.Owner}}'s data was deleted on {{when .Finished}}. What Mergepace saved since is deleted if you press <strong>Remove {{.Owner}}</strong> again.</p>{{end}}
+  <p>You run this server, so, as on the <a href="/admin">admin page</a>, you can delete {{if eq .Projects "go"}}everything Mergepace keeps about {{.Owner}} here.{{else}}what Mergepace keeps about {{.Owner}} here, but its projects and its repositories' settings {{if eq .Projects "stay"}}stay{{else}}may stay{{end}} (<strong>Remove {{.Owner}}</strong> says why).{{end}} Nothing changes on {{hostName}}.</p>
+  {{template "adminRemoveForm" .}}
+  {{end}}
+</section>
+{{end}}
+{{end}}
+</div>{{end}}
+
+{{define "orgDeleteForm"}}
+{{with .Leave.Org}}
+<details class="ask-first">
+  <summary class="button danger"><span class="ask-go">Delete this organization's data</span><span class="ask-back">Keep the data</span></summary>
+  <form method="post" action="/r/{{$.Repo}}/stop" hx-post="/r/{{$.Repo}}/stop" hx-target="#stop" hx-swap="outerHTML" hx-sync="this:drop">
+    <input type="hidden" name="delete" value="org">
+    <p>Delete {{.Owner}}'s data? For every repository of {{.Owner}}, this goes:</p>
+    <ul>
+      <li>Settings of its projects and repositories</li>
+      <li>Projects</li>
+      <li>Launchers and their secrets (first)</li>
+      <li>Access keys, including those that also work for another account's repositories (they stop working at once)</li>
+      <li>Claims</li>
+      <li>Usage</li>
+      <li>Stats and history</li>
+    </ul>
+    <p>It can't be undone. Nothing changes on {{hostName}}: what Mergepace left there is listed under <a href="#stop-title">Stop using Mergepace</a> above.</p>
+    <button type="submit" class="danger">Delete this organization's data</button>
+  </form>
+</details>
+{{end}}
+{{end}}
+
+{{define "adminRemoveForm"}}
+<details class="ask-first">
+  <summary class="button danger"><span class="ask-go">Remove {{.Owner}}</span><span class="ask-back">Keep {{.Owner}}</span></summary>
+  <form method="post" action="/admin/remove">
+    <input type="hidden" name="org" value="{{.Owner}}">
+    <p>Remove {{.Owner}}? For every repository of {{.Owner}}, this goes:</p>
+    <ul>
+      {{if eq .Projects "go"}}<li>Settings of its repositories</li>
+      <li>Its projects and their settings. They stay if Mergepace hasn't recorded which {{hostName}} account owns {{.Owner}}: when some of its repositories were added before Mergepace began recording owners, or they name different accounts.</li>{{end}}
+      <li>Launchers and their secrets (first)</li>
+      <li>Access keys, including those that also work for another account's repositories (they stop working at once)</li>
+      <li>Claims</li>
+      <li>Usage</li>
+      <li>Stats and history</li>
+    </ul>
+    {{if not .Finished.IsZero}}<p>{{.Owner}}'s data was already deleted on {{when .Finished}}: this deletes what Mergepace saved about {{.Owner}} since.</p>{{end}}
+    {{if eq .Projects "stay"}}<p>Its projects and its repositories' settings stay: this server isn't connected to {{hostName}}, so it can't tell which are {{.Owner}}'s. Press Remove again once it is.</p>
+    {{else if eq .Projects "maybe"}}<p>Its projects and its repositories' settings go only if an earlier removal recorded {{.Owner}}'s {{hostName}} account: this server isn't connected to {{hostName}}, and Mergepace couldn't read that just now.</p>{{end}}
+    <p>It can't be undone. Nothing changes on {{hostName}}: what Mergepace left there is listed under <a href="#stop-title">Stop using Mergepace</a> above.</p>
+    <button type="submit" class="danger">Remove {{.Owner}}</button>
+  </form>
+</details>
+{{end}}

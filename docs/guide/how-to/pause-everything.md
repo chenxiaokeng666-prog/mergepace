@@ -1,0 +1,111 @@
+# How to pause everything
+
+**Pause everything** stops Mergepace, at once, in one repository:
+
+- nothing merges: Mergepace merges nothing, and `can_merge` answers "no"
+  to every agent;
+- no agent is started;
+- no work is handed out: `next_task` and `claim_task` answer `wait` with
+  the reason `paused`, so running agents stop at their next step. Their
+  claims are kept;
+- the fix for main is held too, unless a person merges it.
+
+Pull requests a person merges by hand on the code host aren't stopped:
+Mergepace's check keeps reporting as before, so nobody is locked out.
+
+## Pause
+
+On the repository's **Today** tab, in the status line at the top (tests on
+main, agents working), open **Pause everything…**, pick when it ends under
+**Until** and press **Pause everything** (an outline button, so it is never
+the screen's main button):
+
+- **I resume it** (the default): it lasts until an admin presses
+  **Resume**;
+- **1 hour from now**, **Tonight, 22:00** or **Tomorrow morning, 09:00**
+  (in your time zone);
+- **The date below**: the date and time you pick, at most 90 days ahead.
+
+A pause with an end resumes by itself then, and Today's activity says so.
+
+While a pause has no end, Mergepace doesn't open or reopen the status
+issue ("Mergepace: waiting for you"): a closed one stays closed until
+someone resumes. An open one is still kept up to date, and closed when
+nothing waits. A pause with an end doesn't change the status issue.
+
+If Mergepace can't read the repository's ID from the code host when you
+pause (everything holds then anyway), the pause is still saved, on the
+settings saved under the repository's name. If the repository turns out
+to have been deleted and replaced by a new one with the same name, that
+pause belongs to the old repository and doesn't carry over to the new
+one: pause again once Mergepace can read the ID.
+
+Anyone with write access to the repository can pause. While it lasts,
+Today shows a card with who paused, when it ends, and how many pull
+requests and tasks wait. The other tabs show "Paused by <person> since
+<time>. Nothing merges or starts."
+
+## Resume, or change when it ends
+
+Only the repository's admins can resume or change when a pause ends: they
+see **Resume** and **Change when it ends** on Today's paused card. **Resume**
+first lists what comes back ("Looser:": merging and starting agents, and how
+many pull requests could merge and tasks are ready), and **Resume now**
+resumes. Keys never can.
+
+Each pause, change and resume is in the repository's activity, with who did
+it.
+
+## From an agent or a script
+
+With the connector, the `pause_everything` tool pauses (it never resumes).
+It always needs `repo`: it never picks the repository you used last.
+With the API, any key that works on the repository can pause:
+
+```sh
+curl -X POST https://mergepace.example.com/api/v1/pause \
+  -H "Authorization: Bearer $MERGEPACE_API_TOKEN" \
+  -d '{"repo":"owner/name","until":"2026-11-09T09:00:00Z"}'
+```
+
+Leave out `until` to pause until someone resumes.
+
+A pause made with an agent's key (the key Mergepace gives each run it
+starts) always ends by itself within an hour: without `until`, or with a
+later one, it ends an hour from now; an earlier `until` is kept. The pause
+still starts at once, and the answer says when it ends ("Paused until
+09:00 UTC: pauses made by an agent's key end by themselves within an
+hour."). An agent's key never changes a pause already in force. This way
+an agent that goes wrong can stop work, but can't hold the repository
+until someone notices. Your own access keys and the server's own key
+pause until someone resumes, as above.
+
+The answer has `paused`
+and `held`: `held` is true whenever nothing merges, starts or is handed
+out, also while Mergepace can't read whether the repository is paused (for
+example while it can't read the repository's ID); `text` says why.
+`POST /api/v1/resume`
+with `{"repo":"owner/name"}` works only with the server-wide access key
+(whoever runs the server); keys get "Keys can't resume".
+
+## Pausing only starts
+
+To stop only new agent starts and leave merging and hand-outs as they are,
+pause starts instead: `POST /api/v1/launchers/pause-all` (see
+[the launchers reference](../../launchers/README.md#pause-and-resume-all-starts)), or
+pause one launcher.
+
+While starts are paused, the repository's **Rules** page says "Starting
+agents is paused for this repository." An admin presses **Resume starts**
+under that note to turn starts back on (or calls
+`POST /api/v1/launchers/resume-all`).
+
+Things a pause does not stop:
+
+- A scheduled task you made yourself on a platform still wakes up and
+  uses your plan. Pause it on that platform too.
+- An organization-wide pause isn't there yet: pause each repository.
+
+To stop only one agent, see [How to pause one agent](pause-one-agent.md).
+
+Next: [How to read the Report](read-the-report.md).

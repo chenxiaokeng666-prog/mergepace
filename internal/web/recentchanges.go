@@ -1,0 +1,518 @@
+package web
+
+// Rules › Recent changes (#3129): the last few saved changes at the
+// repository's level, read from the history the store keeps. The newest
+// change of each setting has Restore (#3130), for admins: it posts to the
+// Rules page's Undo (undoRules), so Undo and Restore go through one path
+// (planRestore, the code PUT …/restore uses): a fresh admin check, the
+// version check, "Looser:" asked first, and a saved change of its own.
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/launcher"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// recentChangesShown is how many changes the section lists.
+const recentChangesShown = 5
+
+// recentChangesWait bounds the read, so the page never waits on it long.
+const recentChangesWait = 3 * time.Second
+
+// Words of the section.
+const (
+	recentNone       = "No changes yet."
+	recentUnreadable = "Recent changes can't be read right now. Try again in a minute."
+	recentHint       = "Limits changed on Team show here too."
+	recentValueMax   = 60
+)
+
+// recentChangesStore is what Recent changes reads (store.DB).
+type recentChangesStore interface {
+	RecentChanges(ctx context.Context, level levels.Ref, limit int) ([]store.RecentChange, error)
+}
+
+// recentChange is one line of the section: who · what: before → after · when.
+type recentChange struct {
+	Who  string
+	What string
+	// Change is "before → after", or "changed" for a value that doesn't
+	// fit on a line (the merge rules, instructions).
+	Change string
+	At     time.Time
+	// Setting and Version are what Restore sends; Restore is its button's
+	// words, "" when the change can't be restored (a later change of the
+	// same setting, or one planRestore refuses).
+	Setting string
+	Version int64
+	Restore string
+}
+
+// recentChanges is the section: nil when it isn't shown (no database).
+type recentChanges struct {
+	List []recentChange
+	// Problem says the history couldn't be read.
+	Problem string
+	None    string
+	Hint    string
+}
+
+// recentChangesFor reads repo's last changes at its level; nil when this
+// server keeps no settings history (no database).
+func (s *Server) recentChangesFor(ctx context.Context, repo string) *recentChanges {
+	db := s.levelsStore()
+	if db == nil {
+		return nil
+	}
+	if k, ok := db.(keptChains); ok {
+		db = k.LevelsStore
+	}
+	rc, ok := db.(recentChangesStore)
+	if !ok {
+		return nil
+	}
+	out := &recentChanges{None: recentNone, Hint: recentHint}
+	ctx, cancel := context.WithTimeout(ctx, recentChangesWait)
+	defer cancel()
+	sr, err := s.levelsRepo(ctx, repo, s.readRepoID(ctx, repo))
+	var list []store.RecentChange
+	if err == nil {
+		list, err = rc.RecentChanges(ctx, levels.Ref{Kind: levels.Repo, ID: store.RepoKey(sr.Host, sr.RepoID), Name: sr.Name}, recentChangesShown)
+	}
+	if err != nil {
+		s.Log.Warn("rules: couldn't read recent changes", "repo", repo, "err", err)
+		out.Problem = recentUnreadable
+		return out
+	}
+	restorable := s.recentRestorable(ctx, repo, list)
+	for i, c := range list {
+		d, _ := levels.Lookup(c.Setting)
+		line := recentChange{Who: recentWho(c.By), What: d.Name, Change: recentChangeText(c), At: c.At}
+		if restorable[i] {
+			line.Setting, line.Version, line.Restore = string(c.Setting), c.Version, recentRestoreWords(c.Setting)
+		}
+		out.List = append(out.List, line)
+	}
+	out.List = s.withRunsAs(ctx, repo, out.List)
+	out.List = s.withEventChanges(repo, out.List)
+	return out
+}
+
+// eventChanges are the changes Recent changes lists from their
+// SettingChanged events rather than the settings history: waivers given
+// with Let it merge (#3741: which principle and which commit,
+// letMergeChange) and security findings dismissed (#5352: the finding's
+// severity and ID, never its text). Neither is a saved setting, so
+// neither has Restore: a newer commit is checked again by itself, and a
+// dismissed finding is gone.
+var eventChanges = []string{letMergeName, securityDismissedName}
+
+// withEventChanges adds to list the eventChanges of repo: who, when and
+// what, newest first.
+func (s *Server) withEventChanges(repo string, list []recentChange) []recentChange {
+	if s.Events == nil {
+		return list
+	}
+	added := false
+	for _, e := range s.Events.KeptLonger(repo) { // newest first
+		if e.Kind != events.SettingChanged {
+			continue
+		}
+		_, text := events.ParseSettingChanged(e.Detail)
+		for _, name := range eventChanges {
+			if what, ok := strings.CutPrefix(text, name+": "); ok {
+				list = append(list, recentChange{Who: e.Agent, What: name, Change: what, At: e.At})
+				added = true
+				break
+			}
+		}
+	}
+	if !added {
+		return list
+	}
+	return newestChanges(list)
+}
+
+// newestChanges is list newest first, cut to recentChangesShown.
+func newestChanges(list []recentChange) []recentChange {
+	sort.SliceStable(list, func(i, j int) bool { return list[i].At.After(list[j].At) })
+	if len(list) > recentChangesShown {
+		list = list[:recentChangesShown]
+	}
+	return list
+}
+
+// runsAsChange is a launcher_runs_as_changed event (#2956) read as facts:
+// who set which launcher to run as whom, and from whom.
+type runsAsChange struct {
+	At       time.Time
+	Who      string
+	Launcher string // the launcher's ID
+	Role     string // "reviewer", from the event; "" when it doesn't say
+	To, Was  string
+	// Looser: the change makes approvals count that didn't before: the
+	// launcher ran as no one, so its reviews were refused, or it moved
+	// from one account to another (runsAsMoved). An event Mergepace can't
+	// read counts as looser (fail closed), and one that sets the launcher
+	// to run as no one as stricter.
+	Looser bool
+	// Roles: c is a launcher_roles_changed event instead (#4496), read
+	// by rolesChangeOf: Role is the roles it starts now, WasRoles those
+	// it started ("" when the event doesn't say), and Counts whose
+	// approvals now count ("" when not known). To and Was stay "".
+	Roles    bool
+	WasRoles string
+	Counts   string
+	// Removed: c is a launcher_removed event that made a reviewer's
+	// approvals count (removedChangeOf, #4924), read as a roles change
+	// from WasRoles to none: Roles is set too, and Role is "".
+	Removed bool
+}
+
+// moved reports whether c moves a launcher from one account to another.
+func (c runsAsChange) moved() bool {
+	return !c.Roles && c.Was != "" && c.Was != runsAsNobody && c.To != "" && c.To != runsAsNobody
+}
+
+// rolesChangeOf reads e (a LauncherRolesChanged event) as rolesDetail
+// writes it: "<launcher>: was <roles>", then whose approvals now count,
+// if any. It is looser when it says approvals now count or may count,
+// and when it can't be read or says nothing of them (an event from
+// before #4496): fail closed.
+func rolesChangeOf(e events.Event) runsAsChange {
+	c := runsAsChange{At: e.At, Who: recentWho(store.Who{Login: e.Agent}), Launcher: e.Launcher, Looser: true, Roles: true}
+	a, rest := launcherWords(e.Detail)
+	c.Role = launcherRole(a)
+	was, ok := strings.CutPrefix(rest, rolesWas)
+	if !ok {
+		return c
+	}
+	if w, ok := strings.CutSuffix(was, rolesCountsSelf); ok {
+		was, c.Counts = w, "its approvals"
+	} else if w, ok := strings.CutSuffix(was, rolesCountsOther); ok {
+		was, c.Counts = w, rolesCountsOtherWords
+	} else if w, ok := strings.CutSuffix(was, rolesCountsMaybe); ok {
+		was = w
+	} else {
+		c.Looser = false
+	}
+	c.WasRoles = strings.ReplaceAll(strings.TrimSpace(was), "+", " and ")
+	return c
+}
+
+// rolesCountsOtherWords is whose approvals count, in words, for a change
+// that ends rolesCountsOther.
+const rolesCountsOtherWords = "the reviewer's approvals of its pull requests"
+
+// removedChangeOf reads e (a LauncherRemoved event) as removedDetail
+// writes it: ok only when removing the launcher made a reviewer's
+// approvals count (#4924). It reads as a roles change from the roles the
+// launcher started to none, so Today › Needs you says it as it says one
+// that stops a builder building.
+func removedChangeOf(e events.Event) (runsAsChange, bool) {
+	if !strings.HasSuffix(e.Detail, rolesCountsOther) {
+		return runsAsChange{}, false
+	}
+	a, _ := launcherWords(e.Detail)
+	return runsAsChange{At: e.At, Who: recentWho(store.Who{Login: e.Agent}), Launcher: e.Launcher, Looser: true,
+		Roles: true, Removed: true, WasRoles: launcherRole(a), Counts: rolesCountsOtherWords}, true
+}
+
+// launcherRole is the roles in launcherWords' "a builder and reviewer
+// launcher": "builder and reviewer", "" when it names none.
+func launcherRole(a string) string {
+	if role := strings.TrimSuffix(strings.TrimPrefix(a, "a "), " launcher"); a != "a launcher" && role != "" {
+		return role
+	}
+	return ""
+}
+
+// startsRole reports whether roles ("builder and reviewer", as
+// launcherRole says them) has role.
+func startsRole(roles, role string) bool {
+	return slices.Contains(strings.Split(roles, " and "), role)
+}
+
+// runsAsMoved reports whether c, a move from one account to another
+// (moved), is looser among ls, the repository's launchers now (#3931): the
+// launcher, run as c.To, is a reviewer whose approvals count as another
+// reviewer's (it no longer runs as the builders' account), or a connection
+// that didn't count as another reviewer with the launcher on c.Was now
+// does (a builder moved off a reviewer's account). Fail closed: ls not
+// read (read false), or the launcher not in it, counts as looser.
+func runsAsMoved(c runsAsChange, ls []launcher.Launcher, read bool) bool {
+	i := slices.IndexFunc(ls, func(l launcher.Launcher) bool { return l.ID == c.Launcher })
+	if !read || c.Launcher == "" || i < 0 {
+		return true
+	}
+	before, after := slices.Clone(ls), slices.Clone(ls)
+	before[i].RunsAs, after[i].RunsAs = c.Was, c.To
+	return connOtherReviewer(after[i], connBuilders(after, "")) || len(connNowCounting(before, after)) > 0
+}
+
+// runsAsReadWait bounds reading the launchers for runsAsMoved, so a page
+// never waits on it long.
+const runsAsReadWait = 2 * time.Second
+
+// runsAsOf reads e (a LauncherRunsAsChanged event): "<launcher>: now runs
+// as <to> (was <was>)", the Detail reviewersRunAsMe writes.
+func runsAsOf(e events.Event) runsAsChange {
+	c := runsAsChange{At: e.At, Who: recentWho(store.Who{Login: e.Agent}), Launcher: e.Launcher, Looser: true}
+	a, rest := launcherWords(e.Detail)
+	c.Role = launcherRole(a)
+	to, ok := strings.CutPrefix(rest, ": now runs as ")
+	if !ok || to == "" {
+		return c
+	}
+	if i := strings.LastIndex(to, " (was "); i >= 0 && strings.HasSuffix(to, ")") {
+		c.Was = strings.TrimSuffix(to[i+len(" (was "):], ")")
+		to = to[:i]
+	}
+	c.To = to
+	// From no one, from an account not said, or moved from one account to
+	// another, it stays looser here: runsAsChanges reads a move against the
+	// launchers (runsAsMoved).
+	if to == runsAsNobody {
+		c.Looser = false
+	}
+	return c
+}
+
+// runsAsNobody is how an event says a launcher runs as no one.
+const runsAsNobody = "no one"
+
+// runsAsChanges are repo's runs_as changes, roles changes
+// (rolesChangeOf, #4496) and removals that made approvals count
+// (removedChangeOf, #4924), newest first, with the time of the newest time
+// an admin opened the Needs you item about them.
+//
+// A move from one account to another is read against the launchers
+// (runsAsMoved), read once, only when there is one.
+func (s *Server) runsAsChanges(repo string) (list []runsAsChange, seen time.Time) {
+	var (
+		ls           []launcher.Launcher
+		read, loaded bool
+	)
+	for _, e := range s.Events.KeptLonger(repo) { // newest first
+		switch e.Kind {
+		case events.LauncherRunsAsChanged:
+			c := runsAsOf(e)
+			if c.moved() {
+				if !loaded {
+					loaded = true
+					ls, read = s.runsAsLaunchers(repo)
+				}
+				c.Looser = runsAsMoved(c, ls, read)
+			}
+			list = append(list, c)
+		case events.LauncherRolesChanged:
+			list = append(list, rolesChangeOf(e))
+		case events.LauncherRemoved:
+			if c, ok := removedChangeOf(e); ok {
+				list = append(list, c)
+			}
+		case events.LauncherRunsAsSeen:
+			if e.At.After(seen) {
+				seen = e.At
+			}
+		}
+	}
+	return list, seen
+}
+
+// runsAsLaunchers are repo's launchers for runsAsMoved; read false when
+// they can't be read (no database, or the read failed).
+func (s *Server) runsAsLaunchers(repo string) ([]launcher.Launcher, bool) {
+	if s.Launch.Store == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), runsAsReadWait)
+	defer cancel()
+	ls, err := s.Launch.Store.RepoLaunchers(ctx, repo)
+	if err != nil {
+		s.Log.Warn("rules: couldn't read the launchers for a runs-as change", "repo", repo, "err", err)
+		return nil, false
+	}
+	return ls, true
+}
+
+// withRunsAs adds repo's runs_as and roles changes to list (the saved
+// settings' changes, newest first) in time order, and keeps the newest
+// recentChangesShown. Words: "<who> · Reviewer · standard runs as: no
+// one → octo · <when>", "<who> · Planner starts: builder → planner ·
+// <when>". A launcher that is gone, or one whose tier can't be read, is
+// named by its role alone.
+func (s *Server) withRunsAs(ctx context.Context, repo string, list []recentChange) []recentChange {
+	changes, _ := s.runsAsChanges(repo)
+	if len(changes) == 0 {
+		return list
+	}
+	if len(changes) > recentChangesShown {
+		changes = changes[:recentChangesShown]
+	}
+	tiers := map[string]string{}
+	if s.Launch.Store != nil {
+		if ls, err := s.Launch.Store.RepoLaunchers(ctx, repo); err == nil {
+			for _, l := range ls {
+				tiers[l.ID] = launcher.TierOf(l)
+			}
+		}
+	}
+	for _, c := range changes {
+		line := recentChange{Who: c.Who, What: c.name(tiers[c.Launcher]) + " runs as", At: c.At, Change: "changed"}
+		if c.Removed {
+			line.What, line.Change = c.removedName(), "removed"
+		} else if c.Roles {
+			line.What = c.name(tiers[c.Launcher]) + " starts"
+			if c.WasRoles != "" && c.Role != "" {
+				line.Change = c.WasRoles + " → " + c.Role
+			}
+		} else if c.To != "" {
+			was := c.Was
+			if was == "" {
+				was = "not known"
+			}
+			line.Change = was + " → " + c.To
+		}
+		list = append(list, line)
+	}
+	return newestChanges(list)
+}
+
+// removedName is a removed launcher in words: "Builder launcher",
+// "Launcher" when the event doesn't say its roles.
+func (c runsAsChange) removedName() string {
+	if c.WasRoles == "" {
+		return "Launcher"
+	}
+	return upperFirst(strings.ReplaceAll(c.WasRoles, " and ", " + ")) + " launcher"
+}
+
+// noun is "reviewer launcher", or "launcher" when the event doesn't say
+// its role.
+func (c runsAsChange) noun() string {
+	if c.Role == "" {
+		return "launcher"
+	}
+	return c.Role + " launcher"
+}
+
+// name is the launcher in words: "Reviewer · standard", "Launcher" when
+// the event doesn't say its role.
+func (c runsAsChange) name(tier string) string {
+	n := "Launcher"
+	if c.Role != "" {
+		n = upperFirst(strings.ReplaceAll(c.Role, " and ", " + "))
+	}
+	if tier != "" {
+		n += " · " + tier
+	}
+	return n
+}
+
+// recentRestorable reports, for each change of list, whether Restore can
+// put back the value from before it: only the change that made its
+// setting's version now (an older one would silently undo the later
+// change), and only one planRestore allows and the level's checks
+// (checkLevelChange: a lock from above, an "only stricter" level, the
+// repository's level being moved) would let be saved, so Restore never
+// fails only on save (#3405). It saves nothing; "Looser:" is asked on
+// Restore. Whether the person may make it is the page's to say (an admin,
+// asked fresh again on Restore).
+func (s *Server) recentRestorable(ctx context.Context, repo string, list []store.RecentChange) []bool {
+	out := make([]bool, len(list))
+	if len(list) == 0 || !s.levelsOn(ctx) {
+		return out
+	}
+	c := &levelCall{db: s.levelsStore()}
+	if err := s.loadRepoLevel(ctx, c, repo); err != nil {
+		return out
+	}
+	for i, ch := range list {
+		d, ok := levels.Lookup(ch.Setting)
+		if !ok || c.own == nil || ch.Version != c.own.Version(ch.Setting) {
+			continue
+		}
+		change, p := s.planRestore(ctx, c, d, ch.Version)
+		if p == nil {
+			_, p = s.checkLevelChange(ctx, c, d, change)
+		}
+		out[i] = p == nil
+	}
+	return out
+}
+
+// recentRestoreWords is the words of a change's Restore button.
+func recentRestoreWords(setting levels.Setting) string {
+	if setting == levels.Merge {
+		return "Restore the earlier rules"
+	}
+	return "Restore"
+}
+
+// recentWho is who made a change: a person's login, or Mergepace itself.
+func recentWho(w store.Who) string {
+	if w.IsServer() {
+		return "Mergepace"
+	}
+	if w.Login == "" {
+		return "Someone"
+	}
+	return w.Login
+}
+
+// recentChangeText is "before → after" in words; a value that doesn't fit
+// on a line gives only "changed".
+func recentChangeText(c store.RecentChange) string {
+	if t, only := riskyChangeText(c.Before, c.After); t != "" {
+		// The merge rules don't fit on a line, but what risky files get
+		// does, in What's on now's words (#5635).
+		if !only {
+			t += ", and other lines changed"
+		}
+		return t
+	}
+	b, bok := recentValueText(c.Before)
+	a, aok := recentValueText(c.After)
+	if !bok || !aok {
+		return "changed"
+	}
+	return b + " → " + a
+}
+
+// recentValueText is a value in words; ok is false when it doesn't fit on
+// a line (the merge rules, instructions, budgets).
+func recentValueText(v any) (string, bool) {
+	switch x := v.(type) {
+	case nil:
+		return "not set", true
+	case string:
+		if utf8.RuneCountInString(x) > recentValueMax || strings.ContainsAny(x, "\r\n") {
+			return "", false
+		}
+		return fmt.Sprintf("%q", x), true
+	case bool:
+		if x {
+			return "on", true
+		}
+		return "off", true
+	case int:
+		return fmt.Sprint(x), true
+	case int64:
+		return fmt.Sprint(x), true
+	case float64:
+		return fmt.Sprintf("%g", x), true
+	case levels.AgentRange:
+		return fmt.Sprintf("Fewest %d · Most %d", x.Fewest, x.Most), true
+	}
+	return "", false
+}

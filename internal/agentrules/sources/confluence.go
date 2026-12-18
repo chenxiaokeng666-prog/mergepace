@@ -1,0 +1,470 @@
+package sources
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/mergepace/mergepace/internal/integration"
+)
+
+var (
+	confluenceOnce   sync.Once
+	confluenceShared *integration.Client
+)
+
+// confluenceName is the registered name of the Confluence source.
+const confluenceName = "confluence"
+
+// The keys of a Confluence connection's options, scope and secret.
+const (
+	ConfluenceOptionURL   = "url"
+	ConfluenceOptionEmail = "email"
+	ConfluenceScopeSpaces = "spaces"
+	ConfluenceSecretToken = "token"
+)
+
+// confluenceSpaceHeader tells the scope check which space a call reaches
+// (Spec.Reaches sees only the request). Confluence ignores it. The answer's
+// own space is compared with it before any text is used.
+const confluenceSpaceHeader = "X-Mergepace-Space"
+
+// Confluence reads pages of a Confluence site as Markdown. It reads only the
+// pages a reference names, in the spaces its connection lists, and never
+// searches the site. Its calls go through integration.Client, with the
+// connection's Guard on the context when the caller sets one.
+type Confluence struct {
+	// Client makes the calls; a shared default client when nil.
+	Client *integration.Client
+	// Connection gives the connection the reference is read through (its
+	// options, scope and secret, opened for this call: #346's store). The
+	// registered source has none, so it says to connect Confluence first.
+	Connection func(ctx context.Context) (integration.Connection, error)
+	// Events is true when a signed webhook intake is set up for the
+	// connection (ConfluenceChange reads its payloads): then a change comes
+	// as an event, and the page is otherwise read once a day.
+	Events bool
+}
+
+func init() { Default.Register(&Confluence{}) }
+
+// Name is "confluence".
+func (*Confluence) Name() string { return confluenceName }
+
+// Changes: an event when the webhook intake is set up, else a daily read.
+func (c *Confluence) Changes() Changes {
+	if c != nil && c.Events {
+		return ChangesEvent
+	}
+	return ChangesDaily
+}
+
+var spaceKeyRe = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9_.~-]{0,254}$`)
+
+// Spec describes the source: where the site is, who reads it, which spaces
+// it may reach, and the token.
+func (*Confluence) Spec() integration.Spec {
+	return integration.Spec{
+		Name: confluenceName, Title: "Confluence", Tagline: "Pages in your Confluence spaces",
+		Area: integration.AreaDocSource, Docs: "docs/doc-sources/confluence.md",
+		Options: []integration.Option{
+			{Key: ConfluenceOptionURL, Label: "Confluence address", Kind: integration.OptionURL,
+				Help: "The address of your Confluence, like https://acme.atlassian.net/wiki.",
+				Validate: func(v string) error {
+					if _, err := confluenceBase(v); err != nil {
+						return err
+					}
+					return nil
+				}},
+			{Key: ConfluenceOptionEmail, Label: "Account email", Kind: integration.OptionText,
+				Help: "The email of the account that made the token. Leave it empty for a personal access token on a Confluence you run yourself."},
+		},
+		Scope: []integration.Option{
+			{Key: ConfluenceScopeSpaces, Label: "Spaces", Kind: integration.OptionList,
+				Help: "The space keys Mergepace may read, one per line, like ENG.",
+				Validate: func(v string) error {
+					for _, k := range strings.Split(v, "\n") {
+						if k = strings.TrimSpace(k); k != "" && !spaceKeyRe.MatchString(k) {
+							return errors.New("A space key is letters and digits, like ENG. Put one on each line.")
+						}
+					}
+					return nil
+				}},
+		},
+		Reaches: confluenceReaches,
+		Secrets: []integration.SecretSpec{
+			{Key: ConfluenceSecretToken, Label: "Token", Help: "An API token that can only read the spaces above."},
+		},
+	}
+}
+
+var confluencePathRe = regexp.MustCompile(`/rest/api/(?:content/\d+(?:/child/page)?|space/[^/]+)$`)
+
+// confluenceReaches places a call: a read of one page, its children or a
+// space, in the space the call says (confluenceSpaceHeader). Anything else
+// is a call it doesn't know.
+func confluenceReaches(r integration.Request) (integration.Reach, bool) {
+	if r.Method != "" && r.Method != http.MethodGet {
+		return integration.Reach{}, false
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil || !confluencePathRe.MatchString(u.Path) {
+		return integration.Reach{}, false
+	}
+	space := strings.TrimSpace(r.Header.Get(confluenceSpaceHeader))
+	if space == "" {
+		return integration.Reach{}, false
+	}
+	return integration.Reach{Key: ConfluenceScopeSpaces, Entry: space}, true
+}
+
+// confluenceBase is the connection's address as a base for the REST calls:
+// https, a host, no sign-in, no trailing slash.
+func confluenceBase(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) > 500 {
+		return nil, errors.New("The Confluence address is too long; give the address of your Confluence alone, like https://acme.atlassian.net/wiki.")
+	}
+	if err := integration.CheckPublicURLAs(raw, integration.URLWords{Address: "the Confluence address", Example: "https://acme.atlassian.net/wiki", Sentence: true}); err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(raw) // CheckPublicURLAs read it
+	u.RawQuery, u.Fragment = "", ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return u, nil
+}
+
+// target is what an address names.
+type target struct {
+	host     string // "" when the address names no host
+	space    string // "" when unknown
+	id       string
+	children bool
+}
+
+var (
+	errConfluenceAddress = errors.New("That isn't a Confluence page. Use its address (like https://acme.atlassian.net/wiki/spaces/ENG/pages/12345/Handbook), or the space and page number (like ENG:12345). Add + at the end to read its child pages too.")
+	pageIDRe             = regexp.MustCompile(`^[0-9]{1,20}$`)
+	pagePathRe           = regexp.MustCompile(`/spaces/([^/]+)/pages/([0-9]{1,20})(?:/|$)`)
+)
+
+func parseConfluence(address string) (target, error) {
+	a := strings.TrimSpace(address)
+	var t target
+	if strings.HasSuffix(a, "+") {
+		t.children = true
+		a = strings.TrimSpace(strings.TrimSuffix(a, "+"))
+	}
+	if a == "" || len(address) > 2000 {
+		return target{}, errConfluenceAddress
+	}
+	switch {
+	case pageIDRe.MatchString(a):
+		t.id = a
+	case strings.Contains(a, "://"):
+		u, err := url.Parse(a)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return target{}, errConfluenceAddress
+		}
+		if u.User != nil {
+			return target{}, errors.New("Take the user name and password out of the address: Mergepace reads Confluence with the connection's token.")
+		}
+		t.host = u.Host
+		if m := pagePathRe.FindStringSubmatch(u.EscapedPath()); m != nil {
+			t.space, t.id = m[1], m[2]
+		} else if id := u.Query().Get("pageId"); pageIDRe.MatchString(id) && strings.HasSuffix(u.Path, "/viewpage.action") {
+			t.id = id
+		} else {
+			return target{}, errConfluenceAddress
+		}
+	default:
+		space, id, ok := strings.Cut(a, ":")
+		if !ok || !spaceKeyRe.MatchString(space) || !pageIDRe.MatchString(id) {
+			return target{}, errConfluenceAddress
+		}
+		t.space, t.id = space, id
+	}
+	if t.space != "" && !spaceKeyRe.MatchString(t.space) {
+		return target{}, errConfluenceAddress
+	}
+	return t, nil
+}
+
+// Check accepts a page's address, its space and number, or its number.
+func (*Confluence) Check(address string) error {
+	_, err := parseConfluence(address)
+	return err
+}
+
+// confluenceChange is what a page-updated webhook says (Cloud and Data
+// Center differ in what else they send).
+type confluenceChange struct {
+	Event string `json:"event"`
+	Page  struct {
+		ID       json.Number `json:"id"`
+		SpaceKey string      `json:"spaceKey"`
+	} `json:"page"`
+}
+
+// ConfluenceChange reads a Confluence webhook's body (after the intake has
+// checked its signature) and says which page changed: its space and number.
+// ok is false for an event that isn't a page change or has no page.
+func ConfluenceChange(body []byte) (space, id string, ok bool) {
+	var c confluenceChange
+	if err := json.Unmarshal(body, &c); err != nil {
+		return "", "", false
+	}
+	if c.Event != "" && c.Event != "page_updated" && c.Event != "page_created" && c.Event != "page_restored" {
+		return "", "", false
+	}
+	id = c.Page.ID.String()
+	if !pageIDRe.MatchString(id) {
+		return "", "", false
+	}
+	return c.Page.SpaceKey, id, true
+}
+
+// Read reads the page, and with a trailing + its child pages (at most
+// MaxFolderDocs), as one Markdown text. The version is the page's version
+// number; with children it lists theirs too.
+func (c *Confluence) Read(ctx context.Context, address string) (Doc, error) {
+	t, err := parseConfluence(address)
+	if err != nil {
+		return Doc{}, err
+	}
+	if c == nil || c.Connection == nil {
+		return Doc{}, errors.New("Confluence isn't connected here. Connect it first, then add the page.")
+	}
+	conn, err := c.Connection(ctx)
+	if err != nil {
+		return Doc{}, err
+	}
+	base, err := confluenceBase(conn.Options[ConfluenceOptionURL])
+	if err != nil {
+		return Doc{}, errors.New("The connection has no usable Confluence address. " + err.Error())
+	}
+	if conn.Secrets[ConfluenceSecretToken] == "" {
+		return Doc{}, errors.New("The connection has no token. Add one to the Confluence connection.")
+	}
+	if t.host != "" && !strings.EqualFold(t.host, base.Host) {
+		return Doc{}, fmt.Errorf("That page isn't on %s, the Confluence this connection reads. Use a page from there.", base.Host)
+	}
+	spaces := splitLines(conn.Scope[ConfluenceScopeSpaces])
+	if t.space == "" && len(spaces) == 1 {
+		t.space = spaces[0]
+	}
+	if t.space == "" {
+		return Doc{}, errors.New("Say which space the page is in: write it as ENG:12345, with the space key first.")
+	}
+	if !containsFold(spaces, t.space) {
+		return Doc{}, fmt.Errorf("The space %s isn't one this connection may read. An admin can add it to the connection's spaces.", t.space)
+	}
+	hdr := http.Header{}
+	hdr.Set("Accept", "application/json")
+	hdr.Set(confluenceSpaceHeader, t.space)
+	tok := conn.Secrets[ConfluenceSecretToken]
+	if email := conn.Options[ConfluenceOptionEmail]; email != "" {
+		hdr.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(email+":"+tok)))
+	} else {
+		hdr.Set("Authorization", "Bearer "+tok)
+	}
+	api := base.String() + "/rest/api/content/" + t.id
+	const expand = "expand=body.export_view,version,space"
+	var page cfPage
+	if err := c.get(ctx, api+"?"+expand, hdr, t, &page); err != nil {
+		return Doc{}, err
+	}
+	if err := page.inSpace(t.space); err != nil {
+		return Doc{}, err
+	}
+	doc := Doc{Title: page.Title, Text: page.markdown(), Version: strconv.Itoa(page.Version.Number)}
+	if !t.children {
+		return doc, nil
+	}
+	var kids struct {
+		Results []cfPage `json:"results"`
+	}
+	if err := c.get(ctx, api+"/child/page?limit="+strconv.Itoa(MaxFolderDocs+1)+"&"+expand, hdr, t, &kids); err != nil {
+		return Doc{}, err
+	}
+	list, note := CapFolder(kids.Results)
+	var text strings.Builder
+	text.WriteString(doc.Text)
+	version := []string{doc.Version}
+	for _, k := range list {
+		if err := k.inSpace(t.space); err != nil {
+			return Doc{}, err
+		}
+		text.WriteString("\n\n## " + oneLine(k.Title) + "\n\n" + k.markdown())
+		version = append(version, k.ID+"="+strconv.Itoa(k.Version.Number))
+	}
+	if note != "" {
+		text.WriteString("\n\n" + note)
+	}
+	doc.Text, doc.Version = strings.TrimSpace(text.String()), strings.Join(version, ";")
+	return doc, nil
+}
+
+// cfPage is the part of a page's answer that is read.
+type cfPage struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Version struct {
+		Number int `json:"number"`
+	} `json:"version"`
+	Space struct {
+		Key string `json:"key"`
+	} `json:"space"`
+	Body struct {
+		ExportView struct {
+			Value string `json:"value"`
+		} `json:"export_view"`
+	} `json:"body"`
+}
+
+// inSpace refuses a page the answer says is in another space than the one
+// the call was checked for: nothing of it is used.
+func (p cfPage) inSpace(space string) error {
+	if !strings.EqualFold(p.Space.Key, space) {
+		return fmt.Errorf("That page isn't in the space %s. Check the address.", space)
+	}
+	return nil
+}
+
+func (p cfPage) markdown() string { return ConfluenceHTMLToMarkdown(p.Body.ExportView.Value) }
+
+func (c *Confluence) client() *integration.Client {
+	if c != nil && c.Client != nil {
+		return c.Client
+	}
+	confluenceOnce.Do(func() {
+		confluenceShared = &integration.Client{Name: confluenceName, Title: "Confluence", Health: &integration.Health{}}
+	})
+	return confluenceShared
+}
+
+// get makes one read and decodes its JSON answer into out.
+func (c *Confluence) get(ctx context.Context, u string, hdr http.Header, t target, out any) error {
+	resp, err := c.client().Do(ctx, integration.Request{URL: u, Header: hdr})
+	if err != nil {
+		return err
+	}
+	switch {
+	case resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden:
+		return fmt.Errorf("Confluence wouldn't let Mergepace read the space %s. Check the connection's token and that it can read that space.", t.space)
+	case resp.Status == http.StatusNotFound:
+		return fmt.Errorf("Confluence has no page %s in the space %s that the token can see. Check the address.", t.id, t.space)
+	case resp.Status < 200 || resp.Status > 299:
+		return fmt.Errorf("Confluence answered with status %d. Try again later.", resp.Status)
+	}
+	if err := json.Unmarshal(resp.Body, out); err != nil {
+		return errors.New("Confluence's answer wasn't what Mergepace expected. Check that the connection's address is your Confluence, like https://acme.atlassian.net/wiki.")
+	}
+	return nil
+}
+
+func splitLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func containsFold(list []string, v string) bool {
+	for _, x := range list {
+		if strings.EqualFold(x, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// Test reads each of the connection's spaces (at most 10) and says what it
+// could read, for the connection's own test.
+func (c *Confluence) Test(ctx context.Context, conn integration.Connection) (string, error) {
+	base, err := confluenceBase(conn.Options[ConfluenceOptionURL])
+	if err != nil {
+		return "", errors.New("The connection has no usable Confluence address. " + err.Error())
+	}
+	tok := conn.Secrets[ConfluenceSecretToken]
+	if tok == "" {
+		return "", errors.New("The connection has no token. Add one to the Confluence connection.")
+	}
+	spaces := splitLines(conn.Scope[ConfluenceScopeSpaces])
+	if len(spaces) == 0 {
+		return "", errors.New("The connection lists no spaces. Add the space keys Mergepace may read.")
+	}
+	if len(spaces) > 10 {
+		spaces = spaces[:10]
+	}
+	for _, s := range spaces {
+		hdr := http.Header{}
+		hdr.Set("Accept", "application/json")
+		hdr.Set(confluenceSpaceHeader, s)
+		if email := conn.Options[ConfluenceOptionEmail]; email != "" {
+			hdr.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(email+":"+tok)))
+		} else {
+			hdr.Set("Authorization", "Bearer "+tok)
+		}
+		var out struct{}
+		if err := c.get(ctx, base.String()+"/rest/api/space/"+url.PathEscape(s), hdr, target{space: s}, &out); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("Read %d of the connection's spaces.", len(spaces)), nil
+}
+
+var (
+	rowRe  = regexp.MustCompile(`(?is)<tr\b[^>]*>(.*?)</tr\s*>`)
+	cellRe = regexp.MustCompile(`(?is)<(td|th)\b[^>]*>(.*?)</(?:td|th)\s*>`)
+	tabRe  = regexp.MustCompile(`(?is)<table\b[^>]*>(.*?)</table\s*>`)
+	imgRe  = regexp.MustCompile(`(?is)<(?:img|figure)\b[^>]*>|</figure\s*>`)
+)
+
+// ConfluenceHTMLToMarkdown turns a page's rendered HTML into Markdown:
+// headings, lists and paragraphs as HTMLToText does, and each table as a
+// Markdown table (a header row when the first row has header cells). Images
+// are dropped. The page is read as text and nothing in it runs.
+func ConfluenceHTMLToMarkdown(page string) string {
+	page = imgRe.ReplaceAllString(page, "")
+	page = tabRe.ReplaceAllStringFunc(page, func(tbl string) string {
+		var lines []string
+		for _, row := range rowRe.FindAllStringSubmatch(tbl, -1) {
+			cells := cellRe.FindAllStringSubmatch(row[1], -1)
+			if len(cells) == 0 {
+				continue
+			}
+			var parts []string
+			for _, c := range cells {
+				_, text := HTMLToText(c[2])
+				text = strings.ReplaceAll(strings.Join(strings.Fields(text), " "), "|", `\|`)
+				parts = append(parts, text)
+			}
+			lines = append(lines, "| "+strings.Join(parts, " | ")+" |")
+			if len(lines) == 1 {
+				lines = append(lines, "|"+strings.Repeat(" --- |", len(cells)))
+			}
+		}
+		if len(lines) == 0 {
+			return ""
+		}
+		// Escaped, because HTMLToText reads the text as HTML again.
+		return "<p></p>" + html.EscapeString(strings.Join(lines, "\n")) + "<p></p>"
+	})
+	_, text := HTMLToText(page)
+	return text
+}

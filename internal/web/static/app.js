@@ -1,0 +1,730 @@
+// A refresh that fills a form in by itself (Customize, 3 seconds after it
+// opens) is marked data-skip-if-editing="<form id>": when someone has
+// focus in that form or has typed something not sent yet, it doesn't swap,
+// so nothing they typed is lost.
+document.addEventListener("htmx:beforeSwap", function (e) {
+  var el = e.detail && e.detail.requestConfig && e.detail.requestConfig.elt;
+  var id = el && el.getAttribute && el.getAttribute("data-skip-if-editing");
+  var form = id && document.getElementById(id);
+  if (!form) return;
+  var busy = form.contains(document.activeElement) && document.activeElement !== form;
+  if (!busy) {
+    var fields = form.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea");
+    for (var i = 0; i < fields.length; i++) if (fields[i].value !== fields[i].defaultValue) busy = true;
+  }
+  if (busy) e.detail.shouldSwap = false;
+});
+
+// Copy buttons: <button data-copy="input-id">.
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-copy]");
+  if (!b) return;
+  var el = document.getElementById(b.getAttribute("data-copy"));
+  if (!el) return;
+  el.select();
+  var done = function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 2000); };
+  if (navigator.clipboard) navigator.clipboard.writeText(el.value).then(done, function () { document.execCommand("copy"); done(); });
+  else { document.execCommand("copy"); done(); }
+});
+
+// Header menus: the button opens and closes its menu (aria-expanded
+// follows); Escape closes it and puts focus back on the button; so does a
+// click outside.
+(function () {
+  function buttons() { return document.querySelectorAll(".menu-button[aria-controls]"); }
+  function set(b, open) {
+    var m = document.getElementById(b.getAttribute("aria-controls"));
+    if (!m) return;
+    m.hidden = !open;
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) { var f = m.querySelector("input, a, button"); if (f) f.focus(); }
+  }
+  function closeAll(except) {
+    buttons().forEach(function (b) { if (b !== except && b.getAttribute("aria-expanded") === "true") set(b, false); });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest(".menu-button[aria-controls]");
+    if (b) { var open = b.getAttribute("aria-expanded") !== "true"; closeAll(b); set(b, open); return; }
+    if (!e.target.closest(".menu")) closeAll(null);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    buttons().forEach(function (b) {
+      if (b.getAttribute("aria-expanded") === "true") { set(b, false); b.focus(); }
+    });
+  });
+  // "Find a repository" filters the list as you type. Listened for on the
+  // document: a page swapped in without a reload brings a new header.
+  document.addEventListener("input", function (e) {
+    var find = e.target;
+    if (!find || find.id !== "repo-find") return;
+    var q = find.value.trim().toLowerCase(), shown = 0;
+    document.querySelectorAll("#repo-menu li").forEach(function (li) {
+      var a = li.querySelector("a"), hit = !q || (a.getAttribute("data-name") || "").toLowerCase().indexOf(q) >= 0;
+      li.hidden = !hit;
+      if (hit) shown++;
+    });
+    var none = document.getElementById("repo-none");
+    if (none) none.hidden = shown > 0;
+    mark(null);
+  });
+  // Down and Up move through the matches, Enter opens the highlighted one
+  // (or the only one). The input keeps focus; aria-activedescendant tells
+  // screen readers which match is highlighted.
+  function matches() {
+    return Array.prototype.filter.call(document.querySelectorAll("#repo-menu li a"), function (a) { return !a.closest("li").hidden; });
+  }
+  function mark(a) {
+    document.querySelectorAll("#repo-menu a.active").forEach(function (x) { x.classList.remove("active"); });
+    var find = document.getElementById("repo-find");
+    if (a) { a.classList.add("active"); a.scrollIntoView({ block: "nearest" }); }
+    if (find) find.setAttribute("aria-activedescendant", a ? a.id : "");
+  }
+  document.addEventListener("keydown", function (e) {
+    if (!e.target || e.target.id !== "repo-find") return;
+    var list = matches(), cur = list.indexOf(document.querySelector("#repo-menu a.active"));
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (!list.length) return;
+      e.preventDefault();
+      var n = e.key === "ArrowDown" ? cur + 1 : cur - 1;
+      mark(list[(n + list.length) % list.length]);
+    } else if (e.key === "Enter") {
+      var pick = cur >= 0 ? list[cur] : (list.length === 1 ? list[0] : null);
+      if (pick) { e.preventDefault(); pick.click(); }
+    }
+  });
+})();
+
+// htmx doesn't show 4xx bodies; show a 401's message (the session ended)
+// at the top of the page.
+document.addEventListener("htmx:responseError", function (e) {
+  var xhr = e.detail && e.detail.xhr;
+  if (!xhr || xhr.status !== 401) return;
+  var box = document.getElementById("session-alert");
+  if (!box) return;
+  box.textContent = (xhr.responseText || "").trim() || "Your session has ended. Reload the page to sign in again.";
+  box.hidden = false;
+});
+
+// A part that loads after the page opens (data-load-part) says so when its
+// request fails: an error answer, no answer, or none within its timeout.
+// Its "Loading…" lines (data-loading) go and its messages saying what to do
+// (data-load-failed) show, so the page never stays on "Loading…" (#3214).
+(function () {
+  function failed(e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || !el.hasAttribute || !el.hasAttribute("data-load-part")) return;
+    el.querySelectorAll("[data-loading]").forEach(function (x) { x.remove(); });
+    el.querySelectorAll("[data-load-failed]").forEach(function (x) { x.hidden = false; });
+    el.querySelectorAll("[aria-busy]").forEach(function (x) { x.removeAttribute("aria-busy"); });
+  }
+  ["htmx:responseError", "htmx:sendError", "htmx:timeout"].forEach(function (name) {
+    document.addEventListener(name, failed);
+  });
+})();
+
+// Hidden tabs and changes (#3503). A tab that stays hidden for 2 minutes
+// stops asking: its polling parts send nothing and its stream closes. Shown
+// again, it asks once. A page with data-changes holds one light stream
+// (server-sent events) that says when something changed; its parts that
+// listen (hx-trigger "mp:changed") then ask again, and only then. Their
+// slow poll (every 60 s) is the backstop for when the stream drops.
+(function () {
+  var hiddenStop = 120000;
+  var hiddenSince = 0;
+  var source = null;
+  var timer = null;
+  var asked = null;
+  function stopped() { return document.hidden && hiddenSince && Date.now() - hiddenSince >= hiddenStop; }
+  function changed() {
+    if (document.hidden || !window.htmx || asked) return;
+    // A burst of changes asks once.
+    asked = setTimeout(function () {
+      asked = null;
+      if (document.hidden) return;
+      document.querySelectorAll("[hx-trigger*='mp:changed']").forEach(function (el) { htmx.trigger(el, "mp:changed"); });
+    }, 1000);
+  }
+  // open holds the stream the page asks for: after a page swapped in
+  // without a reload, the old repository's stream closes, and a page
+  // without data-changes holds none.
+  var sourceURL = null;
+  function open() {
+    var el = document.querySelector("[data-changes]");
+    var url = el && el.getAttribute("data-changes");
+    if (source && sourceURL === url) return;
+    close();
+    if (!url || !window.EventSource) return;
+    sourceURL = url;
+    source = new EventSource(url);
+    source.addEventListener("changed", changed);
+  }
+  function close() {
+    if (source) { source.close(); source = null; sourceURL = null; }
+  }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || !stopped()) return;
+    if ((el.getAttribute("hx-trigger") || "").indexOf("every") >= 0) e.preventDefault();
+  });
+  // A list that refreshes itself (a connection under Testing…) waits while
+  // a Change form in it is open: the swap would reset what was typed (#3932).
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || (el.getAttribute("hx-trigger") || "").indexOf("every") < 0) return;
+    if (el.querySelector(".conn-change[open]")) e.preventDefault();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      hiddenSince = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(close, hiddenStop);
+      return;
+    }
+    var wasStopped = stopped();
+    hiddenSince = 0;
+    clearTimeout(timer);
+    open();
+    if (wasStopped && window.htmx) {
+      document.querySelectorAll("[hx-trigger*='mp:visible']").forEach(function (el) { htmx.trigger(el, "mp:visible"); });
+    }
+  });
+  document.addEventListener("htmx:afterSettle", open);
+  open();
+})();
+
+// Pages without reloads (#2971). The header's links and the repository's
+// tabs are boosted (hx-boost): htmx swaps in the next page's body and keeps
+// the address and Back working. They are sent as plain page loads, without
+// HX-Request, so the server answers the whole page as without script (a
+// signed-out session is sent to Sign in, not answered as a part). A page
+// that comes back from somewhere else (a redirect, such as to Sign in) or
+// with an error, or doesn't come back, is loaded the usual way instead, so
+// it is always shown.
+document.addEventListener("htmx:configRequest", function (e) {
+  var d = e.detail;
+  if (d && d.boosted && d.headers && String(d.verb).toLowerCase() === "get") delete d.headers["HX-Request"];
+});
+(function () {
+  function boostedGet(d) { return d && d.boosted && d.requestConfig && String(d.requestConfig.verb).toLowerCase() === "get"; }
+  function load(d) {
+    var to = d.requestConfig && d.requestConfig.path;
+    if (to) window.location.assign(to);
+  }
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail;
+    if (!boostedGet(d) || !d.xhr) return;
+    var asked = new URL(d.requestConfig.path, window.location.href);
+    var got = d.xhr.responseURL ? new URL(d.xhr.responseURL) : asked;
+    if (d.xhr.status >= 400 || got.pathname + got.search !== asked.pathname + asked.search) {
+      d.shouldSwap = false;
+      window.location.assign(d.xhr.status >= 400 ? asked.href : got.href);
+    }
+  });
+  // A new page opened: move focus to the page's main part, so keyboard users
+  // start at its top and screen readers read the new page, and make sure the
+  // tab title is the new page's (htmx sets it from the answer).
+  document.addEventListener("htmx:afterSettle", function (e) {
+    var d = e.detail;
+    if (!d || !d.boosted) return;
+    var main = document.getElementById("main");
+    if (!main) return;
+    if (!main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
+    main.focus({ preventScroll: true });
+  });
+  document.addEventListener("htmx:sendError", function (e) { if (boostedGet(e.detail)) load(e.detail); });
+  document.addEventListener("htmx:timeout", function (e) { if (boostedGet(e.detail)) load(e.detail); });
+})();
+
+// Boosted forms (#3106): Sign in, Sign out and the CLI sign-in pages post
+// with htmx and swap in the page that comes back, as the browser would
+// show it without script: a redirect htmx followed (Sign in, then the page
+// asked for; Sign out, then the Sign in page) and a whole page saying what
+// went wrong (a wrong password). htmx shows neither error answers nor
+// short text ones, so a problem in plain text (Sign out when the database
+// can't be reached) is said at the top of the page instead. The post is
+// never sent again: it may have been done already. A form whose answer
+// leaves Mergepace's pages (the code host's sign-in, the terminal's own
+// address after mergepace login) isn't boosted (hx-boost="false"): the
+// browser posts it itself.
+(function () {
+  function boostedPost(d) { return d && d.boosted && d.requestConfig && String(d.requestConfig.verb).toLowerCase() !== "get"; }
+  function say(text) {
+    var box = document.getElementById("session-alert");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "session-alert";
+      box.className = "error-card card";
+      box.setAttribute("role", "alert");
+      var main = document.querySelector("main") || document.body;
+      main.insertBefore(box, main.firstChild);
+    }
+    box.textContent = text;
+    box.hidden = false;
+    box.scrollIntoView({ block: "nearest" });
+  }
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail, x = d && d.xhr;
+    if (!boostedPost(d) || !x || x.status < 400) return;
+    d.isError = false;
+    var type = x.getResponseHeader("Content-Type") || "";
+    if (type.indexOf("text/html") === 0 && /<body[\s>]/i.test(x.responseText || "")) {
+      d.shouldSwap = true;
+      return;
+    }
+    d.shouldSwap = false;
+    say((x.responseText || "").trim() || "Something went wrong. Reload the page and try again.");
+  });
+  var noAnswer = function (e) { if (boostedPost(e.detail)) say("Mergepace didn't answer. Check your connection, then press the button again."); };
+  document.addEventListener("htmx:sendError", noAnswer);
+  document.addEventListener("htmx:timeout", noAnswer);
+})();
+
+// A form marked data-drop-late (Customize) redraws itself with htmx as it
+// changes. Once the person submits it, an answer to a redraw still on its
+// way is dropped, and the request cancelled: it would swap the old view in
+// over what the submit is saving (#3424). A newer redraw cancelling an
+// older one is hx-sync="this:replace" on the form.
+(function () {
+  document.addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f || !f.hasAttribute || !f.hasAttribute("data-drop-late")) return;
+    f._mpSubmitted = true;
+    if (window.htmx) window.htmx.trigger(f, "htmx:abort");
+  }, true);
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (el && el._mpSubmitted) e.detail.shouldSwap = false;
+  });
+  // Back to the page from the browser's cache: the form is live again.
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    document.querySelectorAll("[data-drop-late]").forEach(function (f) { f._mpSubmitted = false; });
+  });
+})();
+
+// A page swapped in whole (boosted) brings its own look: the Sign in and
+// CLI pages are plain pages (<body class="plain">), the others aren't.
+// htmx swaps only what is inside <body>, so its class is copied over.
+// Only for a swap that happens: a refused one (an error said instead) has
+// no afterSwap, so its class would land on the next, unrelated swap.
+(function () {
+  var next = null;
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail;
+    next = null;
+    if (!d || !d.boosted || !d.xhr || !d.shouldSwap) return;
+    var body = /<body\b([^>]*)>/i.exec(d.xhr.responseText || "");
+    if (!body) return;
+    var c = /\bclass="([^"]*)"/i.exec(body[1]);
+    next = c ? c[1] : "";
+  });
+  document.addEventListener("htmx:afterSwap", function () {
+    if (next === null) return;
+    document.body.className = next;
+    next = null;
+  });
+})();
+
+// A button that posts with htmx is disabled, and shown busy, until its
+// answer comes, so a second tap doesn't post twice. Every hx-post gets it
+// here, so no page has to add hx-disabled-elt. htmx swaps the answer in
+// place without moving the page, so the scroll position is kept.
+(function () {
+  function buttons(el) {
+    if (el.matches("button, input[type=submit]")) return [el];
+    if (el.tagName !== "FORM") return [];
+    var out = Array.prototype.slice.call(el.querySelectorAll("button, input[type=submit]"));
+    if (el.id) out = out.concat(Array.prototype.slice.call(document.querySelectorAll('[form="' + el.id + '"]')));
+    return out;
+  }
+  // beforeSend, not beforeRequest: a request another listener cancels
+  // never ends, so its buttons would stay disabled.
+  document.addEventListener("htmx:beforeSend", function (e) {
+    var d = e.detail, el = d && d.elt;
+    if (!el || !el.matches || !d.requestConfig || String(d.requestConfig.verb).toLowerCase() === "get") return;
+    var busy = buttons(el).filter(function (b) { return !b.disabled; });
+    busy.forEach(function (b) { b.disabled = true; b.setAttribute("aria-busy", "true"); });
+    el._mpBusy = busy;
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var el = e.detail && e.detail.elt;
+    if (!el || !el._mpBusy) return;
+    el._mpBusy.forEach(function (b) { b.disabled = false; b.removeAttribute("aria-busy"); });
+    el._mpBusy = null;
+  });
+})();
+
+// A plain form marked data-once posts once: a second tap while it's on
+// its way does nothing, and its buttons are disabled and shown busy (#3179).
+// They're disabled just after the submit, so the button that sent it still
+// counts in what's sent; coming back to the page (Back) turns them on again.
+(function () {
+  document.addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f || !f.matches || !f.matches("form[data-once]") || e.defaultPrevented) return;
+    if (f._mpSent) { e.preventDefault(); return; }
+    f._mpSent = true;
+    setTimeout(function () {
+      Array.prototype.forEach.call(f.querySelectorAll("button, input[type=submit]"), function (b) {
+        b.disabled = true; b.setAttribute("aria-busy", "true");
+      });
+    }, 0);
+  });
+  window.addEventListener("pageshow", function () {
+    Array.prototype.forEach.call(document.querySelectorAll("form[data-once]"), function (f) {
+      if (!f._mpSent) return;
+      f._mpSent = false;
+      Array.prototype.forEach.call(f.querySelectorAll("button, input[type=submit]"), function (b) {
+        b.disabled = false; b.removeAttribute("aria-busy");
+      });
+    });
+  });
+})();
+
+// Parts of a page that need script are set up when it loads and again
+// when htmx swaps in new content (a page reached without a reload); each
+// is set up once.
+function mpInit(fn) {
+  fn(document);
+  document.addEventListener("htmx:load", function (e) { if (e.detail && e.detail.elt) fn(e.detail.elt); });
+}
+function mpEach(root, sel, fn) {
+  var all = Array.prototype.slice.call(root.querySelectorAll ? root.querySelectorAll(sel) : []);
+  if (root.matches && root.matches(sel)) all.unshift(root);
+  var key = "_mp " + sel;
+  all.forEach(function (el) {
+    if (el[key]) return;
+    el[key] = true;
+    fn(el);
+  });
+}
+
+// The guide's "Search this page": shows only the parts of the page that
+// contain what's typed (a section whose heading matches shows whole).
+mpInit(function (root) { mpEach(root, "#docs-find", function (input) {
+  var body = document.getElementById("docs-body");
+  if (!body) return;
+  input.closest(".docs-find").hidden = false;
+  var found = document.getElementById("docs-found");
+  var blocks = "p, li, pre, blockquote, h3";
+  input.addEventListener("input", function () {
+    var q = input.value.trim().toLowerCase();
+    var shown = 0;
+    body.querySelectorAll("section").forEach(function (sec) {
+      var head = sec.querySelector("h1, h2");
+      var all = !q || (head && head.textContent.toLowerCase().indexOf(q) >= 0);
+      var any = false;
+      sec.querySelectorAll(blocks).forEach(function (el) {
+        var hit = all || el.textContent.toLowerCase().indexOf(q) >= 0;
+        el.hidden = !hit;
+        if (hit && el.tagName !== "BLOCKQUOTE") any = true;
+      });
+      sec.querySelectorAll("ul, ol").forEach(function (l) { l.hidden = !all && !l.querySelector("li:not([hidden])"); });
+      sec.querySelectorAll("blockquote").forEach(function (b) { if (b.querySelector("p:not([hidden])")) b.hidden = false; });
+      sec.hidden = !(all || any);
+      if (!sec.hidden && q) shown++;
+    });
+    found.textContent = !q ? "" : shown ? "" : "Nothing on this page matches. Try other words, or see all help pages.";
+  });
+}); });
+
+// "Pause everything": times picked are in the viewer's time zone, sent as
+// minutes east of UTC (without this, the server reads them as UTC).
+mpInit(function (root) { mpEach(root, "input[data-tz]", function (el) {
+  el.value = String(-new Date().getTimezoneOffset());
+}); });
+// The date field shows only once "The date below" is picked.
+mpInit(function (root) { mpEach(root, "label[data-pause-date]", function (label) {
+  var pick = label.closest("form") && label.closest("form").querySelector("select[name=until]");
+  if (!pick) return;
+  var show = function () { label.hidden = pick.value !== "date"; };
+  pick.addEventListener("change", show);
+  show();
+}); });
+
+// Rules: after a pick on the four answers, a question the page asks first
+// ("Looser:", the one-person warning, or the rules having changed) takes
+// the focus, so it is read out and answered; otherwise focus stays on the
+// answer picked (htmx keeps it by its id).
+document.addEventListener("htmx:afterSettle", function (e) {
+  var t = e.detail && e.detail.target;
+  var box = document.getElementById("answers") || document.getElementById("change-merge");
+  if (!box || !t || (t !== box && !box.contains(t) && t.id !== box.id)) return;
+  var q = box.querySelector("[data-focus]");
+  if (q) q.focus();
+});
+
+// Customize your rules: drag a rule onto another to move it there. It posts
+// the move as Move up / Move down do (they work without script), so the
+// page redraws with "Moved:" under "Before you save".
+(function () {
+  var from = null;
+  function line(e) { return e.target.closest ? e.target.closest("li[data-line]") : null; }
+  document.addEventListener("dragstart", function (e) {
+    var li = line(e);
+    if (!li) return;
+    from = li.getAttribute("data-line");
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", from);
+  });
+  document.addEventListener("dragover", function (e) {
+    if (from && line(e)) e.preventDefault();
+  });
+  document.addEventListener("drop", function (e) {
+    var li = line(e);
+    if (!from || !li) return;
+    e.preventDefault();
+    var to = li.getAttribute("data-line"), form = document.getElementById("customize-form");
+    var was = from;
+    from = null;
+    if (to === was || !form) return;
+    var a = document.createElement("input");
+    a.type = "hidden";
+    a.name = "action";
+    a.value = "move:" + was + ":" + to;
+    form.appendChild(a);
+    form.submit();
+  });
+  document.addEventListener("dragend", function () { from = null; });
+  // A picker opens as a panel under its line, one at a time, without a
+  // post (without script the button posts pick:<line>:<kind> instead).
+  // open_pick goes with the next post, so a redraw keeps it open.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("button[data-pick]") : null;
+    var form = b && b.closest("#customize-form");
+    if (!form) return;
+    var panel = document.getElementById(b.getAttribute("aria-controls"));
+    if (!panel) return;
+    e.preventDefault();
+    var open = panel.hidden;
+    form.querySelectorAll("button[data-pick]").forEach(function (o) {
+      var p = document.getElementById(o.getAttribute("aria-controls"));
+      if (!p || o === b) return;
+      // A picker with nothing picked yet stays open: it still needs a pick.
+      if (p.querySelector("input:checked")) { p.hidden = true; o.setAttribute("aria-expanded", "false"); }
+    });
+    panel.hidden = !open;
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+    form.querySelectorAll("li[data-line]").forEach(function (li) {
+      li.classList.toggle("picking", !!li.querySelector(".picker-panel:not([hidden])"));
+    });
+    var keep = form.querySelector("input[name=open_pick]");
+    if (keep) keep.value = open ? b.getAttribute("data-pick") : "";
+    if (open) { var f = panel.querySelector("input, button"); if (f) f.focus(); }
+  });
+  // After a redraw, a question the page asks first ("Looser:", a problem)
+  // takes the focus.
+  document.addEventListener("htmx:afterSettle", function () {
+    var box = document.getElementById("customize");
+    var q = box && box.querySelector("[data-focus]");
+    if (q) q.focus();
+  });
+})();
+
+// Steppers (− value +, the "stepper" block): − and + step the box by its
+// step, within its min and max, and tell the page as typing does (a
+// "change", so Customize redraws its preview); at either end a button is
+// marked aria-disabled and does nothing. Arrow keys step the box itself. A stepper that saves at once
+// (Team › How much) posts its own forms instead and has no data-step.
+(function () {
+  function box(g) { return g && g.querySelector('input[type="number"]'); }
+  function sync(g) {
+    var b = box(g);
+    if (!b) return;
+    var v = parseFloat(b.value), lo = parseFloat(b.min), hi = parseFloat(b.max);
+    g.querySelectorAll("[data-step]").forEach(function (s) {
+      var down = s.getAttribute("data-step") === "-1";
+      var end = !isNaN(v) && (down ? !isNaN(lo) && v <= lo : !isNaN(hi) && v >= hi);
+      if (end) s.setAttribute("aria-disabled", "true"); else s.removeAttribute("aria-disabled");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var s = e.target.closest("[data-step]");
+    if (!s) return;
+    var g = s.closest(".stepper"), b = box(g);
+    if (!b || b.disabled || b.readOnly || s.getAttribute("aria-disabled") === "true") return;
+    var step = parseFloat(b.step) || 1, lo = parseFloat(b.min), hi = parseFloat(b.max);
+    var v = parseFloat(b.value);
+    if (isNaN(v)) v = isNaN(lo) ? 0 : lo;
+    else v += step * Number(s.getAttribute("data-step"));
+    if (!isNaN(lo)) v = Math.max(lo, v);
+    if (!isNaN(hi)) v = Math.min(hi, v);
+    var places = (String(step).split(".")[1] || "").length;
+    b.value = String(Number(v.toFixed(places)));
+    b.removeAttribute("aria-invalid");
+    b.dispatchEvent(new Event("input", { bubbles: true }));
+    b.dispatchEvent(new Event("change", { bubbles: true }));
+    sync(g);
+  });
+  document.addEventListener("input", function (e) {
+    var g = e.target.closest && e.target.closest(".stepper");
+    if (g) sync(g);
+  });
+  // A stepper that saves at once also saves a typed number when it changes
+  // (its form's hx-trigger "change"). An emptied box goes back to the saved
+  // number and one out of range says why in place: neither posts.
+  document.addEventListener("change", function (e) {
+    var b = e.target;
+    if (!b.matches || !b.matches('.stepper form input[type="number"]')) return;
+    if (b.value.trim() === "") {
+      b.value = b.defaultValue;
+      sync(b.closest(".stepper"));
+      e.stopPropagation();
+    } else if (!b.checkValidity()) {
+      b.reportValidity();
+      e.stopPropagation();
+    }
+  }, true);
+})();
+
+// A link to #something opens every closed fold around it and scrolls to it,
+// on a full load, on a page reached without a reload (htmx) and when only
+// the #part of the address changes.
+function mpOpenHash() {
+  var id = location.hash.slice(1);
+  if (!id) return;
+  try { id = decodeURIComponent(id); } catch (err) { return; }
+  var el = document.getElementById(id);
+  if (!el) {
+    // Not on the page yet: it may be inside a fold that fills when opened
+    // (lazyfold). Opening those asks for their bodies, and htmx:load
+    // comes back here once they are in.
+    document.querySelectorAll("details[hx-trigger~='toggle']:not([open])").forEach(function (f) { f.open = true; });
+    return;
+  }
+  for (var d = el; d; d = d.parentElement) {
+    if (d.tagName === "DETAILS" && !d.open) d.open = true;
+  }
+  el.scrollIntoView();
+}
+mpOpenHash();
+window.addEventListener("hashchange", mpOpenHash);
+document.addEventListener("htmx:load", mpOpenHash);
+
+// The invite page (data-invite): the link's token is after "#", which no
+// server sees, so it is read here. Signed in, the page asks the People API
+// what the link gives and names it ("Join acme as Member", how many
+// repositories) before Join, which posts the token. A link that isn't
+// open any more says so instead, with what to do. The token waits in this
+// tab while they sign in.
+mpInit(function (root) { mpEach(root, "[data-invite]", function (page) {
+  var $ = function (id) { return document.getElementById(id); };
+  var token = location.hash.slice(1), key = "mergepace-invite";
+  try {
+    if (token) { sessionStorage.setItem(key, token); history.replaceState(null, "", location.pathname); }
+    else token = sessionStorage.getItem(key) || "";
+  } catch (e) {}
+  var fail = function (text) { $("invite-problem").textContent = text; $("invite-problem").hidden = false; };
+  if (!$("invite-ask")) return;
+  if (!token) { $("invite-none").hidden = false; return; }
+  $("invite-ask").hidden = false;
+  var join = $("invite-join");
+  if (!join) return;
+  var post = function (path) {
+    return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: token }), credentials: "same-origin" })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); });
+  };
+  join.disabled = true;
+  post("/api/v1/invites/preview")
+    .then(function (x) {
+      if (x.ok) {
+        $("invite-what").textContent = x.j.join + ". The link works once.";
+        $("invite-sees").textContent = x.j.sees;
+        $("invite-sees").hidden = false;
+      } else if (x.status === 404 || x.status === 410) {
+        try { sessionStorage.removeItem(key); } catch (e) {}
+        $("invite-ask").hidden = true;
+        fail(x.j.detail);
+        return;
+      }
+      join.disabled = false;
+    })
+    .catch(function () { join.disabled = false; });
+  join.addEventListener("click", function () {
+    join.disabled = true;
+    post("/api/v1/invites/accept")
+      .then(function (x) {
+        if (!x.ok) { fail(x.j.detail || "Mergepace couldn't use this link. Ask for a new one."); join.disabled = false; return; }
+        try { sessionStorage.removeItem(key); } catch (e) {}
+        $("invite-ask").hidden = true;
+        $("invite-done").textContent = "You joined " + ((x.j.level || {}).name || "it") + " as " + (x.j.role || "").charAt(0).toUpperCase() + (x.j.role || "").slice(1) + ".";
+        $("invite-done").hidden = false;
+      })
+      .catch(function () { fail("Mergepace couldn't be reached. Try again in a minute."); join.disabled = false; });
+  });
+}); });
+
+// Relative times ("33 minutes ago") stay current while a page is open: the
+// server writes them as <time data-ago datetime="…"> (agoMark in server.go,
+// the same words as setupcheck.Ago) and this redraws them every 30 seconds
+// and when htmx swaps content in, so no page shows a frozen "33 min ago".
+function mpAgoWords(ms) {
+  var m = Math.floor(ms / 60000), h = Math.floor(ms / 3600000), d = Math.floor(ms / 86400000);
+  if (m < 1) return "just now";
+  if (m < 2) return "1 minute ago";
+  if (m < 60) return m + " minutes ago";
+  if (h < 2) return "1 hour ago";
+  if (h < 24) return h + " hours ago";
+  if (d < 2) return "1 day ago";
+  return d + " days ago";
+}
+function mpRefreshAgo(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll("time[data-ago][datetime]").forEach(function (el) {
+    var t = Date.parse(el.getAttribute("datetime"));
+    if (!isNaN(t)) el.textContent = mpAgoWords(Math.max(0, Date.now() - t));
+  });
+}
+document.addEventListener("htmx:load", function (e) { mpRefreshAgo(e.detail && e.detail.elt); });
+mpRefreshAgo(document);
+setInterval(function () { if (!document.hidden) mpRefreshAgo(document); }, 30000);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) mpRefreshAgo(document); });
+
+// A choice group that loads the page for its pick (Team's "How should
+// agents start?"): <form data-autosubmit>. Without script, its button does.
+document.addEventListener("change", function (e) {
+  var f = e.target.closest && e.target.closest("form[data-autosubmit]");
+  if (f && f.requestSubmit) f.requestSubmit();
+});
+
+// Team › How much › More limits: every control belongs to one form with one
+// Save. Any change marks it "Not saved yet"; the quiet hours picker sends
+// the browser's time zone with the form, says which clock the hours are on,
+// and ticks every day when hours are first picked.
+(function () {
+  function form(r) { return r && r.querySelector && r.querySelector("form[data-save-form]"); }
+  function mark(f) {
+    var bar = document.getElementById(f.id.replace("-form", "-save-bar"));
+    var t = bar && bar.querySelector("[data-unsaved]");
+    if (t) t.hidden = false;
+  }
+  function zone(r) {
+    try {
+      var z = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (!z || !r || !r.querySelectorAll) return;
+      r.querySelectorAll("[data-quiet-hours]").forEach(function (box) {
+        var i = box.querySelector("input[name='quiet_zone']");
+        if (!i) return;
+        i.value = z;
+        var t = box.querySelector("[data-zone-text]");
+        if (t) t.textContent = "hours in " + z.replace(/_/g, " ");
+        box.addEventListener("change", function (e) {
+          if (e.target.name !== "quiet_start" && e.target.name !== "quiet_end") return;
+          var d = box.querySelectorAll("input[name='quiet_days']");
+          if (!Array.prototype.some.call(d, function (x) { return x.checked; })) d.forEach(function (x) { x.checked = true; });
+        });
+      });
+    } catch (err) {}
+  }
+  document.addEventListener("change", function (e) {
+    var f = e.target && e.target.form;
+    if (f && f.hasAttribute && f.hasAttribute("data-save-form")) mark(f);
+  });
+  document.addEventListener("input", function (e) {
+    var f = e.target && e.target.form;
+    if (f && f.hasAttribute && f.hasAttribute("data-save-form")) mark(f);
+  });
+  zone(document);
+  document.addEventListener("htmx:load", function (e) { zone(e.detail.elt); });
+})();

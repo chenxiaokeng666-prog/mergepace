@@ -1,0 +1,362 @@
+name: stress
+
+# A nightly stress run finds flaky tests before they turn main red (#6556).
+# Each night one part of the tests runs 10 times under -race, in a shuffled
+# order, on 2 CPUs, in under an hour; the part rotates by date, so every part
+# is stressed once every 7 nights (owner, 2026-12-18: all parts at once took
+# about 2.5 hours). The parts cover main's CI's tests: internal/web in four,
+# internal/sim in two (sim at count 10 needs about 75 minutes), the rest. A go test time-out is never a flaky test: it
+# leaves a warning and the job passes, so nothing is re-run or filed. A test
+# that fails here and then passes a normal run is flaky: Mergepace sees the
+# fail-then-pass on one commit and files a task per test (flaky.issues on),
+# the same way it does for main's own CI.
+#
+# The shuffle seed is the run's ID, picked before the jobs start, so it is in
+# every job's name ("stress (web-1, seed 123…)"). Mergepace writes the job's
+# name into the task it files for a flaky test, so the task carries the seed.
+#
+# How a failure reaches Mergepace:
+# 1. Attempt 1: each part runs the stress. A failing test leaves one error
+#    annotation titled with its name, on its file, with the seed and the
+#    command that repeats it. The log and a list of the failures are
+#    uploaded as the artifact stress-failures-<part>.
+# 2. The `rerun` job starts this workflow again with `rerun_of` set; that run
+#    waits until this one has finished and re-runs its failed jobs. (A run
+#    can't re-run itself while it is still running.)
+# 3. Attempt 2: each failed part runs its tests once, as main's CI does
+#    (-race, no shuffle, -count=1). If they pass, the run ends green on its
+#    second attempt and Mergepace reads attempt 1's annotations. If they fail
+#    again, the test isn't flaky but broken: the run stays red and nothing is
+#    filed.
+#
+# It never blocks merges and never turns main red: it never runs on pull
+# requests, it is not a required check, and Mergepace follows main's state
+# only from runs that a push to main started.
+
+on:
+  schedule:
+    # 03:17 in Toronto, off-hours on the runner server. Cron is in UTC, so
+    # both are listed and the `when` step keeps the one that is 03:17 there
+    # today: 07:17 UTC in summer (EDT), 08:17 UTC in winter (EST).
+    - cron: '17 7 * * *'
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Runs of each test (go test -count)
+        default: '10'
+      part:
+        description: Part to stress (web-1, web-2, web-3, web-4, sim-1, sim-2, rest, or all). Empty = tonight's part.
+        default: ''
+      rerun_of:
+        description: Leave empty. Set only by this workflow, to re-run a finished stress run's failed jobs.
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  # One stress run at a time; a helper run (rerun_of) has its own group so it
+  # never waits behind the run it re-runs.
+  group: stress-${{ inputs.rerun_of || 'run' }}
+  cancel-in-progress: false
+
+jobs:
+  when:
+    if: ${{ !inputs.rerun_of }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.when.outputs.run }}
+      parts: ${{ steps.when.outputs.parts }}
+    steps:
+      - id: when
+        env:
+          EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
+          PART: ${{ inputs.part }}
+        run: |
+          all='["web-1","web-2","web-3","web-4","sim-1","sim-2","rest"]'
+          case "$PART" in
+            '')
+              # Tonight's part: days since 1970 in Toronto, mod 7.
+              day=$(( $(TZ=America/Toronto date -d "$(TZ=America/Toronto date +%F) 12:00" +%s) / 86400 ))
+              parts=$(python3 -c 'import json,sys; p=json.loads(sys.argv[1]); print(json.dumps([p[int(sys.argv[2]) % len(p)]]))' "$all" "$day") ;;
+            all) parts=$all ;;
+            web-1|web-2|web-3|web-4|sim-1|sim-2|rest) parts="[\"$PART\"]" ;;
+            *) echo "part must be web-1…web-4, sim-1, sim-2, rest, all or empty, got '$PART'."; exit 1 ;;
+          esac
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+          echo "Parts: $parts"
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            # The UTC hour of 03:17 in Toronto today (7 or 8): only that cron runs.
+            want=$(date -u -d "TZ=\"America/Toronto\" $(TZ=America/Toronto date +%F) 03:17" +%-H)
+            got=$(echo "$CRON" | awk '{print $2}')
+            [ "$got" = "$want" ] || run=false
+            echo "Schedule '$CRON': 03:17 in Toronto is $want:17 UTC today, so run=$run."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  stress:
+    # The seed is in the name: it is what the filed task shows (see the top).
+    name: stress (${{ matrix.part }}, seed ${{ github.run_id }})
+    needs: when
+    if: needs.when.outputs.run == 'true'
+    # internal/web in four, internal/sim in two, the rest: one a night unless
+    # the part input says otherwise. At most two at once (#6508, option 4), so
+    # the server isn't so busy that load alone makes tests fail.
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: ${{ fromJSON(needs.when.outputs.parts) }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # Every part fits an hour at count 10: a web part about 50 min, a sim part
+    # about 37 min (go test: 55 min).
+    timeout-minutes: 60
+    env:
+      PART: ${{ matrix.part }}
+      SEED: ${{ github.run_id }}
+      WEB_PARTS: '4'
+      SIM_PARTS: '2'
+      GOMAXPROCS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      # As in ci.yml: each self-hosted runner keeps its own Go build cache (#6456).
+      - name: Own Go build cache per runner
+        if: vars.CI_RUNS_ON == ''
+        run: |
+          echo "GOCACHE=$HOME/.cache/go-build-${RUNNER_NAME//[^A-Za-z0-9_-]/-}" >> "$GITHUB_ENV"
+          bash scripts/trim-go-cache.sh "$HOME/.cache/go-build-${RUNNER_NAME//[^A-Za-z0-9_-]/-}" 30 || echo "Go cache trim failed; the job goes on"
+      # As ci.yml's pull request test database: a Postgres per runner, with
+      # Postgres's waits for the disk off (#6004). Its name and port come from
+      # the runner's name, so runners sharing a Docker host don't collide.
+      - name: Test database
+        env:
+          FRESH_VM: ${{ vars.CI_RUNS_ON != '' }}
+        run: |
+          name="mergepace-stress-pg-${RUNNER_NAME//[^A-Za-z0-9]/-}"
+          if [ "$FRESH_VM" = true ]; then port=55432
+          else port=$((56000 + $(printf %s "$RUNNER_NAME" | cksum | cut -d' ' -f1) % 1000)); fi
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          docker run -d --name "$name" -e POSTGRES_PASSWORD=test -p "127.0.0.1:$port:5432" postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
+          for i in $(seq 60); do
+            docker exec "$name" pg_isready -U postgres -h localhost >/dev/null 2>&1 && break
+            [ "$i" = 60 ] && { docker logs "$name"; echo "Postgres didn't start in 60 s."; exit 1; }
+            sleep 1
+          done
+          echo "PG_CONTAINER=$name" >> "$GITHUB_ENV"
+          echo "MERGEPACE_TEST_DATABASE_URL=postgresql://postgres:test@localhost:$port/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Pick this part's tests
+        run: |
+          run=.
+          case "$PART" in
+            web-*|sim-*)
+              # The package's tests, sorted by name and dealt in turn into
+              # WEB_PARTS (or SIM_PARTS) parts, as main's CI splits web.
+              case "$PART" in
+                web-*) pkgs=./internal/web; n=$WEB_PARTS ;;
+                *) pkgs=./internal/sim; n=$SIM_PARTS ;;
+              esac
+              names=$(go test -race -list . $pkgs | grep -v -e '^ok ' -e '^?' | sort)
+              [ -n "$names" ] || { echo "No tests listed in $pkgs."; exit 1; }
+              part=$(echo "$names" | awk -v h="${PART##*-}" -v n="$n" 'NR % n == h % n' | paste -sd'|')
+              run="^($part)\$" ;;
+            *) pkgs=$(go list ./... | grep -v -x -e "$(go list -m)/internal/web" -e "$(go list -m)/internal/sim" | paste -sd' ') ;;
+          esac
+          { echo "PKGS=$pkgs"; echo "RUN=$run"; } >> "$GITHUB_ENV"
+
+      # Attempt 1: the stress itself.
+      - name: Stress
+        if: github.run_attempt == 1
+        env:
+          COUNT: ${{ inputs.count || '10' }}
+        run: |
+          [[ "$COUNT" =~ ^[1-9][0-9]?$ ]] || { echo "count must be 1 to 99, got '$COUNT'."; exit 1; }
+          set -o pipefail
+          mkdir -p stress-out
+          [[ "$SEED" =~ ^[0-9]{1,18}$ ]] || { echo "seed must be a run ID, got '$SEED'."; exit 1; }
+          echo "$PART: each test runs $COUNT times under -race, shuffled with seed $SEED, GOMAXPROCS=$GOMAXPROCS."
+          status=0
+          go test -race -shuffle="$SEED" -count="$COUNT" -timeout 55m -run "$RUN" $PKGS 2>&1 | tee stress-out/stress.log || status=$?
+          [ "$status" = 0 ] && { echo "$PART: no test failed."; exit 0; }
+          # A time-out is "too slow", never "flaky": the timed-out package gets
+          # no no-test row below (other packages' crashes still do), and if
+          # nothing else failed the job passes with a warning, so nothing is
+          # re-run and Mergepace files nothing.
+          timed_out=false
+          grep -q '^panic: test timed out after' stress-out/stress.log && timed_out=true
+
+          # One line per failing top-level test: package, test, failed runs.
+          # go test prints each package's output in one piece: "--- FAIL: TestX"
+          # per failed run, then "FAIL<tab>pkg". A package that timed out prints
+          # "panic: test timed out" before its FAIL line.
+          awk '
+            /^panic: test timed out after / { to = 1; next }
+            /^--- FAIL: / { if (!($3 in n)) order[++k] = $3; n[$3]++; next }
+            ($1 == "ok" || $1 == "FAIL") && NF >= 2 {
+              if ($1 == "FAIL" && k == 0 && !to) print $2 "\t-\t-"
+              for (i = 1; i <= k; i++) print $2 "\t" order[i] "\t" n[order[i]]
+              delete n; delete order; k = 0; to = 0
+            }
+          ' stress-out/stress.log > stress-out/failures.tsv
+          if [ "$timed_out" = true ]; then
+            # Go prints "\trunning tests:", then each test on a line of its own
+            # indented with two tabs.
+            running=$(awk '/^\trunning tests:/ {on=1; next} on && /^\t\t/ {sub(/^\t\t/, ""); print; n++; if (n == 3) exit; next} on {exit}' stress-out/stress.log | paste -sd' ' || true)
+            echo "::warning::$PART ran past go test's 55 min limit at count $COUNT (seed $SEED). Too slow, not flaky: nothing is filed. Still running: ${running:-see the log}"
+            echo "$PART timed out at count $COUNT (seed $SEED): too slow, not flaky." >> "$GITHUB_STEP_SUMMARY"
+            if [ ! -s stress-out/failures.tsv ]; then
+              echo "$PART: only the time-out; the job passes."
+              exit 0
+            fi
+          fi
+
+          mod=$(go list -m)
+          {
+            echo "### Failed under stress ($PART)"
+            echo
+            echo "Shuffle seed: $SEED"
+            echo
+            echo "| Test | Package | Failed runs |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          notes=0
+          while IFS=$'\t' read -r pkg test runs; do
+            dir=".${pkg#"$mod"}"
+            # The same tests in the same order: the shuffle order depends on
+            # the seed, the count and which tests the binary runs, so the
+            # repeat keeps this part's -run (one package's tests only run in
+            # its own binary, so naming the package is enough).
+            again="go test -race -shuffle=$SEED -count=$COUNT -run '$RUN' $dir"
+            [ "${#again}" -le 300 ] || again="the command in this job's summary"
+            printf '%s\t%s\n' "$dir" "go test -race -shuffle=$SEED -count=$COUNT -run '$RUN' $dir" >> stress-out/repeat.tsv
+            if [ "$test" = - ]; then
+              # No test named (a build failure, a time-out or a crash outside
+              # a test). The title is one fixed word per part, so a flaky task
+              # for it keeps one title from night to night; Mergepace would
+              # otherwise title it by the job's name, which has the seed in it.
+              # It is no real test's name, so it never matches main's failures.
+              props="title=stress-${PART}-no-test-named"
+              msg="$pkg failed under stress with no failing test named (shuffle seed $SEED). See the log. Repeat it: $again"
+              echo "| (no test named) | \`$pkg\` | - |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              file=$(grep -l -E "^func ${test}\(" "$dir"/*_test.go 2>/dev/null | head -1 || true)
+              props="title=${test}"
+              [ -z "$file" ] || props="file=${file#./},$props"
+              msg="--- FAIL: ${test} in ${pkg}: ${runs} of ${COUNT} runs failed, shuffle seed ${SEED}. Repeat it: ${again}"
+              echo "| \`$test\` | \`$pkg\` | $runs of $COUNT |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            # Mergepace reads at most 10 annotations a job; GitHub keeps 10 errors a step.
+            if [ "$notes" -lt 10 ]; then
+              echo "::error ${props}::${msg}"
+              notes=$((notes + 1))
+            fi
+          done < stress-out/failures.tsv
+          {
+            echo
+            echo "Repeat a package's run (same seed, count and tests):"
+            echo
+            echo '```'
+            sort -u stress-out/repeat.tsv | cut -f2-
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "The job runs again once without the stress; if it passes, these tests are flaky and Mergepace files a task for each." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Upload the failures
+        if: failure() && github.run_attempt == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-failures-${{ matrix.part }}
+          path: stress-out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Attempt 2 (only a part that failed under stress runs again): the same
+      # tests once, as main's CI runs them. Passing here is what makes the
+      # failures above flaky rather than broken.
+      - name: Run once without the stress
+        if: github.run_attempt > 1
+        run: |
+          if go test -race -count=1 -timeout 20m -run "$RUN" $PKGS; then
+            echo "$PART passes without the stress: the tests that failed in attempt 1 are flaky (shuffle seed $SEED; attempt 1's annotations and its stress-failures-$PART artifact have the rest)." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::$PART fails without the stress too: this is a broken test, not a flaky one. Fix it on main."
+            exit 1
+          fi
+
+      - name: Remove test database
+        if: always() && env.PG_CONTAINER != ''
+        run: docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
+
+  # A run can't re-run itself while it runs, so a failed stress run starts
+  # this workflow again with rerun_of; that run re-runs this one's failed
+  # jobs once it has finished (the job below). Only on the first attempt, so
+  # it happens once.
+  rerun:
+    needs: stress
+    if: always() && needs.stress.result == 'failure' && github.run_attempt == 1 && !inputs.rerun_of
+    permissions:
+      actions: write # start this workflow again
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 2
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # The body is built by json.dumps, so no branch name can break it.
+          body=$(python3 -c 'import json, sys; print(json.dumps({"ref": sys.argv[1], "inputs": {"rerun_of": sys.argv[2]}}))' "$REF" "$RUN_ID")
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/stress.yml/dispatches" -d "$body"
+          echo "Started a helper run that re-runs run $RUN_ID's failed jobs once it has finished."
+
+  rerun-failed:
+    if: ${{ inputs.rerun_of }}
+    permissions:
+      actions: write # re-run the failed jobs of the run it names
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RERUN_OF: ${{ inputs.rerun_of }}
+        run: |
+          [[ "$RERUN_OF" =~ ^[0-9]{1,20}$ ]] || { echo "rerun_of must be a run ID, got '$RERUN_OF'."; exit 1; }
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$@"; }
+          # Wait for the run to finish, then re-run its failed jobs only if it
+          # is a first attempt of this workflow that failed: nothing else can
+          # be re-run from here. The run's rerun job is its last, so it is
+          # finished within seconds: the first look is usually the last.
+          # (No event can stand in: workflow_run would need a second workflow
+          # file, and this is a few reads a night, only after a failure.)
+          sleep 10
+          for i in $(seq 20); do
+            facts=$(api "https://api.github.com/repos/$REPO/actions/runs/$RERUN_OF" | python3 -c '
+          import json, sys
+          r = json.load(sys.stdin)
+          print(r.get("status"), r.get("conclusion"), r.get("run_attempt"), r.get("path"))')
+            read -r status conclusion attempt path <<<"$facts"
+            path=${path%%@*}
+            [ "$status" = completed ] && break
+            sleep 30
+          done
+          [ "$status" = completed ] || { echo "Run $RERUN_OF didn't finish in 10 minutes; nothing re-run."; exit 1; }
+          if [ "$path" != .github/workflows/stress.yml ] || [ "$attempt" != 1 ] || [ "$conclusion" != failure ]; then
+            echo "Run $RERUN_OF is not a failed first stress attempt ($path, attempt $attempt, $conclusion): nothing re-run."
+            exit 0
+          fi
+          api -X POST "https://api.github.com/repos/$REPO/actions/runs/$RERUN_OF/rerun-failed-jobs"
+          echo "Re-running run $RERUN_OF's failed jobs once, without the stress."

@@ -1,0 +1,12 @@
+{{/* flow-strip is the Flow strip (#6469): one shared piece for the Report and, later, the project and organization Overviews. It takes a *reportFlow (nil shows nothing): the steps in order with their usual time, the slowest marked, and the totals line. */}}
+{{define "flow-strip"}}{{with .}}
+<section class="card" id="flow" aria-labelledby="flow-title">
+  <h3 id="flow-title">Flow</h3>
+  <ol class="rows" data-flow="steps">{{range .Steps}}<li{{if .Slowest}} data-slowest="true"{{end}}>
+    <p><a href="{{$.TimeHref}}">{{.Name}}</a> <span class="hint">{{.Usual}}</span>{{if .Slowest}} {{template "pill" .Pill}}{{end}}</p>
+    {{with .Detail}}<p class="hint">{{.}}</p>{{end}}
+  </li>{{end}}</ol>
+  {{if .Slowest}}<p data-flow="slowest">{{.Slowest}}{{with .SuggestionHref}} <a href="{{.}}">See the suggestion</a>{{end}}</p>{{end}}
+  <p class="hint" data-flow="totals">{{.Totals}}</p>
+</section>
+{{end}}{{end}}

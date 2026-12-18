@@ -1,0 +1,135 @@
+{{define "content"}}
+{{template "repohead" .}}
+{{with .Customize}}{{$v := .}}
+<div id="customize">
+<p><a href="/r/{{.Repo}}/rules">‹ Back to Rules</a></p>
+<p class="lede">Start from your choice and change any part. Folders and labels from your repository; numbers by steppers.</p>
+<div role="status" aria-live="polite" id="customize-status">{{template "notice" .StatusUI}}{{with .FloorLooser}}<ul class="hint">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</div>
+{{if .FromFile}}{{template "notice" ($.Info "These rules come from .mergepace.yml, so they can't be changed here.")}}
+{{else if .Loading}}{{template "notice" ($.Info "Saved settings are still loading. You can change the rules in a minute.")}}
+{{else if not .CanEdit}}{{template "notice" ($.Info (or .EditNote "Only the repository's admins can change these rules."))}}{{end}}
+{{if .Reading}}<div{{if .Refresh}} hx-get="/r/{{.Repo}}/rules/customize?refreshed=1" hx-trigger="load delay:3s" data-skip-if-editing="customize-form" hx-target="#customize" hx-select="#customize" hx-swap="outerHTML"{{end}}>{{template "notice" ($.Info "Still reading your folders, labels and open pull requests. They fill in by themselves in a moment.")}}</div>{{end}}
+{{if .Problem}}<div id="customize-problem" tabindex="-1" data-focus>{{template "notice" ($.Bad .Problem)}}</div>{{end}}
+{{if .Stale}}<div tabindex="-1" data-focus>{{template "notice" (uiNotice "warn" "Nothing was saved: these rules changed since you opened the page. Here they are as they are now; change them again if you still want to." nil)}}</div>{{end}}
+<form method="post" action="/r/{{.Repo}}/rules/customize" id="customize-form"{{if .CanEdit}} novalidate hx-post="/r/{{.Repo}}/rules/customize" hx-trigger="change" hx-vals='{"action":"preview"}' hx-target="#customize" hx-select="#customize" hx-swap="outerHTML" hx-sync="this:replace" data-drop-late{{end}}>
+<input type="hidden" name="v" value="{{.Version}}">
+{{if .Above}}<input type="hidden" name="own" value="1">{{end}}
+{{if .OwnSave}}<input type="hidden" name="own_save" value="1">{{end}}
+{{with .Held}}<input type="hidden" name="lv" value="{{.}}">{{end}}
+<input type="hidden" name="n" value="{{len .Lines}}">
+<section class="card" aria-labelledby="own">
+  <h2 id="own">Your rules, in order</h2>
+  <p class="hint">The first rule that fits a pull request decides.{{if .CanEdit}} Drag to reorder, or use Move up and Move down.{{end}}</p>
+  {{if .NoApprovers}}{{template "notice" .NoApproversUI}}{{end}}
+  {{with .TestsNote}}{{template "notice" ($.Info .)}}{{end}}
+  <input type="hidden" name="open_pick" value="{{.OpenPick}}">
+  <ol class="custom-lines">
+  {{range $l := .Lines}}{{$p := printf "r%d_" .N}}
+  <li{{if .Fixed}} class="always-on"{{else if .Picking}} class="picking"{{end}} id="line-{{.N}}"{{if and $v.CanEdit (not .Fixed)}} draggable="true" data-line="{{.N}}"{{end}}>
+    <input type="hidden" name="{{$p}}name" value="{{.Name}}">
+    {{if .Raw.Dragged}}<input type="hidden" name="{{$p}}dragged" value="1">{{end}}
+    {{range .Conds}}<input type="hidden" name="{{$p}}has" value="{{.Kind}}">{{$c := .}}{{range .Opened}}<input type="hidden" name="{{$p}}{{$c.Kind}}_open" value="{{.}}">{{end}}{{end}}
+    {{if .Fixed}}
+    <input type="hidden" name="{{$p}}ci" value="not_passing">
+    <input type="hidden" name="{{$p}}then" value="never">
+    <span class="hint">Always first</span> <span>When <strong>tests fail or haven't run</strong></span> <span>→</span> <span><strong>nothing merges</strong></span>
+    {{else}}
+    {{if $v.CanEdit}}<span aria-hidden="true" class="grip">⋮⋮</span>{{end}}
+    {{if .Name}}<span class="hint">{{.Name}}:</span>{{end}}
+    <span>When{{if not .Conds}} <strong>any pull request</strong>{{end}}</span>
+    {{range $j, $c := .Conds}}{{if $j}}<span>and</span>{{end}}
+      <span>{{.Lead}}</span>
+      {{if or (eq .Kind "touches") (eq .Kind "only") (eq .Kind "labels")}}
+      {{if $v.CanEdit}}<button type="submit" name="action" value="pick:{{.Key}}" class="pick" data-pick="{{.Key}}" aria-controls="pick-{{$l.N}}-{{.Kind}}" aria-expanded="{{if .Open}}true{{else}}false{{end}}">{{.Summary}} ▾</button>
+      {{else}}<strong>{{.Summary}}</strong>{{end}}
+      {{if .NewRisky}}{{if $v.Above}}<span class="hint">{{.NewRisky}} new risky pattern{{if ne .NewRisky 1}}s{{end}} since these rules were saved. {{$v.Above.Text}}</span> <button type="submit" name="action" value="risky:{{$l.N}}">Add them here</button>
+      {{else}}<span class="hint">{{.NewRisky}} new risky pattern{{if ne .NewRisky 1}}s{{end}} since you saved. Add {{if eq .NewRisky 1}}it{{else}}them{{end}}?</span> <button type="submit" name="action" value="risky:{{$l.N}}">Add {{if eq .NewRisky 1}}it{{else}}them{{end}}</button>{{end}}{{end}}
+      {{if .FoundOff}}<span class="hint">without the found files you turned off: {{range $i, $o := .FoundOff}}{{if $i}}, {{end}}<code>{{$o}}</code>{{end}} (<a href="/r/{{$v.Repo}}/rules#found-risky">change in Rules</a>)</span>{{end}}
+      {{else if eq .Kind "outside"}}
+      {{else if or (eq .Kind "lines") (eq .Kind "files")}}
+      {{if $v.CanEdit}}{{template "stepper" .Stepper}}
+      {{if .Bad}}<span class="error" id="err-{{$l.N}}-{{.Kind}}" role="alert">Use a number from 1 to 1000000, or remove this part.</span>{{end}}
+      {{else}}<strong>{{.Number}} {{.Unit}}</strong>{{end}}
+      {{else}}
+      {{if $v.CanEdit}}<select name="{{$p}}{{.Kind}}" aria-label="Condition">{{range .Picks}}<option value="{{.Value}}"{{if eq .Value $c.Value}} selected{{end}}>{{.Title}}</option>{{end}}</select>
+      {{else}}{{range .Picks}}{{if eq .Value $c.Value}}<strong>{{.Title}}</strong>{{end}}{{end}}{{end}}
+      {{end}}
+      {{if $v.CanEdit}}<button type="submit" name="action" value="drop:{{$l.N}}:{{.Kind}}" class="drop" aria-label="Remove '{{.Part}}' from rule {{$l.N}}">×</button>{{end}}
+    {{end}}
+    <span>→</span>
+    {{if $v.CanEdit}}<select name="{{$p}}then" aria-label="What happens under rule {{.N}}">{{range $v.Picks}}<option value="{{.Value}}"{{if eq .Value $l.Pick}} selected{{end}}>{{.Title}}</option>{{end}}</select>
+    {{with .Many}}{{template "stepper" .}}{{if .Err}}<span class="error" id="{{.Err}}" role="alert">Use a number from {{.Min}} to {{.Max}}.</span>{{end}}{{end}}
+    {{else}}{{range $v.Outcomes}}{{if eq .Value $l.Then}}<strong>{{.Title}}</strong>{{end}}{{end}}{{end}}
+    {{with .Short}}<p class="hint warn" id="short-{{$l.N}}">Your agents can give 1 review that counts here. With {{.}}, these pull requests wait for a person. <a href="{{$v.ReviewersFix}}">Fix it</a></p>{{end}}
+    {{if .Count}}<span class="hint">{{.Count}} open pull request{{if ne .Count 1}}s{{end}}</span>{{end}}
+    {{if $v.CanEdit}}
+    <span class="then">
+      {{if .More}}<details class="add-cond"><summary class="button secondary">+ and …</summary>
+        <div>{{range .More}}<button type="submit" name="action" value="cond:{{$l.N}}:{{.Value}}" class="secondary">{{.Title}}</button>{{end}}</div>
+      </details>{{end}}
+      <button type="submit" name="action" value="up:{{.N}}" class="secondary" aria-label="Move rule {{.N}} up"{{if .First}} disabled{{end}}>Move up</button>
+      <button type="submit" name="action" value="down:{{.N}}" class="secondary" aria-label="Move rule {{.N}} down"{{if .Last}} disabled{{end}}>Move down</button>
+      <button type="submit" name="action" value="remove:{{.N}}" class="danger" aria-label="Remove rule {{.N}}">Remove</button>
+    </span>
+    {{range $c := .Conds}}{{if and (or (eq .Kind "touches") (eq .Kind "only") (eq .Kind "labels")) $v.CanEdit}}
+    <fieldset class="picker-panel" id="pick-{{$l.N}}-{{.Kind}}"{{if not .Open}} hidden{{end}}>
+      <legend class="hint">{{if eq .Kind "labels"}}Labels in your repository{{else}}Folders in your repository{{end}}</legend>
+      {{if and (ne .Kind "labels") .Risky}}<label><input type="checkbox" name="{{$p}}{{.Kind}}_risky" value="1"{{if .RiskyOn}} checked{{end}}> Risky files ({{.Risky}} pattern{{if ne .Risky 1}}s{{end}})</label>{{end}}
+      {{range .Kept}}<input type="hidden" name="{{$p}}{{$c.Kind}}_kept" value="{{.}}">{{end}}
+      {{range .Boxes}}{{if .More}}<button type="submit" name="action" value="open:{{$l.N}}:{{$c.Kind}}:{{.More}}" class="more depth-{{.Depth}}">{{.Title}}</button>
+      {{else}}<label class="depth-{{.Depth}}"><input type="checkbox" name="{{$p}}{{$c.Kind}}" value="{{.Value}}"{{if .On}} checked{{end}}> {{.Title}}</label>
+      {{end}}{{end}}
+      {{if and (ne .Kind "labels") (not $v.FoldersOK)}}<p class="hint">Mergepace couldn't read this repository's folders just now. Try again in a minute, or type a pattern below.</p>{{end}}
+      {{if and (ne .Kind "labels") $v.FoldersNote}}<p class="hint">{{$v.FoldersNote}}</p>{{end}}
+      <details><summary>{{if eq .Kind "labels"}}Type a label{{else}}Type a pattern{{end}}</summary>
+        <label>{{if eq .Kind "labels"}}Labels, separated by commas{{else}}Patterns like migrations/**, separated by spaces{{end}}
+          <input type="text" name="{{$p}}{{.Kind}}_typed" value=""></label>
+      </details>
+    </fieldset>
+    {{end}}{{end}}
+    {{end}}
+    {{end}}
+  </li>
+  {{end}}
+  </ol>
+  <p class="custom-else" id="line-else">
+    <span class="hint">Everything else</span> <span>→</span>
+    {{if .CanEdit}}<select name="default_then" aria-label="What happens to everything else">{{range .Picks}}<option value="{{.Value}}"{{if eq .Value $v.DefaultPick}} selected{{end}}>{{.Title}}</option>{{end}}</select>
+    {{with .DefaultCount}}{{template "stepper" .}}{{if .Err}}<span class="error" id="{{.Err}}" role="alert">Use a number from {{.Min}} to {{.Max}}.</span>{{end}}{{end}}
+    {{else}}{{range .Outcomes}}{{if eq .Value $v.Default}}<strong>{{.Title}}</strong>{{end}}{{end}}{{end}}
+    {{if .ElseCount}}<span class="hint">{{.ElseCount}} open pull request{{if ne .ElseCount 1}}s{{end}}</span>{{end}}
+  </p>
+  {{with .DefaultShort}}<p class="hint warn" id="short-else">Your agents can give 1 review that counts here. With {{.}}, these pull requests wait for a person. <a href="{{$v.ReviewersFix}}">Fix it</a></p>{{end}}
+  {{if .CanEdit}}
+  {{if .Full}}<p class="hint">That's the most rules a repository can have. Remove one to add another.</p>
+  {{else}}<p class="add-rule"><span class="hint">Add a rule:</span>
+    {{range .NewRule}}<button type="submit" name="action" value="add:{{.Value}}" class="secondary">{{.Title}}</button>
+    {{end}}</p>{{end}}
+  {{end}}
+  {{if or .AnyCount .Uncounted}}<p class="hint">Counts are of {{if .CountMore}}the {{.Counted}} newest{{else}}your{{end}} open pull requests.{{if .Uncounted}} {{.Uncounted}} can't be checked right now and aren't counted.{{end}}</p>{{end}}
+</section>
+{{if .CanEdit}}
+<section class="card" aria-labelledby="eff" id="before-save">
+  <h2 id="eff">Before you save</h2>
+  {{if .Looser}}
+  <div id="customize-looser" tabindex="-1" data-focus>
+    {{template "notice" ($.Info "Nothing is saved yet.")}}
+    <input type="hidden" name="confirm" value="{{.Confirm}}">
+    {{template "looser" .LooserUI}}
+  </div>
+  {{else}}
+  {{range .ChangeNotes}}{{template "notice" .}}
+  {{end}}
+  {{end}}
+  <p class="hint">Team setups can keep rules in .mergepace.yml instead; this page then shows them read-only.</p>
+</section>
+<div class="actions card" id="customize-bar">
+  <span class="hint">{{if eq .Pending 0}}No changes{{else if eq .Pending 1}}1 change{{else}}{{.Pending}} changes{{end}}</span>
+  <a class="button secondary" href="/r/{{.Repo}}/rules/customize">Discard</a>
+  {{if not .Looser}}<button type="submit" name="action" value="save" class="primary">Save</button>{{end}}
+</div>
+{{end}}
+</form>
+</div>
+{{end}}
+{{end}}

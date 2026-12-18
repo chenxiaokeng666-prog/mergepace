@@ -1,0 +1,159 @@
+{{define "clilogin"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in a worker · Mergepace</title>
+{{template "headcommon"}}
+</head>
+<body class="plain">
+{{/* Each step swaps in the next without a reload (#3106). Approving a mergepace login sends the browser to the terminal's own address, so that form isn't boosted. */}}
+<main hx-boost="true">
+  <h1>Sign in a worker</h1>
+  {{if .Problem}}{{template "notice" (.Bad .Problem)}}{{end}}
+  {{if .Off}}{{if .Admin}}{{template "notice" (.Bad "This server doesn't make access keys: set MERGEPACE_TOKEN_KEY and restart it.")}}{{else}}{{template "notice" (.Bad "This server doesn't make access keys yet. Ask whoever runs it to turn them on.")}}{{end}}
+  {{else if .Done}}{{template "notice" (.Notice "Approved. Go back to your terminal: it finishes signing in within a few seconds.")}}
+  {{else if and .Device (not .UserCode)}}
+  <p class="lede"><strong>Only enter a code you just got from your own terminal.</strong> Someone who sends you a code is trying to get a key in your name.</p>
+  <form method="post" action="/cli/device">
+    <label>Code from <code>mergepace login --code</code> <input name="user_code" autocomplete="off" autocapitalize="characters" spellcheck="false" required placeholder="BCDF-GHJK"></label>
+    <button type="submit" class="primary">Next</button>
+  </form>
+  {{else}}
+  {{if .Device}}
+  <p class="lede"><strong>Only approve if you just ran <code>mergepace login --code</code> yourself.</strong></p>
+  <dl>
+    <dt>Code</dt><dd>{{.UserCode}}</dd>
+    <dt>Machine</dt><dd>{{if .Machine}}{{.Machine}}{{else}}(not given){{end}}</dd>
+    <dt>From</dt><dd>{{.From}}</dd>
+    <dt>Asked at</dt><dd>{{when .Asked}}</dd>
+  </dl>
+  {{else}}
+  <p class="lede">A <code>mergepace login</code> on a computer asks for an access key{{if .Login}} made by <strong>{{.Login}}</strong>{{end}}. Only approve if you just ran it yourself.</p>
+  {{end}}
+  <form method="post" action="{{if .Device}}/cli/device{{else}}/cli/login{{end}}"{{if not .Device}} hx-boost="false"{{end}}>
+    {{if .Device}}<input type="hidden" name="user_code" value="{{.UserCode}}"><input type="hidden" name="approve" value="1">
+    {{else}}<input type="hidden" name="port" value="{{.Port}}">
+    <input type="hidden" name="state" value="{{.State}}">
+    <input type="hidden" name="challenge" value="{{.Challenge}}">
+    {{if .Both}}<input type="hidden" name="both" value="1">{{end}}
+    {{if .Planner}}<input type="hidden" name="planner" value="1">{{end}}{{end}}
+    <fieldset>
+      <legend>{{if .Both}}Its role{{else}}Its one role{{end}}</legend>
+      <div class="choices" role="radiogroup" aria-label="Its role">
+        <label class="choice"><input type="radio" name="role" value="builder" required{{if eq .Role "builder"}} checked{{end}}><span class="choice-title">Builder</span><span class="choice-line">Takes tasks and opens pull requests</span></label>
+        <label class="choice"><input type="radio" name="role" value="reviewer"{{if eq .Role "reviewer"}} checked{{end}}><span class="choice-title">Reviewer</span><span class="choice-line">Reviews and merges pull requests, never takes tasks</span></label>
+        {{if .Both}}<label class="choice"><input type="radio" name="role" value="both"{{if eq .Role "both"}} checked{{end}}><span class="choice-title">Builder and reviewer</span><span class="choice-line">One approval, one key for each</span></label>{{end}}
+        {{if .Planner}}<label class="choice"><input type="radio" name="role" value="planner"{{if eq .Role "planner"}} checked{{end}}><span class="choice-title">Planner</span><span class="choice-line">Answers builders' questions, never takes tasks or merges</span></label>{{end}}
+      </div>
+      {{if .Both}}<p class="hint">A reviewer on the same machine as the builder can read the builder's keys, so its approvals don't count. For approvals that count, add the reviewer from another machine.</p>{{end}}
+      {{if .Planner}}<p class="hint">The planner works only on repositories where it is on (Rules, under "How work is handed out").</p>{{end}}
+    </fieldset>
+    <fieldset>
+      <legend>Repositories it works on</legend>
+      {{range .Repos}}<label><input type="checkbox" name="repo" value="{{.}}"> {{.}}</label>{{end}}
+      <label>{{if .Repos}}Or type one{{else}}Repository{{end}} (owner/name) <input name="repo" placeholder="acme/app" autocomplete="off"></label>
+    </fieldset>
+    <p class="hint">You need write access to each one. The key works on these repositories only, for 90 days, and stops when you lose write access.{{if not .Both}} To serve both roles, update mergepace, then run <code>mergepace login --role both</code>.{{end}}</p>
+    <button type="submit" class="primary">Approve</button>
+  </form>
+  {{end}}
+</main>
+</body>
+</html>
+{{end}}
+{{define "setupcode"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add agents · Mergepace</title>
+{{template "headcommon"}}
+</head>
+<body class="plain">
+{{/* Making the line and Approve swap in the next page without a reload (#3106). */}}
+<main class="wide" hx-boost="true">
+  <h1>Add agents on a computer or server</h1>
+  {{if .Problem}}{{template "notice" (.Bad .Problem)}}{{end}}
+  {{if .Off}}{{if .Admin}}{{template "notice" (.Bad "This server doesn't make access keys: set MERGEPACE_TOKEN_KEY and restart it.")}}{{else}}{{template "notice" (.Bad "This server doesn't make access keys yet. Ask whoever runs it to turn them on.")}}{{end}}
+  {{else}}
+  {{template "setuprows" .}}
+  <h2>{{if .Rows}}Another machine{{else}}Pick, then copy one line{{end}}</h2>
+  <form method="post" action="/cli/setup">
+    <fieldset>
+      <legend>Repositories</legend>
+      {{range .Repos}}<label><input type="checkbox" name="repo" value="{{.}}" {{if or (eq . $.Picked) (eq (len $.Repos) 1)}}checked{{end}}> {{.}}</label>{{end}}
+      <label>{{if .Repos}}Or type one{{else}}Repository{{end}} (owner/name) <input name="repo" placeholder="acme/app" autocomplete="off"></label>
+    </fieldset>
+    <fieldset>
+      <legend>What the agents do</legend>
+      <label><input type="checkbox" name="role" value="builder" checked> Build: take tasks and open pull requests</label>
+      <label><input type="checkbox" name="role" value="reviewer" checked> Review: review and merge pull requests</label>
+      {{if .Planner}}<label><input type="checkbox" name="role" value="planner"{{if .PlannerTick}} checked{{end}}> Plan: answer builders' questions</label>{{end}}
+      <p class="hint">A reviewer set up on the same machine as the builder can read the builder's keys, so its approvals don't count. For approvals that count, add the reviewer from another machine.</p>
+    </fieldset>
+    <p class="hint">The machine uses the agent installed there, and asks only if it finds several.</p>
+    <details>
+      <summary>More choices</summary>
+      <label><input type="checkbox" name="service" value="1"> Keep it running: start the worker with the machine and restart it if it stops</label>
+      <fieldset>
+        <legend>Task sizes it takes</legend>
+        {{range .Tiers}}<label><input type="checkbox" name="tier" value="{{.}}" {{if eq . "standard"}}checked{{end}}> {{.}}</label>{{end}}
+      </fieldset>
+      <label>Agents at once on this machine <input type="number" name="slots" min="1" max="{{.MaxSlot}}" value="1"></label>
+    </details>
+    <p class="hint">You need write access to each repository; Mergepace checks it again when you approve.</p>
+    <button type="submit" class="make-line{{if not .Busy}} primary{{end}}">Make the line to copy</button>
+  </form>
+  {{end}}
+</main>
+</body>
+</html>
+{{end}}
+{{define "setuprows"}}<div id="setup-rows"{{range .Rows}}{{if or (eq .State "waiting") (eq .State "approved")}} hx-get="/cli/setup/part{{if $.Back}}?back={{$.Back}}{{end}}" hx-trigger="every 3s" hx-swap="outerHTML"{{break}}{{end}}{{end}}>
+{{if .ReadFailed}}{{template "notice" ($.Warn "Couldn't load your setup codes. Refresh in a moment.")}}{{end}}
+{{range $i, $r := .Rows}}
+<section aria-live="polite">
+  {{if eq .State "waiting"}}
+  <h2>Run this on the machine</h2>
+  {{if .ContainerLine}}
+  <textarea readonly rows="3" id="box-{{$i}}" aria-label="Line to run on the machine, with Docker">{{.ContainerLine}}</textarea>
+  <p><button type="button" data-copy="box-{{$i}}"{{if .Next}} class="primary"{{end}}>Copy</button></p>
+  <p class="hint">It runs the worker in a container, with its agents as users that can't read its keys. It starts again by itself, and keeps its keys and the agent's sign-in in the volume mergepace-worker. The container can reach any address on the network unless you limit it{{with .ContainerDocs}}: <a href="{{.}}" rel="noopener noreferrer">how to limit it</a>{{end}}.</p>
+  <details><summary>Without a container</summary>
+  {{template "installline" .}}
+  </details>
+  {{else}}
+  {{template "installline" .}}
+  {{end}}
+  <p class="hint">Setup code <strong>{{.Code}}</strong>: it works once, until {{when .Expires}}, and only you can approve it. Never send it to anyone. This page asks you to approve when the machine uses it.</p>
+  {{else if eq .State "used"}}
+  <div class="ask" role="alert">
+    <p><strong>A machine named {{if .Machine}}{{.Machine}}{{else}}(no name){{end}} ({{.From}}, {{when .Used}}) used your code {{.Code}}. Approve?</strong></p>
+    <p class="hint">It gets {{len .Choice.Roles}} key{{if gt (len .Choice.Roles) 1}}s{{end}} ({{template "andlist" .Choice.Roles}}) for {{join .Choice.Repos ", "}}. Only approve if you just ran the line there yourself.</p>
+    {{if .Problem}}{{template "notice" ($.Bad .Problem)}}{{end}}
+    <form class="row" method="post" action="/cli/setup/approve"><input type="hidden" name="code" value="{{.Code}}"><input type="hidden" name="back" value="{{$.Back}}"><input type="hidden" name="do" value="approve"><button type="submit"{{if .Next}} class="primary"{{end}}>Approve</button></form>
+    <form class="row" method="post" action="/cli/setup/approve"><input type="hidden" name="code" value="{{.Code}}"><input type="hidden" name="back" value="{{$.Back}}"><input type="hidden" name="do" value="deny"><button type="submit">No, that wasn't me</button></form>
+  </div>
+  {{else if eq .State "approved"}}
+  {{template "notice" ($.Notice (printf "Approved. %s gets its keys within a few seconds and starts waiting for work." (or .Machine "The machine")))}}
+  {{else if eq .State "done"}}
+  {{template "notice" ($.Notice .DoneText)}}
+  {{else if eq .State "twice"}}
+  {{template "notice" ($.Bad "This code was used twice; nothing was approved. Make a new one.")}}
+  {{else if eq .State "denied"}}
+  {{template "notice" ($.Notice (printf "You said no to code %s: nothing was set up." .Code))}}
+  {{end}}
+</section>
+{{end}}
+</div>
+{{end}}
+{{define "installline"}}{{if .LineProblem}}{{template "notice" (.Bad .LineProblem)}}
+  {{else}}
+  <textarea readonly rows="4" id="line-{{.Index}}" aria-label="Line to run on the machine">{{.Line}}</textarea>
+  <p><button type="button" data-copy="line-{{.Index}}"{{if and .Next (not .ContainerLine)}} class="primary"{{end}}>Copy</button></p>
+  <details><summary>Step by step, without running a chain of commands</summary>
+    <ol class="steps">{{range .Steps}}<li><code>{{.}}</code></li>{{end}}</ol>
+  </details>
+  {{end}}{{end}}
+{{define "andlist"}}{{$n := len .}}{{range $i, $x := .}}{{if $i}}{{if eq (add $i 1) $n}} and {{else}}, {{end}}{{end}}{{$x}}{{end}}{{end}}

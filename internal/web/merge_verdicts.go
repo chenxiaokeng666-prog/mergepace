@@ -1,0 +1,686 @@
+package web
+
+import (
+	"github.com/mergepace/mergepace/internal/approvals"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/lease"
+	"github.com/mergepace/mergepace/internal/match"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// verdictComments is askingComments (asking), and the newest unedited
+// comment approving head (approving: the exact "Review on <head>: Approve"
+// line, as hasLine reads it, in a comment that doesn't also ask for changes)
+// by an account with write access: it is a review event too, so the stats
+// count the pull request as reviewed (#2756). One is enough for that, and
+// the newest writer's is the one the decision looked up first, so it
+// usually costs no lookup of its own. Approving comments are looked at
+// after every asking one, so they never use up lookups the asking ones
+// need, and an outsider's (skipVerdict) is skipped without a lookup, as
+// commentAsking skips it. Each person is looked up once in all: the answer
+// for their asking comments stands for their approving ones.
+func verdictComments(comments []github.Comment, head string, own map[string]bool, writer func(string) (ok, checked bool)) (asking, approving []github.Comment) {
+	asked := map[string]bool{} // lowercased login → may write, as looked up once
+	mayWrite := func(login string) bool {
+		l := strings.ToLower(login)
+		ok, seen := asked[l]
+		if !seen {
+			w, checked := writer(login)
+			ok = w && checked
+			asked[l] = ok
+		}
+		return ok
+	}
+	for _, late := range []bool{false, true} {
+		for i := len(comments) - 1; i >= 0; i-- { // newest first
+			c := comments[i]
+			if c.User.Login == "" || skipVerdict(c, own) != late || !c.UpdatedAt.Equal(c.CreatedAt) || !asksChanges(c.Body, head, false) {
+				continue
+			}
+			if mayWrite(c.User.Login) {
+				asking = append(asking, c)
+			}
+		}
+	}
+	approve := "Review on " + head + ": Approve"
+	for i := len(comments) - 1; i >= 0; i-- { // newest first
+		c := comments[i]
+		if c.User.Login == "" || skipVerdict(c, own) || !c.UpdatedAt.Equal(c.CreatedAt) ||
+			asksChanges(c.Body, head, false) || !hasLine(c.Body, approve) {
+			continue
+		}
+		if mayWrite(c.User.Login) {
+			approving = []github.Comment{c}
+			break
+		}
+	}
+	sort.SliceStable(asking, func(i, j int) bool { return asking[i].CreatedAt.Before(asking[j].CreatedAt) })
+	return asking, approving
+}
+
+// head12 is a commit's first 12 characters, as events carry it.
+func head12(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+// changesAskedFor is Server.ChangesAskedFor, 5 s when it isn't set.
+func (s *Server) changesAskedFor() time.Duration {
+	if s.ChangesAskedFor > 0 {
+		return s.ChangesAskedFor
+	}
+	return 5 * time.Second
+}
+
+// changesAsked says, for the stats only (Facts.ChangesAsked), whether a
+// counted reviewer asks for changes on head: a trusted reviewer account's
+// latest review (trustedAsks: those asking on head), a person's latest review
+// (people and latest as for approvals), or the newest verdict comment
+// (commentAsksChanges). A review asking for changes no longer counts once
+// the same login wrote an unedited "Review on <head>: Approve" comment after
+// it (approvedLater). comments reads the comments once (the verdict
+// comments are always looked at, so every call reads them) and later calls
+// reuse that read; its bool is false when they couldn't be read. It runs after every
+// approval is counted, so its permission lookups only use what the
+// approvals left of the cap, and it never fails: a lookup that errs or is
+// past the cap counts as not asking, and the others are still checked.
+//
+// It is best-effort: its reads and lookups run under a short deadline
+// (Server.ChangesAskedFor) and the lookup cap (maxReviewerChecks), and
+// whatever they can't tell counts as not asking. So when they time out, Stuck now
+// falls back to "could be merged" for a pull request someone did ask
+// changes on.
+//
+// It also returns when the newest verdict asking for changes was given
+// (zero when nothing asks): the newest of the reviews asking and the verdict
+// comment asking. People are looked up newest review first, and no more
+// once a verdict already found is at least as new as every review left.
+// Outsiders' approving verdict comments are skipped without a lookup, except
+// from own (skipVerdict); their comments asking for changes are looked up
+// after everyone else's (commentAsking). Outsiders' reviews asking for
+// changes on head (late) are still looked up, after the people's reviews:
+// the dispatcher holds the head for any asker who can write
+// (changeRequest), and a writer can show as an outsider (#524).
+func changesAsked(trustedAsks []github.Review, people []string, latest map[string]github.Review, late []github.Review, head string, own map[string]bool, writer func(string) (ok, checked bool), comments func() ([]github.Comment, bool)) (bool, time.Time) {
+	stands := func(r github.Review) bool {
+		cs, ok := comments()
+		return ok && !approvedLater(cs, r, head)
+	}
+	asked, at := false, time.Time{}
+	found := func(t time.Time) {
+		if !asked || t.After(at) {
+			asked, at = true, t
+		}
+	}
+	for _, r := range trustedAsks {
+		if (!asked || r.SubmittedAt.After(at)) && stands(r) {
+			found(r.SubmittedAt)
+		}
+	}
+	// The verdict comments come before the people's reviews: a comment
+	// asking that is newer than every review saves their lookups. Their
+	// write-access lookups take cap slots first, so near the cap a person's
+	// asking review may go unseen (best-effort, as above).
+	var lateComments []github.Comment
+	if cs, ok := comments(); ok {
+		c, yes, late := commentAskingFirst(cs, head, own, writer)
+		if yes {
+			found(c.CreatedAt)
+		}
+		lateComments = late
+	}
+	var reviews []github.Review
+	for _, l := range people {
+		if r := latest[l]; r.State == "CHANGES_REQUESTED" && r.CommitID == head {
+			reviews = append(reviews, r)
+		}
+	}
+	check := func(reviews []github.Review) {
+		reviews = append([]github.Review(nil), reviews...)
+		sort.SliceStable(reviews, func(i, j int) bool { return reviews[i].SubmittedAt.After(reviews[j].SubmittedAt) })
+		for _, r := range reviews {
+			if asked && !r.SubmittedAt.After(at) {
+				break // newest first: no review left is newer than what is found
+			}
+			ok, checked := writer(r.User.Login)
+			if !checked {
+				continue // the cap is reached or the lookup failed: others may already be known
+			}
+			if ok && stands(r) {
+				found(r.SubmittedAt)
+			}
+		}
+	}
+	check(reviews)
+	check(late) // outsiders last, so they can't use up the lookups first
+	// Outsiders' comments asking for changes come after everything else
+	// (#2046): newest first, the first that a writer wrote asks, and none
+	// older than what is already found is looked up.
+	for _, c := range lateComments {
+		if asked && !c.CreatedAt.After(at) {
+			break
+		}
+		if ok, checked := writer(c.User.Login); ok && checked {
+			found(c.CreatedAt)
+			break
+		}
+	}
+	return asked, at
+}
+
+// approvedLater reports whether r's author wrote an unedited "Review on
+// <head>: Approve" comment after r (an edited one proves nothing about its
+// author). A full list (commentsMax) may be missing the newest comments, so
+// it can't tell and says yes: the review then asks for nothing.
+func approvedLater(comments []github.Comment, r github.Review, head string) bool {
+	if len(comments) >= commentsMax {
+		return true
+	}
+	approve := "Review on " + head + ": Approve"
+	for _, c := range comments { // every one: the list is capped, and its order isn't relied on
+		if !c.CreatedAt.After(r.SubmittedAt) {
+			continue
+		}
+		if strings.EqualFold(c.User.Login, r.User.Login) && c.UpdatedAt.Equal(c.CreatedAt) && hasLine(c.Body, approve) {
+			return true
+		}
+	}
+	return false
+}
+
+// commentAsksChanges reports whether the newest review verdict written as a
+// comment on head ("Review on <head>: Approve" or "…: Request changes", read
+// with hasLine, as the dispatcher does) by an account with write access asks
+// for changes. Any such account counts, the pull request's author included
+// (their own "Request changes" comment shows the pull request in Stuck
+// now): it is for the stats only. An edited verdict proves nothing about its
+// author, so it asks for nothing. writer looks up write access (within the
+// decision's cap); when it can't check a verdict's author, a newer verdict
+// may be missed, so it asks for nothing, as it does when the list is full
+// (commentsMax: the newest comments may be missing). comments are oldest
+// first. It also returns when that verdict was written (zero when it asks
+// for nothing).
+func commentAsksChanges(comments []github.Comment, head string, writer func(string) (ok, checked bool)) (bool, time.Time) {
+	c, yes := commentAsking(comments, head, nil, writer)
+	return yes, c.CreatedAt
+}
+
+// commentAsking is commentAsksChanges, giving the comment that asks (the
+// zero Comment and false when none does).
+//
+// Outsiders (skipVerdict) are never looked up for an approving verdict:
+// they can't use up the lookups before writers. But a writer can show as
+// an outsider (#524), and the dispatcher holds the head for their request
+// for changes, so an outsider's unedited "Request changes" newer than the
+// newest writer's verdict is looked up after everyone else's, newest
+// first (#2046). A lookup it can't make there still asks for nothing (and
+// the caller's writer marks the reading unsure, so the hold stays).
+func commentAsking(comments []github.Comment, head string, own map[string]bool, writer func(string) (ok, checked bool)) (github.Comment, bool) {
+	c, yes, late := commentAskingFirst(comments, head, own, writer)
+	if yes {
+		return c, true
+	}
+	for _, c := range late {
+		ok, checked := writer(c.User.Login)
+		if !checked {
+			return github.Comment{}, false
+		}
+		if ok {
+			return c, true
+		}
+	}
+	return github.Comment{}, false
+}
+
+// commentAskingFirst is commentAsking without the outsiders' lookups: the
+// writer's comment that asks, if the newest writer's verdict does, or else
+// late, the outsiders' unedited requests for changes newer than the
+// newest writer's verdict, newest first, still to look up (none when a
+// lookup couldn't be made: then it can't tell, and asks for nothing).
+func commentAskingFirst(comments []github.Comment, head string, own map[string]bool, writer func(string) (ok, checked bool)) (c github.Comment, yes bool, late []github.Comment) {
+	if len(comments) >= commentsMax {
+		return github.Comment{}, false, nil
+	}
+	approve := "Review on " + head + ": Approve"
+	for i := len(comments) - 1; i >= 0; i-- { // newest first
+		c := comments[i]
+		asks := asksChanges(c.Body, head, !c.UpdatedAt.Equal(c.CreatedAt))
+		if c.User.Login == "" || (!asks && !hasLine(c.Body, approve)) {
+			continue
+		}
+		if skipVerdict(c, own) {
+			if asks && c.UpdatedAt.Equal(c.CreatedAt) {
+				late = append(late, c)
+			}
+			continue // no lookup now: an approval never, a request last
+		}
+		ok, checked := writer(c.User.Login)
+		if !checked {
+			return github.Comment{}, false, nil
+		}
+		if !ok {
+			continue
+		}
+		if asks && c.UpdatedAt.Equal(c.CreatedAt) {
+			return c, true, nil
+		}
+		break // the newest writer's verdict asks for nothing: only newer requests can still ask
+	}
+	return github.Comment{}, false, late
+}
+
+// reviewerTally counts reviewer approvals one per identity. A GitHub
+// account, the agent sessions it runs through the connector ("rev" and
+// "rev/reviewer") and the access keys it made are one group: the account's
+// own approval (on GitHub, as a trusted account or by comment), its sessions
+// and its tokens together count as many as its sessions and tokens, and at
+// least 1. All of an account's connector sessions are one reviewer (#1633):
+// agents pick their own names, so a name tells nothing about who is behind
+// it. So "rev" plus "rev/reviewer" is 1 reviewer, and so is "rev/a" plus
+// "rev/b". All approvals through one token count as one reviewer,
+// whatever agent names were sent with them, and a token joins only its
+// maker's group, never the account a sent name looks like.
+//
+// A login can be renamed (#2024), so a group is keyed by logins and, when
+// an approval through Mergepace knows it, by the account ID
+// (lease.AccountHolder) too: groups that share a login or an account ID
+// are one group. So "old/a" and "new/b" of account 1 are one reviewer, and
+// a GitHub approval by "new" joins them. Joining groups only ever counts
+// fewer reviewers, never more (two accounts that used one login count as
+// one, as when only logins were known).
+type reviewerTally struct {
+	order    []string                   // group keys, in the order first seen
+	pos      map[string]int             // group key → its index in order
+	parent   map[string]string          // group key → the key it was joined to (none for a group's own key)
+	account  map[string]string          // group key → the account's login, when it approved
+	sessions map[string][]*tallySession // group key → its sessions and tokens that approved, each once
+}
+
+// tallySession is one counted session or token in a group.
+type tallySession struct {
+	id    string   // "connector" for the account's connector sessions, or "token:<nonce>"
+	maker string   // a token's maker ("" for the server-wide access key, or a token made without sign-in)
+	names []string // the agent names sent through a token
+	// byAccount: a token whose maker's account ID is known but not their
+	// login (a name sent without "login/"), when maker is "".
+	byAccount bool
+}
+
+// group notes key and returns the key of the group it is in now.
+func (t *reviewerTally) group(key string) string {
+	if t.pos == nil {
+		t.pos, t.parent = map[string]int{}, map[string]string{}
+		t.account, t.sessions = map[string]string{}, map[string][]*tallySession{}
+	}
+	if _, ok := t.pos[key]; !ok {
+		t.pos[key] = len(t.order)
+		t.order = append(t.order, key)
+	}
+	return t.root(key)
+}
+
+// root is the key of the group key is in.
+func (t *reviewerTally) root(key string) string {
+	for {
+		p, ok := t.parent[key]
+		if !ok {
+			return key
+		}
+		if pp, ok := t.parent[p]; ok {
+			t.parent[key] = pp // shorten the path
+		}
+		key = p
+	}
+}
+
+// join makes the groups of a and b one group, kept under the key seen
+// first, and returns that key. Their sessions with the same id become one
+// (an account's connector sessions count once), so joining never counts
+// more reviewers.
+func (t *reviewerTally) join(a, b string) string {
+	ra, rb := t.group(a), t.group(b)
+	if ra == rb {
+		return ra
+	}
+	if t.pos[rb] < t.pos[ra] {
+		ra, rb = rb, ra
+	}
+	t.parent[rb] = ra
+	if login, ok := t.account[rb]; ok {
+		if _, has := t.account[ra]; !has {
+			t.account[ra] = login
+		}
+		delete(t.account, rb)
+	}
+	for _, s := range t.sessions[rb] {
+		t.addTo(ra, s.id, s.maker, s.names...)
+		if s.byAccount {
+			for _, o := range t.sessions[ra] {
+				if o.id == s.id {
+					o.byAccount = true
+				}
+			}
+		}
+	}
+	delete(t.sessions, rb)
+	return ra
+}
+
+// addTo records names under the session or token id in the group key.
+func (t *reviewerTally) addTo(key, id, maker string, names ...string) {
+	for _, o := range t.sessions[key] {
+		if o.id != id {
+			continue
+		}
+		if o.maker == "" {
+			o.maker = maker // a token seen first without its maker's login
+		}
+	next:
+		for _, name := range names {
+			for _, n := range o.names {
+				if sameAgent(n, name) {
+					continue next
+				}
+			}
+			o.names = append(o.names, name)
+		}
+		return
+	}
+	t.sessions[key] = append(t.sessions[key], &tallySession{id: id, maker: maker, names: append([]string(nil), names...)})
+}
+
+// loginKey is the group key of a GitHub login. Its prefix is its own, not
+// lease.AccountHolder's "account:": a numeric login such as "12345" is
+// another account than account ID 12345 (#2101).
+func loginKey(login string) string {
+	return "login:" + strings.ToLower(strings.TrimSpace(login))
+}
+
+// accountGroup returns the group of login, joined with that of account ID
+// id when it is known (id > 0).
+func (t *reviewerTally) accountGroup(login string, id int64) string {
+	if id > 0 {
+		return t.join(loginKey(login), lease.AccountHolder(id))
+	}
+	return t.group(loginKey(login))
+}
+
+// addAccount records an approval by GitHub account login whose account ID
+// isn't known: see addAccountOf.
+func (t *reviewerTally) addAccount(login string) { t.addAccountOf(login, 0) }
+
+// addAccountOf records an approval by GitHub account login, of account ID
+// id (0 when not known). With the ID it joins that account's group, so a
+// renamed account's approval and its sessions under the old login count
+// once (#2101).
+func (t *reviewerTally) addAccountOf(login string, id int64) {
+	key := t.accountGroup(login, id)
+	if _, ok := t.account[key]; !ok {
+		t.account[key] = login
+	}
+}
+
+// addApproval records an approval made through Mergepace: bound to a
+// token (addToken) or by a connector session (addSession). One that may
+// not count (approvals.Approval.Counts) is ignored.
+func (t *reviewerTally) addApproval(a approvals.Approval) {
+	switch {
+	case !a.Counts():
+	case a.Bound():
+		maker, name := "", strings.TrimSpace(a.Agent)
+		if a.MakerID != 0 {
+			if login, rest, ok := strings.Cut(name, "/"); ok {
+				maker, name = strings.TrimSpace(login), strings.TrimSpace(rest)
+			}
+		}
+		t.addToken(a.TokenNonce, maker, max(a.MakerID, 0), name)
+	default:
+		t.addSessionOf(a.Agent, a.MakerID)
+	}
+}
+
+// addSession records an approval by a connector session (login/name)
+// whose account ID isn't known: see addSessionOf.
+func (t *reviewerTally) addSession(name string) { t.addSessionOf(name, 0) }
+
+// addSessionOf records an approval by a connector session (login/name) of
+// account ID id (0 when not known), which joins that login's group and,
+// when id is known, that account's group (#2024). All of an account's
+// connector sessions count once, whatever their names (#1633). A name
+// without a login in front adds nothing: only a session from the signed-in
+// account says whose it is.
+func (t *reviewerTally) addSessionOf(name string, id int64) {
+	name = strings.TrimSpace(name)
+	login, rest, ok := strings.Cut(name, "/")
+	if !ok || strings.TrimSpace(login) == "" || strings.TrimSpace(rest) == "" {
+		return
+	}
+	t.addTo(t.accountGroup(login, id), connectorSessions, "", name)
+}
+
+// connectorSessions is the tallySession id of an account's connector
+// sessions.
+const connectorSessions = "connector"
+
+// addToken records an approval through the token with this nonce, made by
+// maker ("" for none) of account ID makerID (0 when not known), sent as
+// agent name. A token with a maker joins the maker's group; one whose
+// maker's account ID is known but not its login (a name sent without
+// "login/") joins that account's group (#2101); one without either is a
+// group of its own. Either way the token counts once.
+func (t *reviewerTally) addToken(nonce, maker string, makerID int64, name string) {
+	id := "token:" + nonce
+	var key string
+	switch {
+	case maker != "":
+		key = t.accountGroup(maker, makerID)
+	case makerID > 0:
+		key = t.group(lease.AccountHolder(makerID))
+	default:
+		key = t.group(id)
+	}
+	t.addTo(key, id, maker, name)
+	if maker == "" && makerID > 0 {
+		for _, s := range t.sessions[key] {
+			if s.id == id {
+				s.byAccount = true
+			}
+		}
+	}
+}
+
+// has reports whether login's group already counts: see hasOf.
+func (t *reviewerTally) has(login string) bool { return t.hasOf(login, 0) }
+
+// hasOf reports whether the group of login, or of account ID id when it is
+// known (id > 0), already counts.
+func (t *reviewerTally) hasOf(login string, id int64) bool {
+	keys := []string{loginKey(login)}
+	if id > 0 {
+		keys = append(keys, lease.AccountHolder(id))
+	}
+	for _, k := range keys {
+		key := t.root(k)
+		_, a := t.account[key]
+		_, s := t.sessions[key]
+		if a || s {
+			return true
+		}
+	}
+	return false
+}
+
+// count is how many different reviewers approved.
+func (t *reviewerTally) count() int {
+	n := 0
+	for _, key := range t.order {
+		if _, joined := t.parent[key]; joined {
+			continue
+		}
+		if _, a := t.account[key]; a || len(t.sessions[key]) > 0 {
+			n += max(len(t.sessions[key]), 1)
+		}
+	}
+	return n
+}
+
+// list names one entry per counted reviewer: a group's sessions and tokens
+// when it has any, otherwise its account.
+func (t *reviewerTally) list() []string {
+	var out []string
+	for _, key := range t.order {
+		if _, joined := t.parent[key]; joined {
+			continue
+		}
+		if ss := t.sessions[key]; len(ss) > 0 {
+			for _, s := range ss {
+				out = append(out, s.label())
+			}
+			continue
+		}
+		if login, ok := t.account[key]; ok {
+			out = append(out, login)
+		}
+	}
+	return out
+}
+
+// label is how the merge check and can_merge name a counted session or
+// token, after "Approved by": "rev/reviewer (through Mergepace)", or for a
+// token "reviewer (through an access key made by rev)".
+func (s *tallySession) label() string {
+	names := strings.Join(s.names, ", ")
+	if !strings.HasPrefix(s.id, "token:") {
+		return names + " (through Mergepace)"
+	}
+	switch {
+	case s.maker != "":
+		return names + " (through an access key made by " + s.maker + ")"
+	case s.byAccount:
+		return names + " (through a person's access key)"
+	case s.id == "token:"+approvals.SharedToken:
+		return names + " (through the server-wide access key)"
+	}
+	return names + " (through an access key made without sign-in)"
+}
+
+// maxReviewerChecks bounds the permission lookups for one decision.
+const maxReviewerChecks = 10
+
+// Reviewers and verdicts are looked up (#1651) in the order of their
+// author association (match.StandingOf, the one reading the dispatcher and
+// the task source share): the listed ones first, then contributors, then
+// an empty or unknown association (all still looked up); outsiders
+// (outsider) last, and only when they ask for changes.
+//
+// CONTRIBUTOR is looked up: GitHub shows a member whose organization
+// membership is private as a contributor to tokens that can't see private
+// memberships, the GitHub App's included (#524, see mayHaveWritten). Such an
+// account (often the owner's) can write, so skipping it would drop its
+// approvals and its requests for changes. Contributors come after the
+// listed writers, so they can't crowd them out of the lookups.
+
+// skipVerdict says whether a verdict comment is an outsider's: its author is
+// an outsider (outsider) and not one of own, the accounts left out of the
+// merge rules (the pull request's author, whoever made the head, the agent
+// accounts, keyed by lowercased login), which are looked up in their place.
+// Those can show as NONE to the App's token (#524), and the dispatcher
+// still looks them up (writerOwn). An outsider's approving verdict is
+// skipped without a lookup; their "Request changes" is looked up after
+// everyone else's (#2046), as the dispatcher does, so neither drops the
+// changes-asked hold (#881) a writer shown as an outsider asked for.
+func skipVerdict(c github.Comment, own map[string]bool) bool {
+	return outsider(c.AuthorAssociation) && !own[strings.ToLower(c.User.Login)]
+}
+
+// outsider says whether an author_association means no write access to the
+// repository: such reviews and verdict comments are skipped without a
+// permission lookup, so they never use up maxReviewerChecks. Nobody is
+// counted without a lookup, so this never loosens a decision.
+func outsider(a string) bool { return match.StandingOf(a) == match.Outsider }
+
+// hasLine reports whether body has line on a line of its own (bold or code
+// marks around it are fine), outside code blocks and HTML comments.
+func hasLine(body, line string) bool {
+	return hasLineWhere(body, func(t string) bool { return t == line })
+}
+
+// asksChanges reports whether body asks for changes on head, on a line of
+// its own (as hasLine reads it): "Review on <head>: Request changes", or
+// the same line with one word before "review", e.g. "Second review on
+// <head>: Request changes" (#2703), as a team's second reviewer may write
+// it. Only requests for changes are read this way: reading more of them
+// can only hold a pull request, never let one merge. An approval is only
+// ever the exact "Review on <head>: Approve" line. An edited comment
+// (edited) is read with the exact line only: the form with a word before
+// "review" was never read before, and an edited verdict can lift an older
+// request, so reading it there would loosen.
+func asksChanges(body, head string, edited bool) bool {
+	exact := "Review on " + head + ": Request changes"
+	rest := " on " + head + ": Request changes"
+	return hasLineWhere(body, func(t string) bool {
+		if t == exact {
+			return true
+		}
+		if edited {
+			return false
+		}
+		word, ok := strings.CutSuffix(t, rest)
+		if !ok {
+			return false
+		}
+		if w, ok := strings.CutSuffix(word, " review"); ok {
+			word = w
+		} else if w, ok := strings.CutSuffix(word, " Review"); ok {
+			word = w
+		} else {
+			return false
+		}
+		return oneWord(word)
+	})
+}
+
+// oneWord reports whether w is one word: letters and digits only.
+func oneWord(w string) bool {
+	if w == "" {
+		return false
+	}
+	for _, r := range w {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasLineWhere reports whether body has a line, outside code blocks and
+// HTML comments, that is (trimmed, bold or code marks around it taken off)
+// one is true for.
+func hasLineWhere(body string, is func(line string) bool) bool {
+	inFence, inComment := false, false
+	for _, l := range strings.Split(body, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~"):
+			inFence = !inFence
+			continue
+		case inComment:
+			inComment = !strings.Contains(t, "-->")
+			continue
+		case strings.HasPrefix(t, "<!--"):
+			inComment = !strings.Contains(t, "-->")
+			continue
+		case inFence:
+			continue
+		}
+		if is(strings.TrimSpace(strings.Trim(t, "*_`"))) {
+			return true
+		}
+	}
+	return false
+}

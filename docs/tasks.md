@@ -1,0 +1,792 @@
+# Tasks Mergepace makes itself
+
+Most tasks are issues people label for agents. Mergepace also makes a few
+tasks itself, from facts it already reads from your code host. No AI decides
+anything: each task follows a fixed rule. Builders get them like any other task,
+through `next_task`.
+
+| Task | When | Who gets it |
+|---|---|---|
+| Fix the failing tests on main (`mergepace:fix-main`) | Tests fail on the default branch | The first builder that asks, before any other task |
+| Docs for #N (`mergepace:docs-N`) | A pull request merged with changes to watched files and none to the docs | Any builder, light ones included, after every other task |
+| Release notes since a date (`mergepace:release-notes`) | Weekly, or every N merges | Any builder, light ones included, after every other task |
+
+A builder's pull request for one of these says `Fixes mergepace:docs-12` (or
+the task's own name) in its description. While it is open, no one else gets the
+task. When it merges, the task is done.
+
+## Mergepace's list
+
+Teams that don't track work in GitHub issues can keep tasks on Mergepace's
+own list, one per repository. It needs the database (`DATABASE_URL`). Turn it
+on in **Rules › More › Where tasks come from** (Mergepace's list); tasks you add
+before that wait there, and the answer says the list is off. Only the
+repository's admins can turn a source on or off. With every source off, agents
+are told "No task sources are on for this repository; turn one on in Rules".
+
+The Overview's **Up next** lists the tasks from every source that is on, in the
+order agents get them. Each one shows its source (GitHub, Mergepace's list or
+Webhook) and the files it asks for, so you can see what a pushed task wants. A
+task's link shows only when it is a web address. With every source off, Up next
+says "No task sources are on for this repository; turn one on in Rules" and
+links to **Rules › Where tasks come from**.
+
+### Tasks Mergepace makes itself
+
+**Add them** on Setup's **Repository files** step makes one task on this list,
+"Add missing repository files: …" (ref `repo-files`; a later one is
+`repo-files-2` and so on). It is handed out to agents even when Mergepace's list
+is off as a source for your own tasks, and only that task is: the rest of the
+list stays unread until you turn the list on. There is never a second open one:
+a second press makes none. Its pull request says "Fixes repo-files", so a merge
+ends the task. A pull request closed without merging ends it too, and Setup
+then shows **Make again**; nothing is made until an admin presses it.
+
+### On the page
+
+While the list is on, **Up next** on the Today tab links to **Mergepace's
+list** (so does **Add a task** in **Rules › More › Where tasks come
+from**), a page with the list's open tasks: each with its title, ref,
+priority, files, when it was added and who changed it last. Done tasks are
+under **Done tasks**, folded away, for the 90 days they are kept.
+
+People with write access to the repository add a task with **Add a task**:
+a title, the files it may change (tick the repository's folders; a ticked
+folder means everything in it, and none ticked means any file; other paths,
+such as `api/users.go`, are typed under **Type paths instead**, one per line,
+and are all there is when Mergepace can't read the folders just now), what done
+means and a priority (0 to 3, 0 unless you pick another). Your own ID and a
+link are under **More**. Each task has **Edit** and **Remove** (which asks
+first). The limits are the API's (below); a field that breaks one says why
+next to it, and nothing is saved. Everyone else who can open the repository
+sees the list without the forms. Each change shows in the repository's
+activity under your GitHub login. While the list is off, the page says so
+and links to **Rules › Where tasks come from**.
+
+### With the command line, the API or the connector
+
+Add, change and remove tasks with the command line, the API or the
+connector. The command line and the API need an **access key made for the
+repository** (its Team tab): the server-wide key (`MERGEPACE_API_TOKEN`)
+works on every repository at once, so it can't change tasks. Through the
+[connector](connector.md), signed in with GitHub, the tools `add_task`,
+`edit_task` and `remove_task` do the same for anyone with write access to the
+repository: ask your agent to "add a task to Mergepace's list" and it calls
+them. The command line is `mergepace task add`, `edit` and `remove` (examples
+and flags: [Command line › task](guide/reference/command-line.md#task)).
+
+The same with the API, on `/api/v1/tasks` (`repo` can be left out: it is the
+key's repository):
+
+```sh
+curl -X POST "$MERGEPACE_URL/api/v1/tasks" -H "Authorization: Bearer $MERGEPACE_TOKEN" \
+  -d '{"repo":"acme/app","ref":"LIN-482","title":"Fix the login page","paths":["web/**"],"done_when":"Login works on mobile","priority":1}'
+curl -X PATCH "$MERGEPACE_URL/api/v1/tasks" -H "Authorization: Bearer $MERGEPACE_TOKEN" \
+  -d '{"repo":"acme/app","ref":"LIN-482","priority":3}'
+curl -X DELETE "$MERGEPACE_URL/api/v1/tasks" -H "Authorization: Bearer $MERGEPACE_TOKEN" \
+  -d '{"repo":"acme/app","ref":"LIN-482"}'
+```
+
+- **The ref** is your own ID, such as `LIN-482` or `docs`: a letter, then up
+  to 39 letters, digits, `-` or `_`, and optionally `-` and a number. Leave it
+  out (or send another form) and Mergepace makes one, such as `mp-7f3c1a`, and
+  gives it back. Refs starting with `#` are GitHub issues and are refused.
+- **Sending a ref again** (`POST`) replaces the open task with what you send.
+  A done task is never opened again: the answer says `ignored`. `PATCH`
+  changes only the fields you send and keeps the task's place in the list.
+- **Each answer** gives the task as Mergepace keeps it: `status` (`added`,
+  `updated`, `ignored` or `removed`), `ref`, `title`, `url`, `paths`,
+  `done_when`, `priority` and `source` (`builtin`). Through the connector, it
+  also names the `repo`.
+- **Limits:** a title of up to 200 characters, a done-when of up to 10,000,
+  a URL starting with `http://` or `https://`, valid paths, a body of up to
+  16 KB, 1,000 open tasks per repository (a setting) and 60 changes a minute
+  per repository. A broken limit answers 400 saying which; too many changes
+  answer 429 (wait a minute); a ref another task source owns answers 409; an
+  unknown ref answers 404.
+- **Every change** shows in the repository's activity with who made it: the
+  key's maker (through the connector, your GitHub login), and the `agent`
+  name if you send one.
+- A pull request that says `Fixes LIN-482` marks the task done when it merges
+  (see below).
+
+### From a webhook
+
+A tracker or a planner of your own can add and remove tasks without an access
+key, with a signed request to the repository's task webhook:
+
+```
+POST /api/v1/tasks/hook/<owner>/<name>
+X-Mergepace-Timestamp: <Unix time in seconds>
+X-Mergepace-Signature: sha256=<hex HMAC-SHA256 of the timestamp, ".", and the body, keyed with the secret>
+```
+
+- **Turn it on** in **Rules › More › Where tasks come from** (Webhook), as an
+  admin. The row shows the address, with **Copy**, and makes the repository's
+  secret and shows it once, on that answer: copy it then. Turned off and on
+  again, the webhook keeps the secret it had. **Rotate** makes a new one; it
+  asks first, as the old one stops at once. **Test** shows when the last
+  request Mergepace acted on arrived and what it did (from the activity), or
+  "No request has arrived yet." Tasks it adds go on Mergepace's list, so turn
+  the list on too for agents to get them: until then the row says they're
+  kept but not handed out.
+- **The body** is a task with the same fields and limits as `POST
+  /api/v1/tasks` (`ref`, `title`, `url`, `paths`, `done_when`, `priority`,
+  `created_at`; `repo` can be left out, the address says it), or
+  `{"remove": "LIN-482"}` to remove one. The answers are the same too. Every
+  change shows in the repository's activity as made by `webhook`.
+- **Sign each request** just before sending it: the timestamp must be within 5
+  minutes of Mergepace's clock, and Mergepace acts on one signed request once.
+  Sending the same one again answers 409, so to try again, sign again with the
+  current time. A request answered 429 (too many changes in the last minute)
+  or 503 changed nothing and can be sent again as it is, within its 5
+  minutes, unless the answer says to sign it again.
+- A bad or missing signature answers 401. While the webhook is off, or the
+  repository has no secret, the address answers 404, the same as one that
+  doesn't exist. Each such request counts against the sender's address: after
+  a few of them it answers 429 with `Retry-After`, so wait as that header says,
+  then turn the webhook on, or stop the sender, before trying again. After an organization's data is deleted, its repositories'
+  webhooks answer 404 the same way, as if there were no secret. Without `MERGEPACE_TOKEN_KEY` (which keeps the secret
+  sealed) or the database, it answers 503 saying what to set.
+- **After a rename or a move** to another owner, the repository's webhook is
+  at its new address, `/api/v1/tasks/hook/<new owner>/<new name>`, and its
+  secret stops working: it was sealed for the old name. The new address
+  answers 503 saying so, and the old one answers 404. In **Rules › More ›
+  Where tasks come from**, press **Make a new secret** and sign with the new
+  one. A rename that only changes upper and lower case keeps the secret.
+
+#### Shell
+
+```sh
+body='{"ref":"LIN-482","title":"Fix the login page","paths":["web/**"]}'
+ts=$(date -u +%s)
+sig="sha256=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$TASK_HOOK_SECRET" -hex | sed 's/^.* //')"
+curl -X POST "$MERGEPACE_URL/api/v1/tasks/hook/acme/app" \
+  -H "X-Mergepace-Timestamp: $ts" -H "X-Mergepace-Signature: $sig" -d "$body"
+```
+
+On a shared machine, `-hmac "$TASK_HOOK_SECRET"` puts the secret on the
+command line, where others can see it (`ps`); use the Go form there.
+
+#### Go
+
+```go
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+func sendTask(url, secret string, body []byte) (*http.Response, error) {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(ts + "."))
+	m.Write(body)
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Mergepace-Timestamp", ts)
+	req.Header.Set("X-Mergepace-Signature", "sha256="+hex.EncodeToString(m.Sum(nil)))
+	return http.DefaultClient.Do(req)
+}
+```
+
+Sign the exact bytes you send: don't re-encode the JSON after signing.
+
+## How a merge ends a task
+
+When a pull request merges into the default branch, Mergepace reads the tasks
+its description says it finishes: `Closes`, `Fixes`, `Resolves` or `Done`
+(any form, such as `fixed` or `closes`, in any case, with or without a colon),
+then the task's name, such as `Fixes #12`, `Done LIN-482` or `closes: mp-7f3c1a`.
+
+- The name must be the whole word: `Fixes LIN-482x` isn't LIN-482, and
+  `acme/app#4` or `prefix#12` name nothing. Punctuation after it is fine:
+  `Fixes #12: the bug` and `Fixes LIN-482: login` count.
+- Only tasks that exist count: a task in one of the repository's task sources
+  that are on, or one an agent holds a claim on. "Fixes the login bug" ends
+  nothing when no task "the" exists. A task only a claim is on counts too, so a
+  merged pull request that names it gives that claim back, whoever holds it.
+- For each such task, Mergepace gives back the claims on it and marks it done
+  where it came from: a task on Mergepace's list is marked done. For a GitHub
+  issue (`#12`), GitHub closes the issue, and Mergepace gives back its claims
+  when the issue closes, as before.
+- At most 50 tasks per pull request; the rest aren't read.
+- A pull request from a fork, one merged into another branch, or one closed
+  without merging ends nothing.
+
+Tasks Mergepace makes itself (the fix for a red main, and the docs and
+release-notes tasks) don't end through this list: they end when their pull
+request merges, as the table at the top of this page says.
+
+The same words tell Mergepace which task an open pull request is for, so
+`Done LIN-482` makes it that task's pull request.
+
+### When another pull request already did the task
+
+An open pull request that says `Fixes #155` stops holding its files when every
+issue it closes was already closed by another pull request merged into the
+default branch in the last 24 hours. Other tasks on those files can then go
+ahead. This happens on its own, with nothing to ask or answer. If one of the
+issues was closed some other way, was closed by a pull request that didn't
+merge, or Mergepace can't read the merged pull request, the pull request keeps
+holding its files. A pull request that also says it fixes a Mergepace task
+(`Fixes mergepace:fix-main`) keeps holding them too. Close such a pull request,
+or push to it again if it adds something.
+
+Such a pull request shows under Stuck now (and in the `stuck` list the
+repository's status gives agents) as `task_done_elsewhere`: "#2688's task #155
+was done by #2682. Close it, or push again if it adds something."
+
+### While changes are requested on a pull request
+
+An open pull request holds the files it changes. While it also has a "Request
+changes" review on its current head, it holds the files of the task it closes
+too (the `Paths:` line of its `Closes #N` issue), so new work can't take a file
+the fix needs, such as a docs page the review asks you to change. Other tasks
+on those files wait ("held by PR #N"). The agent that fixes the pull request
+isn't held by it and may claim them.
+
+The extra hold ends as soon as the pull request gets a new commit, or an
+approval on its current commit. It then holds only the files it changes.
+Mergepace works this out from reviews it already knows about and the task
+list it already read: nothing more is asked of the git host, and no review
+text is read. If the task's `Paths:` line can't be found, nothing extra is
+held.
+
+### Files only one pull request at a time changes
+
+Some files are changed by many tasks at once, such as an API description or a
+routes file. List them on the Rules page, under How work is handed out ›
+**One pull request at a time** (the `routing.one_at_a_time` setting, up to 50
+files or patterns). While an agent's open pull request changes one of them,
+`next_task` doesn't hand out a task whose `Paths:` line names it, even when
+the two don't change the same file: a pattern such as `api/*.yaml` counts as
+one file. The task waits, and What happened records it as held, with the
+file. A task without a `Paths:` line isn't held by this list, and people's
+pull requests don't hold anything through it.
+
+The list is empty by default. Adding a file saves at once; removing one is
+looser, so Mergepace shows the "Looser:" line first and saves only when you
+choose **Use it**. Only the repository's admins can change it. An
+organization or project can set it for all its repositories with the
+settings API (`routing.one_at_a_time`, see
+[the API reference](guide/reference/agent-tools-and-api.md)), and lock it,
+or let repositories only add files ("only stricter").
+
+### Folders with nothing open first
+
+Pull requests in the same folder queue behind each other for merging, so
+Mergepace hands out a task in a folder with no open agent pull request before
+one in a folder that already has some. This is on by default. To turn it off,
+untick **Folders with nothing open first** on the Rules page, under How work
+is handed out (the `routing.folders_first` setting). Off, tasks keep their
+plain order. Turning it off is looser, so Mergepace shows the "Looser:" line
+first and saves only when you choose **Use it**. Only the repository's admins
+can change it. An organization or project can set it with the settings API
+(`routing.folders_first`), and lock it, or let repositories only turn it on
+("only stricter").
+
+### Tasks handed out first
+
+To get one task done before the rest, list it on the Rules page, under How
+work is handed out › **Handed out first** (the `routing.first` setting): type
+its number (`12`) or its tracker ID (`LIN-482`) and choose **Hand out first**.
+Up to 10 tasks can be listed. `next_task` hands out tasks in this order: fix
+main, Mergepace's fix tasks, urgent tasks, tasks with a focus label, the tasks
+listed here (in the order they were added), then the rest. A listed task
+stops being handed out first after 7 days, or when it is done, whichever
+comes first; choose **Hand out first** again to give it 7 more days.
+
+Listing a task never gets it past a hold: a task that waits for another pull
+request, an `After:` line, a question or a file clash still waits, and the
+next free task goes out instead. Only the repository's admins can change the
+list. It is saved for the repository only, so it isn't in `.mergepace.yml`
+and an organization or project can't set or lock it.
+
+### When a task needs a file an open pull request holds
+
+An agent that needs files beyond its task's paths asks for them with
+`add_files`. When one of them is a file another open pull request changes,
+Mergepace adds none of them, and the task now waits for that pull request by
+itself: the answer says "This task now waits for #N. Release the claim." No
+one needs to add an `After:` line to the issue. Until #N merges or closes, no
+agent is given the task or can claim it, and no agent is started for it (it
+shows "PR #N" where Today lists what comes next). When #N merges or closes,
+the task goes out again as usual.
+
+The file it waited for is then kept for it. The next agent given the task
+(by `next_task` or `claim_task`) gets that file in its claim along with the
+task's paths, with no `add_files` needed. Until then, any other task whose
+paths include the file waits too: it is skipped with "waits for #T, which
+waited for this file first" (where #T is the first task), and counts with
+the tasks that wait for files. A task that never waited isn't affected,
+and neither is a fix to a pull request that is already open. The file
+stays kept while the first task is held for another reason (another file in
+use); it is let go once the task is handed out. A task that isn't ready (an
+`After:` line, a question, a split) lets it go after 24 hours, and as soon as
+its Paths line no longer lists it. It is never held against the tasks on the
+task's own `After:` line. Keeping the file never gets the first task
+past a hold: its other files must still be free.
+
+Only Mergepace's own refusal counts: nothing is read from issue or comment
+text. A file another agent's claim holds (with no pull request yet) works as
+before: the task doesn't wait on its own.
+
+### When a task has no Paths line
+
+A task with no `Paths:` line shows **Suggested files** on Today, under **Up
+next**: the files and folders its title and text name that are in the
+repository (a file comes with its test file, a folder as `folder/**`, at
+most 10). Mergepace works them out from what it already read; it asks GitHub
+for nothing more, and when it finds nothing, the row shows nothing.
+
+Press **Use these** to keep them as the task's files. From then on agents
+get the task with those files, on every Mergepace server and after a
+restart. Nothing is written to the issue or the repository. The suggestion
+alone never sets anything: only the press does, and only by someone with
+write access to the repository (with sign-in with GitHub off, whoever can
+open the pages, as for the repository's other page changes). A task held
+under **Needs you** for having no `Paths:` line is released by its kept
+files, as **Allow** releases it, so there the button shows, and works, only
+for whoever may press **Allow**: someone signed in with GitHub with write
+access. If the files
+the page showed have changed by the time you press, nothing is kept and the
+page asks you to look again.
+
+A `Paths:` line added to the task later wins: Mergepace uses it and forgets
+the kept files.
+
+### When a task is set aside: Split it?
+
+A task set aside after too many review rounds (see
+[usage](usage.md#tasks-set-aside-after-too-many-review-rounds)) gets a proposed split from the next planner run: two to
+five smaller tasks with narrower files, written from what the reviews found.
+It shows on Today under **Needs you** as one item, in place of the task's own
+row: "#40 was set aside after 3 review rounds. Split it into 3 smaller
+tasks?", with the new tasks' titles listed. The titles and the planner's
+reasons are shown as plain words, never followed as instructions.
+
+A review round is one commit of the task's pull request: several reviews
+asking for changes on the same commit count as one round, and the next
+round starts when the builder pushes a new commit and a review asks for
+changes on it.
+
+- **Apply split** (admins) opens the new tasks as issues with your task
+  label, closes the task's pull request, then closes the task with a comment
+  that links the new ones. Only the pull request Mergepace saved with the
+  task is ever closed. If GitHub fails half way, press it again: tasks
+  already opened are used again, not opened twice.
+- **Hand it out again** (people with write access, signed in) starts the
+  task's review rounds over, as it always does, and drops the split.
+- **Close** (admins) hides the item, and no split of that task is proposed
+  again for 30 days. The task's own "Needs a person or a split" row comes
+  back.
+
+If nobody answers within 24 hours of when the split was proposed, Mergepace
+agrees to it: the item then says "Agreed on its own after 24 hours. The
+planner files it next; Apply split does it now." The next planner run opens
+the tasks and closes the pull request. Mergepace itself writes nothing to your repository unless a
+person presses **Apply split**. The 24 hours are fixed, and the time is saved,
+so a restart doesn't start them over. Mergepace checks them when someone
+opens Today and when a planner run starts. You can still press any of the
+three buttons on an agreed split. Each press, and each split agreed on its
+own, is a line in What happened.
+
+### When builders give a task back with no pull request
+
+A builder that takes a task and gives its claim back without opening a pull
+request (it found nothing left to do, or got stuck) leaves the task free
+again after about two minutes. When that happens **twice in a row**,
+Mergepace sets the task aside instead, so builders stop picking it up over
+and over:
+
+- `next_task` hands out the next task, and its skip for this one says
+  "given back twice with no pull request". `claim_task` refuses it too, even
+  to the builder that gave it back. Its files are free for other tasks.
+- Today shows it once under **Needs you**: "#40 “…” Builders gave it back
+  twice with no pull request.", with what is still unchecked in its **Done
+  when** list. Read its last comments: if it is already done, press **Close
+  on GitHub ↗** and close the issue; if not, correct the issue if it needs
+  it and press **Hand it out again** (people with write access, signed in
+  with GitHub).
+- `repo_status`'s `held` names it the same way, and the dispatcher's line
+  says "1 task waits for a person: builders gave it back twice (#40)".
+- A planner run sees it in its `start_info` `set_aside` list (`given_back`,
+  with no pull request to close), so it can close the issue or rewrite it.
+
+The count is saved, so a restart or another server copy keeps it. It starts
+over by itself only when a pull request for the task opens, when the task's
+`Paths:` line changes, or when you press **Hand it out again**. Editing the
+task's other text, an `After:` line or a comment doesn't start it over. A
+give-back made while the task has an open pull request isn't saved, and one
+made just before a pull request for the task merged or closed isn't counted.
+Mergepace counts claims and pull requests only: it never reads what the
+comments say.
+
+### When a task is edited after it was labelled
+
+A task's text (its `Paths:` and `After:` lines included) counts as approved
+when someone with write access adds the task label, opens the issue with
+it, or edits the text. A task from Mergepace's own list or a webhook counts
+as approved as it is.
+
+If someone **without write access** edits the text after that, Mergepace
+stops handing the task out until a person with write access looks at it:
+
+- `next_task` skips it and `claim_task` refuses it, with the reason
+  `edited_after_label`: "Edited by <login> after it was labelled; a
+  maintainer re-adds the label, or presses Accept on the task's page, to
+  use it". Today's **Up next** shows the same words.
+- To use it again, someone with write access presses **Accept** on the
+  task's page (`/r/<owner>/<name>/task/%23<number>`), removes the task label
+  and adds it back, or edits the text themselves. Each makes the text as it
+  reads then the approved one.
+
+The task's page shows who edited it and its text as it is now, marked as
+outside text: read it before you accept it. **Accept** shows only to people
+with write access, signed in with GitHub (Mergepace asks GitHub again when
+you press it); everyone else sees who can accept it instead. If the text
+changes between opening the page and pressing **Accept**, nothing is
+accepted: the page shows the new text to read first. The accept, with who
+pressed it and when, shows on the task's page and in **Report › Changes and
+actions**. Without sign-in on the server there is no **Accept**: re-add the
+label instead.
+
+Mergepace fails closed: an edit whose author's access GitHub can't confirm
+holds the task too, and so does a text that changed while no webhook came
+(then it says "Edited by someone"). Edits by people with write access are
+taken as they are.
+
+Tasks labelled before Mergepace kept this count as approved as they read
+the first time Mergepace sees them, so they aren't held. What is approved,
+and who edited it, is saved in Mergepace's database (the text itself is
+never kept, only a fingerprint of it), so a restart or another server copy
+holds the same tasks.
+
+## Picking label names
+
+On the Rules page, under **More**, in the **Task labels** fold, the task, urgent, strong, light and question labels (and the plan label
+with the planner) are choices from your repository's labels, with the saved one
+selected. A saved label the repository doesn't have yet shows with "(not on the
+repository yet)" next to it, so nothing you saved disappears. For a label that
+doesn't exist yet, open **Type another name** under the choice and type it;
+Setup's **Create the label** makes the task label and says "Created the label …" when it is done. A name typed there is saved
+instead of the choice. If Mergepace can't read the repository's labels just now,
+each field is a typed box. Saving works as before: renaming or clearing the task
+or question label shows "Looser:" first. The page reads the labels at most once
+every 10 minutes, so a label you just made may take a while to show.
+
+## Docs tasks
+
+Off by default. To turn them on, add this to `.mergepace.yml`:
+
+```yaml
+docs_tasks: on
+docs:
+  watch: [internal/**, cmd/**]   # changes here need docs
+  # paths: [docs/**, README*]    # your docs (this is the default)
+```
+
+- Nothing happens until `docs.watch` is set. It lists the folders whose changes
+  should come with docs.
+- After a pull request merges that changed a watched file and no docs file,
+  Mergepace makes the task "Docs for #N". It names the files that changed, and
+  its files are your docs paths.
+- At most one docs task per merged pull request, and at most 10 for one day's
+  merges.
+- A docs task that no builder takes within a day ends by itself.
+- Pull requests that fix a task Mergepace made, a docs task included, never get
+  a docs task of their own.
+
+**When the docs need no change**, the builder gives the claim back with a
+reason and one line saying why. Mergepace then closes the task, and it stays
+closed after a restart:
+
+```json
+{"lease_id": "…", "reason": "no_docs_needed", "why": "Only tests changed."}
+```
+
+That is `release_claim` in the connector. The HTTP API takes the same two
+fields on `POST /api/v1/release`, and the CLI takes them as
+`mergepace release --lease ID --no-docs-needed "Only tests changed."`.
+
+`no_docs_needed` works only for a docs task. Any other task refuses it and
+keeps the claim.
+
+## Release-notes tasks
+
+Off by default. To turn them on, add this to `.mergepace.yml`:
+
+```yaml
+release_notes: weekly            # or every_20_merges (any number from 5 to 200)
+# release_notes_path: CHANGELOG.md   # the file the notes go in (this is the default)
+```
+
+- "Since" is the date of the newest commit that changed the release notes
+  file. If no commit ever changed it, the first notes cover the last 7 days.
+  They never reach back more than 30 days.
+- **weekly**: due once a week has passed since that date and something
+  merged since then.
+- **every_N_merges**: due once N pull requests merged since that date.
+- The task, "Release notes since <date>", lists the merged pull requests'
+  numbers. Its only file is the release notes file.
+- The builder only writes the notes. Tagging and publishing a release stay a
+  person's step, or your repository's own CI's.
+
+A value Mergepace can't read in `docs_tasks` or `release_notes` turns that
+task off. In the file, Mergepace refuses it and says what to write instead.
+
+## Setting them for one repository
+
+On the repository's **Rules** page, under "How work is handed out", open **More
+roles**:
+
+- **Docs tasks**: a checkbox, and the repository's top folders to pick from
+  (nothing is typed). Your docs files and the release notes file are under
+  "Which files", and are right by default.
+- **Release notes**: Off, Every week, or every 10, 20 or 50 merges.
+
+Only the repository's admins can change them. They are put over the server's
+`.mergepace.yml` values; what you leave as it is keeps following the server.
+Turning docs tasks or release notes on, watching more folders, or making release
+notes come sooner shows a "Looser:" line first, because it makes more work for
+agents (and so more starts); nothing is saved until you press "Use it". Turning
+them off needs no confirmation. A value Mergepace can't read counts as off.
+
+If no folder is picked while the server sets some, the server's folders stay;
+turn docs tasks off to stop them.
+
+## The planner agent
+
+Off by default. The planner is an agent Mergepace can start to help your
+builders, with the setting `planner`:
+
+- **Off**: no planner. Builders' questions wait for a person.
+- **Answer questions** (`questions`): it answers builders' questions from your
+  agent rules and designs, or says a person must decide.
+- **Questions and plans** (`questions_and_plans`): it also turns issues with
+  the plan label into tasks for builders.
+- **Everything** (`all`): it also files the follow-ups from reviews as issues
+  after a merge.
+
+When it writes a task's `Paths:` line, it keeps off busy files: a file that 3
+or more open tasks or pull requests already name goes in only when the task
+must change it (a new file in the same package is better), and a task that
+needs 3 or more of them is split or chained with `After:`. When it makes tasks
+ready, it puts first the ones that 3 or more others wait on (by `After:` or
+shared files), using what Mergepace already knows.
+
+`planner_daily` (default 20, from 1 to 50) caps the planner runs that wrote no
+task in a day; every run still counts inside the agent starts a day.
+
+Set both on the repository's **Rules** page, under "How work is handed out"
+(planner starts a day is folded under the choice), or in `.mergepace.yml`.
+Only the repository's admins can change them. Raising the planner shows the
+"Looser:" lines first ("Agents may answer builders' questions, write task
+issues, make existing issues ready and set tier labels", and from Questions
+and plans on, "Agents may create task issues that builders take");
+nothing is saved until you press "Use it". Lowering it needs no confirmation.
+A value Mergepace can't read counts as Off, and a number of starts outside 1
+to 50 counts as 6.
+
+Two more settings sit under the choice and show as soon as you pick a choice
+that uses them:
+
+- **Issue label for plans** (`tasks.plan_label`, default `plan`), with
+  Questions and plans or Everything: add it to an issue and the planner turns
+  the issue into tasks. It must differ from the task, urgent, strong, light
+  and question labels. Left empty, the server's plan label is used. Renaming
+  it while the planner makes plans shows "Looser:" first. A repository whose
+  task or question label was already `plan` before this setting came keeps
+  saving its other changes; rename one of the two labels to tell them apart.
+- **File follow-ups as tasks** (`planner_follow_up_tasks`, off by default),
+  with Everything: the planner's follow-up issues get the task label, so
+  builders take them without a person. Turning it on shows "Looser: follow-up
+  issues from reviews go to builders without a person" first. Off, a person
+  adds the task label.
+
+One more sits under the choices whatever you pick:
+
+- **Improvement ideas** (`ideas`): who accepts `idea` issues. **Ask a person**
+  (`ask`, the default): they wait for a person, as before. **Agents decide**
+  (`decide`): with Everything, the planner may accept ideas from your team
+  that make it faster, cheaper or more reliable, and turn them into tasks.
+  Choosing it shows "Looser: agents decide which improvements get built"
+  first; back to Ask a person needs no confirmation. Mergepace then starts
+  the planner for new ideas (see "When it starts the planner" below) and
+  holds risky tasks (below).
+
+  **Tasks held for a person.** With Agents decide, agents may write tasks
+  themselves, so Mergepace keeps a floor of its own: it doesn't hand out (or
+  let an agent claim) a task whose `Paths:` line is missing or can't be read,
+  or names a file, folder or pattern that could reach:
+
+  - agent rules: `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md` and the other
+    agents' rules files and folders (such as `GEMINI.md`, `.claude/`,
+    `.cursor/`), in any folder;
+  - `.mcp.json`, the MCP servers (so the tools) an agent gets, in any folder;
+  - `.mergepace.yml`;
+  - CI files: `.github/`, `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile` and
+    the like.
+
+  "Could reach" is read on the files your default branch has. A pattern or a
+  folder (`**`, `*.yml`, `docs/**`, `docs`, `packages/web*`) is held only when
+  it reaches one of these files that is there now: `internal/sim/**` goes out
+  as usual when nothing under `internal/sim/` is one, and `docs/**` is held
+  once `docs/AGENTS.md` exists. Names are matched in any case, so
+  `docs/agents/claude.md` counts as `CLAUDE.md`. An entry that names one of
+  these files or folders itself (`AGENTS.md`, `.github`,
+  `.github/workflows/ci.yml`) is held even before it exists. When Mergepace
+  can't read your files (the git host doesn't answer, or the repository is too
+  big to list whole), it reads on the safe side instead: any pattern or folder
+  that could reach one is held. A path with a `\`, a `{a,b}` choice or a
+  `[!a]` class is always held, since tools read those differently. So is a
+  `Paths:` line with an entry Mergepace reads only in part, such as
+  `src/a.go and docs/AGENTS.md` or a path with `..`: it is held as one that
+  can't be read. A pull request that adds one of these files later still needs
+  a person at merge (below). A held task stays held until someone with write
+  access presses **Allow** (**Allow all** when several wait) on the one
+  item under **Needs you** on the repository's Today tab (they need to sign in
+  with GitHub first). The item lists every held task and names the file behind
+  each hold ("It reaches `docs/AGENTS.md`"); **Allow all** saves one allow for
+  each, as **Allow** does. `repo_status` names the same file in each of its
+  `held` lines. Agents asking for a held task are told so. An allow counts for the
+  `Paths:` line it was given for: change the line and the task is held again
+  until it is allowed again. A `Paths:` line Mergepace can't read stays held
+  even when allowed, since its files can't be told: correct the line. Allows
+  are kept in the database, so they last through restarts; without a database nothing can be allowed and such tasks
+  stay held. With Ask a person nothing is held this way. At merge, an agent's
+  pull request for a task nobody allowed that changes any of these files
+  needs a person too, with **Allow** under **Needs you**. So does an agent's
+  pull request that changes any of them and names no task Mergepace can find:
+  there is nothing to allow, so a person with write access approves it on
+  GitHub (it shows under **Needs you**) or closes it. See "Agent rules,
+  `.mergepace.yml` or CI from a task nobody allowed" in
+  [merge rules](merge-rules.md).
+
+Only admins change them. A plan label Mergepace can't read counts as `plan`,
+a follow-up value it can't read counts as off, and an ideas value it can't
+read counts as Ask a person.
+
+When it starts the planner (at most one at a time, never while main is
+broken):
+
+- **A question**: an issue or pull request has the question label and a
+  "Question:" comment from someone with write access that the planner hasn't
+  answered yet. Each issue gets at most two answers.
+- **A plan** (Questions and plans or Everything): someone with write access
+  adds the plan label to an issue. The planner turns it into at most 5 task
+  issues with the task label, lists them on the issue and removes the plan
+  label. A plan label added by someone without write access starts nothing.
+  Each time the label is added gets one planner, and an issue gets at most one
+  a day: added again sooner, the label waits for the day to pass.
+- **An idea** (Everything, with Improvement ideas set to Agents decide):
+  someone with write access opens an issue with the `idea` label, or adds the
+  label to one (an agent Mergepace started counts as its account does). The
+  planner reads it and comments "Accepted:" (and writes the tasks), "Not
+  taken:" or "Needs a person:". The label is `idea` (any case). An idea
+  opened or labelled by someone without write access, or by an account whose
+  access Mergepace can't tell, starts nothing: it waits for a person. Each
+  idea gets one planner, and a restart doesn't start it again (adding the
+  label again a day or more later counts as a new idea). When
+  Mergepace can't read which ideas wait, it starts no planner for them (nor
+  for follow-ups) and tries again at its next run.
+- **Follow-ups** (Everything): a pull request merges while follow-ups it or
+  its reviews listed under "Follow-ups (not blocking)" are still waiting.
+  Each such pull request gets one planner, once. The planner gets the waiting
+  follow-ups when it calls `start_info` (as outside text, each with an ID),
+  files one "Follow-ups from #N" issue per pull request, skips items an open
+  issue already covers, and marks each one filed or skipped with
+  `mark_follow_ups`. When Mergepace can't read which follow-ups wait, it
+  starts no planner for them and tries again at its next run.
+- **A low runway** (any choice but Off): fewer tasks are free than the
+  agents Mergepace wants working now, and no other planner work waits. At
+  most one such start an hour. The planner keeps the runway full from your
+  existing issues first: it adds the task label to an issue opened by someone
+  with write access that has one `Paths:` line and a "Done when" list, whose
+  `After:` issues and pull requests are all closed or merged, and that has
+  neither the question nor the plan label. It corrects a task's `Paths:` or
+  `After:` line when it breaks your agent rules (keeping one `Paths:` line,
+  with a comment saying what changed), then writes new tasks for the rest:
+  at most 5 made ready or new in a run. So you need no planner prompt of
+  your own on a schedule.
+
+Questions go first, then plans, then ideas, then follow-ups (the oldest
+merge first), then a low runway. When
+planner starts a day are used up, the rest waits for the next day.
+
+Tier labels: on the tasks it writes, makes ready or corrects, the planner adds
+or removes the strong and light labels (`tasks.strong_label` and
+`tasks.light_label`, `agent-strong` and `agent-light` unless you changed them in
+`.mergepace.yml` or on the Rules page; the planner is told the saved names) only as
+your agent rules (`AGENTS.md` or `CLAUDE.md`) say which tasks get which tier;
+when they say nothing, it adds none and removes none. It never adds the plan
+or question label, and removes the question label only from a question it
+answered.
+
+The repository's **Today** tab shows how many follow-ups are waiting ("Small
+follow-ups"). Below Everything it also says to set the planner to Everything
+on the Rules tab to have them filed.
+
+## The improver agent
+
+Off by default. The improver is an agent Mergepace can start to look at how
+your agents work together (merges, reviews, stuck work) and open bug and idea
+issues about it. It never changes code. The setting `improver`:
+
+- **Off**: no improver.
+- **Once a day** (`daily`): it looks at most once a day.
+- **Every 6 hours** (`every_6h`): it looks at most every 6 hours.
+
+Either way it starts only when a pull request merged or something got stuck
+since its last look. `improver_daily` (default 4, from 1 to 50) caps improver
+starts for the repository in a day, inside the agent starts a day.
+
+Set both on the repository's **Rules** page, under "How work is handed out",
+in "More roles" (improver starts a day is folded under the choice), or in
+`.mergepace.yml`. Only the repository's admins can change them.
+Turning it on shows "Looser: An agent may open bug and idea issues about how
+the team works" first; nothing is saved until you press "Use it". Changing how
+often, or turning it off, needs no confirmation. A value Mergepace can't read
+counts as Off, and a number of starts outside 1 to 50 counts as 4.
+
+When it's on and a launcher serves the improver role, Mergepace starts an
+improver once its time has passed since the last one (6 hours, or a day), and
+only if a pull request merged or something showed up in Stuck now since then:
+one at a time, at most the improver starts a day, and none while main is
+broken.
+
+## Setup suggests what to watch
+
+While `docs.watch` isn't set, Setup can suggest it: an optional row, "Keep the
+docs up to date", names up to three top folders whose changes most often came
+with docs changes in merges of the last 90 days (at least 3 merges behind each,
+at least half with docs). Mergepace reads at most 100 merges, once a day for
+each repository. If it can't read them, or nothing stands out, there is no row.
+
+### When a merged pull request's issue stays open
+
+Sometimes GitHub doesn't close an issue even though a pull request that says
+`Fixes #12` merged into the default branch. Mergepace doesn't hand that issue
+out again: for the 24 hours after the merge, `next_task` skips it and
+`claim_task` says to wait, both with the reason "#12 was already done by #30,
+which merged; close the issue". Mergepace doesn't close the issue itself, so
+close it on GitHub. It uses only the merged pull requests it already keeps, so
+it makes no extra calls to GitHub.
+
+The issue also shows once under Today › Needs you (and in the `stuck` list
+that `repo_status` gives agents, as `issue_done_elsewhere`): "Close #12: #30
+already fixed it." It goes away when you close the issue, or when you reopen it
+after the merge.
+
+Only pull requests merged into the default branch count, and only an issue
+the pull request names the way GitHub reads it. If you reopen the issue (or put
+the task label back) after the merge, it is handed out again. If Mergepace
+can't read the merged pull requests, nothing changes: the issue is handed out
+as before.

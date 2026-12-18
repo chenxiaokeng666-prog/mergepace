@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: sign in</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+</style>
+</helmet>
+<main style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box">
+  <div style="width: 100%; max-width: 420px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 16px; padding: 32px; box-sizing: border-box">
+    <div style="font-weight: 700; font-size: 20px">Mergepace</div>
+    <sc-if value="{{signedOut}}" hint-placeholder-val="{{ false }}">
+      <div role="status" style="margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: #E6F2EE; color: #1F6F5C; font-size: 15px; font-weight: 600">You're signed out.</div>
+    </sc-if>
+    <h1 style="margin: 20px 0 0; font-size: 24px">Sign in</h1>
+    <sc-if value="{{github}}" hint-placeholder-val="{{ true }}">
+      <p style="margin: 8px 0 0; font-size: 15px; color: #5F5E5A">You'll see the repositories your GitHub account can see.</p>
+      <a href="Org.dc.html" style="margin-top: 20px; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; border-radius: 10px; background: #1D1D1B; color: #FFFFFF; font-size: 16px; font-weight: 600; text-decoration: none">Sign in with GitHub</a>
+    </sc-if>
+    <sc-if value="{{password}}" hint-placeholder-val="{{ false }}">
+      <p style="margin: 8px 0 0; font-size: 15px; color: #5F5E5A">This server uses one shared password, set by whoever runs it.</p>
+      <form action="Org.dc.html" style="margin: 0">
+        <sc-if value="{{wrong}}" hint-placeholder-val="{{ false }}">
+          <div role="alert" id="pw-err" style="margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: #FCEBEA; color: #8C1D18; font-size: 15px">That password isn't right. Check for a space or capital letters, or ask whoever runs this server.</div>
+        </sc-if>
+        <label style="display: flex; flex-direction: column; gap: 6px; margin-top: 18px; font-size: 15px; font-weight: 600">Password
+          <input type="password" autocomplete="current-password" aria-describedby="pw-err" style="font: inherit; font-weight: 400; min-height: 48px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 10px"></label>
+        <button type="submit" style="margin-top: 16px; width: 100%; font: inherit; min-height: 48px; border: 0; border-radius: 10px; background: #1F6F5C; color: #FFFFFF; font-size: 16px; font-weight: 600">Sign in</button>
+      </form>
+    </sc-if>
+  </div>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"mode":{"editor":"enum","options":["github","password"],"default":"github","section":"Example state"},"signedOut":{"editor":"boolean","default":false,"section":"Example state"},"wrongPassword":{"editor":"boolean","default":false,"section":"Example state"},"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const m = this.props.mode ?? 'github';
+    return { github: m === 'github', password: m === 'password', signedOut: this.props.signedOut ?? false, wrong: m === 'password' && (this.props.wrongPassword ?? false) };
+  }
+}
+</script>
+</body>
+</html>

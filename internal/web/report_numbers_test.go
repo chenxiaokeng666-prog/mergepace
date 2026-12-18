@@ -1,0 +1,463 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/replay"
+	"github.com/mergepace/mergepace/internal/stats"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// With enough numbers the Report shows What to change, Where the time went
+// and Wasted work, in that order around the numbers, each with its parts.
+func TestReportShowsWhatToChangeTimeAndWaste(t *testing.T) {
+	t.Parallel()
+
+	f := twoReposTwoDays()
+	body := statsReport(t, f, true, 7)
+	inBodyOrder(t, body, `id="report-line"`, `<h3 id="change">What to change`, "Why this?", "Mergepace makes a suggested change by itself only when it is never looser and costs nothing",
+		`id="numbers"`, "Updated ", `id="more"`, `<span id="time">Where the time went`, `<span id="waste">Wasted work`, `<span id="red-title">Tests on main`)
+	for _, want := range []string{
+		"broke the tests on main",
+		"Most waiting: the reviewer agent.",
+		"Time in all", "Times it started", "Average each time", "Share of waiting",
+		"Waiting for the reviewer agent", "Agents worked 2.0 h on top of that (not counted as waiting).",
+		"Runs that did nothing: 0 of 0.",
+		"Tasks taken that ended without a pull request: 2 (1 given back, 1 ran out of time).",
+		"Test runs stopped by a newer push: 1; the tests had run up to 4 minutes.",
+		"Pull requests redone: 1.", "Time on pull requests closed without merging: 8 min.", "1 merge broke the tests on main; main's tests failed for 60 min after them.",
+		"Some events from Thu 12 Nov were lost, so that day's numbers may be low.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %q in:\n%s", want, body)
+		}
+	}
+	for _, no := range []string{"Wait times after a pull request opens need", "need a database", "Not enough yet"} {
+		if strings.Contains(body, no) {
+			t.Errorf("page says %q", no)
+		}
+	}
+}
+
+// Every pull request's parts come from the rows, slowest first; open ones
+// and ones that ended before the period are left out.
+func TestReportSlowestPullRequests(t *testing.T) {
+	t.Parallel()
+
+	f := twoReposTwoDays()
+	for i := range f.pulls {
+		switch f.pulls[i].PR {
+		case 10:
+			f.pulls[i].Agent = "builder-a"
+			f.pulls[i].Parts = map[string]store.StatsPart{stats.PartWorking: {Seconds: 1800, Starts: 1}, stats.PartReviewAgent: {Seconds: 1800, Starts: 1}}
+		case 12:
+			f.pulls[i].Parts = map[string]store.StatsPart{stats.PartReviewAgent: {Seconds: 7200, Starts: 1}}
+		case 14:
+			f.pulls[i].Parts = map[string]store.StatsPart{stats.PartMerge: {Seconds: 1800, Starts: 1}}
+		}
+	}
+	body := statsReport(t, f, true, 7)
+	_, body, _ = strings.Cut(body, "Slowest pull requests")
+	inBodyOrder(t, "Slowest pull requests"+body, "Slowest pull requests", ">#12</a>", "2.0 h", "Waiting for the reviewer agent 2.0 h",
+		">#10</a>", "builder-a", "Agent working 30 min · Waiting for the reviewer agent 30 min",
+		">#14</a>", "Approved, waiting to be merged 30 min", ">#30</a>", "Every pull request's parts are in the download.")
+	if strings.Contains(body, ">#16</a>") || strings.Contains(body, ">#31</a>") {
+		t.Errorf("a pull request without time or an open one is listed:\n%s", body)
+	}
+}
+
+// With the check off, wait times after opening aren't known: the Report
+// says so with a link to Setup, shows the "Not known" line, and leaves out
+// the suggestions that need the check (rules 2 to 7).
+func TestReportNoCheck(t *testing.T) {
+	t.Parallel()
+
+	f := twoReposTwoDays()
+	f.days[0].Parts[stats.PartReviewAgent] = store.StatsDayPart{Seconds: 20000, Starts: 5, Longest: 9000}
+	f.days[0].Parts[stats.PartUnknown] = store.StatsDayPart{Seconds: 55440, Starts: 1}
+	on := statsReport(t, f, true, 7)
+	if !strings.Contains(on, "Reviews wait") {
+		t.Fatalf("with the check on, the reviewer's wait is suggested:\n%s", on)
+	}
+	body := statsReport(t, f, false, 7)
+	for _, want := range []string{"Wait times after a pull request opens need Mergepace's check.", `>Turn it on in Setup</a>`,
+		"Not known: 15.4 h after pull requests opened (Mergepace's check isn't running here). Not counted as waiting.", "broke the tests on main"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Reviews wait") {
+		t.Errorf("the check is off, and rule 2 is shown:\n%s", body)
+	}
+	if strings.Contains(on, "Turn it on in Setup") {
+		t.Error("the check is on and Setup is offered")
+	}
+}
+
+// The states around the numbers: nothing stored yet, few days, nothing to
+// suggest, no database and a database that can't be read.
+func TestReportStatsStates(t *testing.T) {
+	t.Parallel()
+
+	merged := func(n int) []store.StatsPull {
+		var out []store.StatsPull
+		for i := range n {
+			opened := statsNow.Add(-time.Duration(30+i) * time.Hour)
+			out = append(out, store.StatsPull{Repo: "acme/app", PR: 10 + i, Opened: opened, Ended: opened.Add(time.Hour), Outcome: stats.OutcomeMerged})
+		}
+		return out
+	}
+	t.Run("no data yet", func(t *testing.T) {
+		t.Parallel()
+		body := statsReport(t, newFakeStats(), true, 7)
+		for _, want := range []string{"Not enough yet: suggestions need at least 5 pull requests from agents in a repository. So far: 0.",
+			"Wait times start counting now. The first numbers show within 15 minutes of the first pull request from an agent; until then, the numbers above come from GitHub's history.",
+			"Counting starts now: runs that did nothing, tasks given back, pull requests redone and merges that broke main show here from tomorrow."} {
+			if !strings.Contains(body, want) {
+				t.Errorf("no %q in:\n%s", want, body)
+			}
+		}
+		if strings.Contains(body, "Waiting in all") || strings.Contains(body, "Runs that did nothing:") {
+			t.Errorf("numbers without data:\n%s", body)
+		}
+	})
+	t.Run("few days", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeStats()
+		f.pulls = merged(3)
+		f.days = []store.StatsDay{{Repo: "acme/app", Day: day(12), ComputedAt: statsNow, Parts: map[string]store.StatsDayPart{stats.PartMerge: {Seconds: 600, Starts: 1}}}}
+		body := statsReport(t, f, true, 7)
+		for _, want := range []string{"Counting since Thu 12 Nov, so the 7 days show only 2. Only 3 pull requests from agents so far; the numbers get more useful with more.",
+			"Not enough yet: suggestions need at least 5 pull requests from agents in a repository. So far: 3.",
+			"Waiting in all: 10 min.", "Approved, waiting to be merged"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("no %q in:\n%s", want, body)
+			}
+		}
+	})
+	t.Run("nothing to suggest", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeStats()
+		f.pulls = merged(5)
+		body := statsReport(t, f, true, 7)
+		if !strings.Contains(body, "Nothing to change right now. Mergepace checks again every 15 minutes.") || strings.Contains(body, "Why this?") {
+			t.Errorf("nothing to suggest:\n%s", body)
+		}
+	})
+	t.Run("no database", func(t *testing.T) {
+		t.Parallel()
+		body := statsReport(t, nil, true, 7)
+		for _, want := range []string{"Wait times and suggestions need a database", "Whoever runs this server sets DATABASE_URL.", "https://docs.example/hosting.md"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("no %q in:\n%s", want, body)
+			}
+		}
+		for _, no := range []string{"What to change", "Where the time went", "Wasted work"} {
+			if strings.Contains(body, no) {
+				t.Errorf("without a database the page has %q", no)
+			}
+		}
+		if !strings.Contains(body, `data-fold="tests-on-main"`) {
+			t.Error("the replay's sections go on without a database")
+		}
+	})
+	t.Run("database can't be read", func(t *testing.T) {
+		t.Parallel()
+		body := statsReport(t, unreachable(), true, 7)
+		if !strings.Contains(body, msgStatsFailed) || strings.Contains(body, "What to change") || !strings.Contains(body, `data-fold="tests-on-main"`) {
+			t.Errorf("not reachable:\n%s", body)
+		}
+	})
+}
+
+// The stats follow the period picker.
+func TestReportStatsFollowThePeriod(t *testing.T) {
+	t.Parallel()
+
+	f := twoReposTwoDays()
+	f.days = append(f.days, store.StatsDay{Repo: "acme/app", Day: day(5), Parts: map[string]store.StatsDayPart{stats.PartHeld: {Seconds: 5400, Starts: 3}}})
+	if body := statsReport(t, f, true, 7); strings.Contains(body, "Held by the rules") {
+		t.Errorf("7 days (from 7 Nov) show 5 Nov:\n%s", body)
+	}
+	if body := statsReport(t, f, true, 14); !strings.Contains(body, "Held by the rules") {
+		t.Errorf("14 days leave out 5 Nov:\n%s", body)
+	}
+}
+
+// Lost days read as one line, as a range when they follow each other.
+func TestReportLostLines(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		days []string
+		want string
+	}{
+		"one":        {[]string{"2026-11-15"}, "Some events from Sun 15 Nov were lost, so that day's numbers may be low."},
+		"three":      {[]string{"2026-11-16", "2026-11-15", "2026-11-17"}, "Some events from 15–17 Nov were lost, so those days' numbers may be low."},
+		"apart":      {[]string{"2026-11-15", "2026-11-20"}, "Some events from 15 Nov, 20 Nov were lost, so those days' numbers may be low."},
+		"two months": {[]string{"2026-10-31", "2026-11-01"}, "Some events from 31 Oct–1 Nov were lost, so those days' numbers may be low."},
+	} {
+		if got := reportLostLines(c.days); len(got) != 1 || got[0] != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if got := reportLostLines(nil); len(got) != 0 {
+		t.Errorf("no days: %q", got)
+	}
+}
+
+// The day-by-day strip of tests on main takes a day with stored numbers
+// from them (the main-red time other screens show), and a day without
+// from the code host's failing runs; without a database it keeps the runs.
+func TestReportStripFromStoredNumbers(t *testing.T) {
+	t.Parallel()
+
+	from := day(10)
+	rep := &replay.Report{DefaultBranch: "main", From: from, To: from.Add(3 * 24 * time.Hour),
+		// The runs say 10 and 11 Nov failed, 12 Nov passed.
+		RedMain: []replay.Window{{Workflow: "tests", From: from.Add(2 * time.Hour), To: from.Add(30 * time.Hour)}}}
+	strip := func(f *fakeStats) string {
+		base, app := reportSite(t, readyJob(rep))
+		app.Now = func() time.Time { return statsNow }
+		if f != nil {
+			app.Usage = f
+		}
+		_, body := get(t, noFollow(), base+"/r/acme/app/report")
+		i := strings.Index(body, `<div class="daystrip" aria-hidden="true">`)
+		if i < 0 {
+			t.Fatalf("no strip in:\n%s", body)
+		}
+		j := strings.Index(body[i:], "</div>")
+		return body[i : i+j]
+	}
+	cell := `<span class="ok"></span>`
+	red := `<span class="red"></span>`
+
+	f := newFakeStats()
+	f.days = []store.StatsDay{
+		// Stored: 11 Nov passed, 12 Nov failed; 10 Nov has no stored day.
+		{Repo: "acme/app", Day: day(11)},
+		{Repo: "acme/app", Day: day(12), MainRedSeconds: 1800},
+		// An agent's own row isn't the repository's.
+		{Repo: "acme/app", Day: day(11), Agent: "builder-a", MainRedSeconds: 99999},
+	}
+	if got, want := strip(f), `<div class="daystrip" aria-hidden="true">`+red+cell+red; got != want {
+		t.Errorf("stored days:\n got %s\nwant %s", got, want)
+	}
+	if got, want := strip(nil), `<div class="daystrip" aria-hidden="true">`+red+red+cell; got != want {
+		t.Errorf("no database:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Each measure shows one number on the Report, from one function, named
+// with its days (#3221): the tiles agree with This week vs last week,
+// Wasted work and the Agents table, never with the code host's other
+// counts (all merges, all cancelled runs).
+func TestReportShowsEachMeasureOnce(t *testing.T) {
+	t.Parallel()
+	f := twoReposTwoDays()
+	f.days = append(f.days, store.StatsDay{Repo: "acme/app", Day: day(12), Agent: "builder-a", Runs: 4, RunsIdle: 1, RunsSilent: 2})
+	// GitHub's read covers its own days, 6 Nov 15:00 to 13 Nov 15:00: the
+	// tile counted from it names those, not the stored numbers' (#3266).
+	j := readyJob(&replay.Report{DefaultBranch: "main", From: statsNow.AddDate(0, 0, -7), To: statsNow,
+		PullsMerged: 603, MergeHoursMedian: 99, MergeHoursP90: 98, Runs: 200, RunsCancelled: 109, CancelledMinutes: 33, SameFileTimes: 12})
+	base, app := reportSite(t, j)
+	app.Now = func() time.Time { return statsNow }
+	app.Usage = f
+	_, raw := get(t, noFollow(), base+"/r/acme/app/report?days=7")
+	body := html.UnescapeString(raw)
+	for _, want := range []string{
+		// Merged: the agents' pull requests of 7-13 Nov, "may be low" on
+		// the tile and in the week's row alike (12 Nov lost events).
+		`<span class="lbl">Merged</span><span class="num">4</span><span class="sub">Pull requests from agents, 7–13 Nov (may be low)</span>`,
+		// Test runs stopped by a newer push: the tile and Wasted work.
+		`<span class="lbl">Test runs cancelled</span><span class="num">1</span><span class="sub">Stopped by a newer push, 7–13 Nov; the tests had run up to 4 minutes</span>`,
+		"Test runs stopped by a newer push: 1; the tests had run up to 4 minutes.",
+		// Runs that did nothing: Wasted work, the week's row and the Agents table.
+		"Runs that did nothing: 3 of 4.",
+		"<td><strong>3 of 4</strong></td>",
+		// Time to merge: the same 4 pull requests as Merged, as the week's
+		// row says it (#3266), not GitHub's all pull requests.
+		`<span class="lbl">Typical time to merge</span><span class="num">60 min</span><span class="sub">1 in 10 took over 60 min; pull requests from agents, 7–13 Nov (may be low)</span>`,
+		// The same file: the fold's one count, and no "never" sentence
+		// beside it.
+		`data-fold="files-changed-together"`, `<span class="hint">12</span>`,
+		"No single file stood out",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %q in:\n%s", want, body)
+		}
+	}
+	for _, no := range []string{">603<", ">109<", ">99 h<", ">98 h<", "of CI runs cancelled", "No file was changed by several pull requests"} {
+		if strings.Contains(body, no) {
+			t.Errorf("the Report shows %q, a second number for the same measure", no)
+		}
+	}
+	// No pull request changed the same file: then, and only then, the
+	// sentence says so.
+	j0 := readyJob(&replay.Report{DefaultBranch: "main"})
+	base0, app0 := reportSite(t, j0)
+	app0.Now = func() time.Time { return statsNow }
+	app0.Usage = twoReposTwoDays()
+	_, raw0 := get(t, noFollow(), base0+"/r/acme/app/report?days=7")
+	if !strings.Contains(raw0, "No file was changed by several pull requests at the same time.") || strings.Contains(raw0, "No single file stood out") {
+		t.Errorf("count 0: want only the empty sentence:\n%s", raw0)
+	}
+}
+
+func TestPeriodWords(t *testing.T) {
+	t.Parallel()
+	d := func(m time.Month, n int) time.Time { return time.Date(2026, m, n, 0, 0, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		from, to time.Time
+		want     string
+	}{
+		{d(11, 7), d(11, 13), "7–13 Nov"},
+		{d(10, 31), d(11, 6), "31 Oct–6 Nov"},
+		{d(11, 13), d(11, 13), "13 Nov"},
+	} {
+		if got := periodWords(c.from, c.to); got != c.want {
+			t.Errorf("periodWords(%s, %s) = %q, want %q", c.from, c.to, got, c.want)
+		}
+	}
+}
+
+// The Overview's "This week: N merged" is the Report's Merged tile at 7
+// days (#3266): mergedIn's count once anything is stored, never GitHub's
+// count of all pull requests beside it; GitHub's only while nothing is
+// counted, as the tile then shows it.
+func TestWeekMergedIsTheReportsTile(t *testing.T) {
+	t.Parallel()
+	merged := func(app *Server) string {
+		t.Helper()
+		for _, tl := range app.weekFor(context.Background(), "acme/app").Tiles {
+			if tl.Label == "pull requests merged" {
+				return tl.Num
+			}
+		}
+		t.Fatal("no merged tile")
+		return ""
+	}
+	tile := func(base string) string {
+		t.Helper()
+		_, raw := get(t, noFollow(), base+"/r/acme/app/report?days=7")
+		_, rest, ok := strings.Cut(html.UnescapeString(raw), `<span class="lbl">Merged</span><span class="num">`)
+		if !ok {
+			t.Fatalf("no Merged tile in:\n%s", raw)
+		}
+		n, _, _ := strings.Cut(rest, "</span>")
+		return n
+	}
+	rep := func() *replay.Report {
+		return &replay.Report{DefaultBranch: "main", From: statsNow.AddDate(0, 0, -7), To: statsNow, PullsMerged: 603}
+	}
+
+	base, app := reportSite(t, readyJob(rep()))
+	app.Now = func() time.Time { return statsNow }
+	app.Usage = twoReposTwoDays()
+	if w, r := merged(app), tile(base); w != "4" || w != r {
+		t.Errorf("stored numbers: This week %q, the Report's tile %q; want both 4", w, r)
+	}
+
+	// Stored rows, none of them a merge: 0, not GitHub's 603.
+	f := newFakeStats()
+	f.days = []store.StatsDay{{Repo: "acme/app", Day: day(12), TasksTaken: 1}}
+	base0, app0 := reportSite(t, readyJob(rep()))
+	app0.Now = func() time.Time { return statsNow }
+	app0.Usage = f
+	if w, r := merged(app0), tile(base0); w != "0" || w != r {
+		t.Errorf("nothing merged: This week %q, the Report's tile %q; want both 0", w, r)
+	}
+
+	// Nothing counted yet: GitHub's count, on both.
+	baseG, appG := reportSite(t, readyJob(rep()))
+	appG.Now = func() time.Time { return statsNow }
+	if w, r := merged(appG), tile(baseG); w != "603" || w != r {
+		t.Errorf("nothing counted: This week %q, the Report's tile %q; want both 603", w, r)
+	}
+}
+
+func TestReportDroppedLine(t *testing.T) {
+	t.Parallel()
+	if got := reportDroppedLine(0); got != "" {
+		t.Errorf("none dropped: %q", got)
+	}
+	if got := reportDroppedLine(1); !strings.HasPrefix(got, "1 event was dropped") {
+		t.Errorf("one: %q", got)
+	}
+	if got := reportDroppedLine(1200); !strings.HasPrefix(got, "1,200 events were dropped") {
+		t.Errorf("many: %q", got)
+	}
+}
+
+// The one-line card names the period picked: "This week" only for 7 days.
+func TestReportLineTitleFollowsPeriod(t *testing.T) {
+	t.Parallel()
+
+	for days, want := range map[int]string{7: "This week in one line", 3: "Last 3 days in one line", 14: "Last 14 days in one line", 30: "Last 30 days in one line"} {
+		base, app := reportSite(t, func() *job { j := readyJob(&replay.Report{DefaultBranch: "main"}); j.Days = days; return j }())
+		app.Now = func() time.Time { return statsNow }
+		_, page := get(t, noFollow(), fmt.Sprintf("%s/r/acme/app/report?days=%d", base, days))
+		if !strings.Contains(page, `<h3 id="report-line-title">`+want+`</h3>`) {
+			t.Errorf("%d days: no heading %q in:\n%s", days, want, page)
+		}
+		if days != 7 && strings.Contains(page, "This week in one line") {
+			t.Errorf("%d days: still says this week", days)
+		}
+	}
+}
+
+// The Flaky tests and Usage folds carry their number beside the name, so
+// nobody has to open them to see if anything is there.
+func TestReportFoldsCarryTheirNumber(t *testing.T) {
+	t.Parallel()
+
+	body := reportWithFlaky(t,
+		flakyEvent(20*time.Hour, 4, "bbbbbbbbbbbb", "test", "TestSlow"),
+		flakyEvent(2*time.Hour, 6, "dddddddddddd", "lint"),
+	)
+	if !strings.Contains(body, `<span id="flaky">Flaky tests</span> <span class="hint">2 flaky tests</span>`) {
+		t.Errorf("flaky summary has no count:\n%s", body)
+	}
+
+	body = preventedReport(t, &fakePrevented{fakeReportUsage: usageRows()})
+	if !strings.Contains(body, `<span id="usage-title">Usage</span> <span class="hint">about `) || !strings.Contains(body, ` tokens</span></summary>`) {
+		t.Errorf("usage summary has no total:\n%s", body)
+	}
+}
+
+// "Mergepace fixed by itself" counts each self-heal of the period by kind
+// (#3952), even where Usage is hidden, and leaves out those before it.
+func TestReportCountsSelfHeals(t *testing.T) {
+	t.Parallel()
+	body := preventedReport(t, &fakePrevented{fakeReportUsage: usageRows(), evs: []stats.Event{
+		preventedEvent(time.Hour, events.WatchdogHealed, "", "idle_team"),
+		preventedEvent(2*time.Hour, events.WatchdogHealed, "", "idle_team"),
+		preventedEvent(3*time.Hour, events.WatchdogHealed, "", "merge_stop_stale"),
+		preventedEvent(30*24*time.Hour, events.WatchdogHealed, "", "approved_not_merged"), // outside the period
+	}})
+	for _, want := range []string{"Mergepace fixed by itself", "3 this week", "2 × agent started because tasks were ready", "1 merge stop ended after main was green again"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "merge checked again") {
+		t.Errorf("a self-heal outside the period is counted:\n%s", body)
+	}
+}
+
+func TestSelfHealedOfNothingAndUnknown(t *testing.T) {
+	t.Parallel()
+	if v := selfHealedOf(nil, 7); v.Total != 0 || v.Hint != "none this week" || len(v.Lines) != 0 {
+		t.Fatalf("nothing: %+v", v)
+	}
+	v := selfHealedOf(map[string]int{"new_rule": 1, "idle_team": 1}, 30)
+	if v.Hint != "2 in the last 30 days" || len(v.Lines) != 2 || !strings.HasPrefix(v.Lines[1], "1 new rule") {
+		t.Fatalf("unknown kind last: %+v", v)
+	}
+}

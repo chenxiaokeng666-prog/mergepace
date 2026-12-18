@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: menus</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <button type="button" aria-haspopup="menu" aria-expanded="true" aria-controls="repo-menu" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font: inherit; font-size: 14px; min-height: 44px; padding: 0 12px; border: 2px solid #1F6F5C; border-radius: 8px; background: #E6F2EE; color: #1D1D1B">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+    <div style="flex: 1"></div>
+    <button type="button" aria-haspopup="menu" aria-expanded="true" aria-controls="account-menu" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 2px solid #1F6F5C; background: #E6F2EE; font: inherit; font-size: 14px; font-weight: 600; color: #1D1D1B">S</button>
+  </header>
+  <main style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 24px; padding: 0 24px 48px">
+    <div id="repo-menu" style="width: 100%; max-width: 380px; margin-top: 6px; background: #FFFFFF; border: 1px solid #8A8883; border-radius: 12px; padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.08)">
+      <label style="display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600">Find a repository, project or organization
+        <input type="search" placeholder="Type a name, or owner/name" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px"></label>
+      <!-- Amended 2026-11-01: the switcher lists organizations and their projects, not only repositories (docs/design/projects, "Getting around"). Each organization is a group; its projects follow it, each with its repositories under it; "Not in a project" comes last in each organization. A search match keeps its organization and project above it. -->
+      <ul role="menu" aria-label="Organizations, projects and repositories" style="list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column">
+        <li role="none"><a role="menuitem" href="Levels.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1; font-size: 14px; font-weight: 700">Organization mergepace</span><span style="font-size: 13px; color: #8A5A00">1 to do</span></a></li>
+        <li role="none" style="padding: 6px 10px 2px 22px; font-size: 13px; color: #5F5E5A">Not in a project</li>
+        <li role="none"><a role="menuitem" href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 10px 0 22px; border-radius: 8px; background: #E6F2EE; color: #1D1D1B; text-decoration: none"><span style="flex: 1; font-weight: 600">✓ mergepace/mergepace</span><span style="font-size: 13px; color: #8A5A00">1 to do</span></a></li>
+        <li role="none"><a role="menuitem" href="Levels.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px; margin-top: 6px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1; font-size: 14px; font-weight: 700">Organization fabrikam</span><span style="font-size: 13px; color: #8C1D18">Tests failing</span></a></li>
+        <li role="none"><a role="menuitem" href="Levels.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px 0 22px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1; font-weight: 600">Project Client X</span><span style="font-size: 13px; color: #8C1D18">Tests failing</span></a></li>
+        <li role="none"><a role="menuitem" href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 10px 0 34px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1">[org]/[repo-a]</span><span style="font-size: 13px; color: #8C1D18">Tests failing</span></a></li>
+        <li role="none"><a role="menuitem" href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 10px 0 34px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1">[org]/[repo-b]</span><span style="font-size: 13px; color: #1F6F5C">All good</span></a></li>
+        <li role="none"><a role="menuitem" href="Levels.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 10px 0 22px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1; font-weight: 600">Project Mobile app</span><span style="font-size: 13px; color: #1F6F5C">All good</span></a></li>
+        <li role="none"><a role="menuitem" href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 10px 0 34px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1">[org]/[repo-d]</span><span style="font-size: 13px; color: #1F6F5C">All good</span></a></li>
+        <li role="none" style="padding: 6px 10px 2px 22px; font-size: 13px; color: #5F5E5A">Not in a project</li>
+        <li role="none"><a role="menuitem" href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 10px 0 34px; border-radius: 8px; color: #1D1D1B; text-decoration: none"><span style="flex: 1">[org]/[repo-c]</span><span style="font-size: 13px; color: #8A5A00">1 to do</span></a></li>
+        <li role="none"><button type="button" role="menuitem" style="width: 100%; text-align: left; font: inherit; font-size: 14px; min-height: 44px; padding: 0 10px 0 34px; border: 0; background: none; color: #1F6F5C">Show all 12 repositories not in a project</button></li>
+      </ul>
+      <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #EFEDE8; display: flex; flex-direction: column">
+        <a href="Org.dc.html" style="display: flex; align-items: center; min-height: 44px; padding: 0 10px; font-size: 15px">All repositories (Mergepace’s home page)</a>
+        <a href="https://github.com/apps/mergepace/installations/new" style="display: flex; align-items: center; min-height: 44px; padding: 0 10px; font-size: 15px">+ Add a repository on GitHub ↗</a>
+      </div>
+      <p style="margin: 8px 10px 0; font-size: 13px; color: #5F5E5A">Not in the list? Mergepace isn't installed on it, or your GitHub account can't see it.</p>
+    </div>
+    <div id="account-menu" style="width: 100%; max-width: 280px; margin-top: 6px; margin-left: auto; background: #FFFFFF; border: 1px solid #8A8883; border-radius: 12px; padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.08)">
+      <div style="padding: 4px 10px 10px; border-bottom: 1px solid #EFEDE8"><div style="font-size: 15px; font-weight: 600">{{who}}</div><div style="font-size: 13px; color: #5F5E5A">{{how}}</div></div>
+      <ul role="menu" aria-label="Account" style="list-style: none; margin: 8px 0 0; padding: 0">
+        <li role="none"><a role="menuitem" href="https://github.com/settings/installations" style="display: flex; align-items: center; min-height: 44px; padding: 0 10px; font-size: 15px; color: #1D1D1B; text-decoration: none">GitHub app settings ↗</a></li>
+        <li role="none"><a role="menuitem" href="https://github.com/mergepace/mergepace#readme" style="display: flex; align-items: center; min-height: 44px; padding: 0 10px; font-size: 15px; color: #1D1D1B; text-decoration: none">Help ↗</a></li>
+        <li role="none"><form action="SignIn.dc.html" method="post" style="margin: 0"><button type="submit" role="menuitem" style="width: 100%; text-align: left; font: inherit; font-size: 15px; min-height: 44px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">Sign out</button></form></li>
+      </ul>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"signIn":{"editor":"enum","options":["github","password"],"default":"github","section":"Example state"},"$preview":{"width":1280,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const pw = (this.props.signIn ?? 'github') === 'password';
+    return { who: pw ? 'Signed in' : 'octo-owner', how: pw ? 'With this server\u2019s password' : 'Signed in with GitHub' };
+  }
+}
+</script>
+</body>
+</html>

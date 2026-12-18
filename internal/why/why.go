@@ -1,0 +1,273 @@
+// Package why turns the events about one pull request or one task into a
+// timeline in plain words: what Mergepace decided and the reason, oldest
+// first (trust design, section 6, "Who did what, and why"). It does no I/O:
+// the caller hands it events it has already read.
+//
+// Every line is built from an event's kind and the facts in its detail,
+// never from outside text, and never shows a kind or code as it is stored.
+// A kind it doesn't know is left out.
+package why
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+)
+
+// MaxLines is the most lines a timeline has, the note about older ones
+// included.
+const MaxLines = 500
+
+// Line is one step of a timeline.
+type Line struct {
+	// At is when it happened; for a collapsed line, the first time.
+	At time.Time
+	// Until is the last time of a collapsed line (the same verdict seen
+	// again and again); the zero time for a line that happened once.
+	Until time.Time
+	// Title is a few words: what happened.
+	Title string
+	// Reason is one sentence in plain words: why.
+	Reason string
+}
+
+// ForPR is the timeline of pull request pr, from the events about it.
+func ForPR(evs []events.Event, pr int) []Line {
+	if pr <= 0 {
+		return nil
+	}
+	return build(evs, func(e events.Event) bool {
+		if e.Kind == events.PRReverts {
+			return e.PR == pr || e.Detail == strconv.Itoa(pr)
+		}
+		return e.PR == pr
+	}, pr)
+}
+
+// ForTask is the timeline of task (its ref, such as "#41"), from the events
+// about it.
+func ForTask(evs []events.Event, task string) []Line {
+	if task == "" {
+		return nil
+	}
+	return build(evs, func(e events.Event) bool { return e.Task == task }, 0)
+}
+
+func build(evs []events.Event, about func(events.Event) bool, pr int) []Line {
+	var picked []events.Event
+	for _, e := range evs {
+		if about(e) {
+			picked = append(picked, e)
+		}
+	}
+	sort.SliceStable(picked, func(i, j int) bool { return picked[i].At.Before(picked[j].At) })
+	var out []Line
+	for _, e := range picked {
+		l, ok := word(e, pr)
+		if !ok {
+			continue
+		}
+		l.At = e.At
+		if n := len(out); n > 0 && out[n-1].Title == l.Title && out[n-1].Reason == l.Reason {
+			out[n-1].Until = e.At
+			continue
+		}
+		out = append(out, l)
+	}
+	if len(out) > MaxLines {
+		left := len(out) - (MaxLines - 1)
+		first := Line{
+			At:     out[left].At,
+			Title:  "Older steps left out",
+			Reason: fmt.Sprintf("%d older steps are not shown.", left),
+		}
+		out = append([]Line{first}, out[left:]...)
+	}
+	return out
+}
+
+// word words one event; false when it isn't part of a timeline.
+func word(e events.Event, pr int) (Line, bool) {
+	who := name(e.Agent)
+	field := func(i int) string {
+		f := strings.Fields(e.Detail)
+		if i < len(f) {
+			return f[i]
+		}
+		return ""
+	}
+	l := func(title, reason string) (Line, bool) {
+		return Line{Title: clean(title), Reason: clean(reason)}, true
+	}
+	switch e.Kind {
+	case events.ClaimGranted:
+		return l("Claimed by "+who, "Mergepace gave this to "+who+" because its files were free.")
+	case events.ClaimPathsAdded:
+		return l("More files added", who+" asked for more files and none of them were in use.")
+	case events.ClaimReleased:
+		if e.Detail == "start_silent" {
+			return l("Given back", "The agent that was started did not answer, so Mergepace freed it for another.")
+		}
+		return l("Given back", who+" gave it back, so another agent can take it.")
+	case events.ClaimExpired:
+		return l("Claim ran out", "Nobody renewed it in time, so it went back to the list.")
+	case events.ClaimDone:
+		return l("Done", "Its pull request was merged or its task was finished.")
+	case events.PROpened:
+		return l("Pull request opened", "A pull request was opened for this work.")
+	case events.PRReopened:
+		return l("Pull request reopened", "It was opened again after being closed.")
+	case events.PRClosed:
+		return l("Closed without merging", "It was closed and nothing was merged.")
+	case events.PRPushed:
+		return l("New commit", "The branch changed, so earlier checks and reviews are about an older commit.")
+	case events.Review:
+		if field(0) == "approved" {
+			return l("Review: approved", "A reviewer approved this commit.")
+		}
+		return l("Review: changes asked", "A reviewer asked for changes before it can merge.")
+	case events.Approved:
+		return l("Approval counted", who+" approved this commit through Mergepace, and the merge rules count it.")
+	case events.ApproveRefused:
+		if strings.HasPrefix(e.Detail, "base ") {
+			return l("Approval did not count", "The base branch changed after the review began, so the reviewer was asked to look again.")
+		}
+		return l("Approval did not count", who+"'s account has claimed tasks here, so its approval can't count as a review.")
+	case events.ReviewHandedOut:
+		return l("Handed to a reviewer", "Mergepace gave this commit to one reviewer so it is read once.")
+	case events.ReviewHandoutEnded:
+		return l("Review hand-out ended", "The reviewer's run ended or could not start, so another can be chosen.")
+	case events.MergeCheck:
+		switch e.Detail {
+		case "success":
+			return l("Allowed to merge", "The merge rules are met.")
+		case "failure":
+			return l("Blocked", "A merge rule is not met yet.")
+		case "in_progress":
+			return l("Waiting", "CI is running or a review is still needed.")
+		}
+	case events.CanMerge:
+		if field(0) == "yes" {
+			return l("Allowed to merge", "An agent asked and the merge rules are met.")
+		}
+		if field(0) == "not_yet" {
+			return l("Blocked", "An agent asked and the merge rules are not met yet.")
+		}
+	case events.CIPassed:
+		return l("Tests passed", "CI finished and every test passed.")
+	case events.CIFailed:
+		return l("Tests failed", "CI finished and a test failed.")
+	case events.TestsCancelled:
+		return l("Tests stopped", "A test run was stopped without a result, so it needs to run again.")
+	case events.MergeFailed:
+		return l("Merge refused", "Mergepace tried to merge and the git host said no.")
+	case events.BranchUpdated:
+		return l("Branch brought up to date", "Only the base branch had moved, so Mergepace merged it in.")
+	case events.PRRerunAfterMain:
+		return l("Tests run again", "The tests failed while main was broken, so Mergepace updated the branch to run them again.")
+	case events.MergeRecorded:
+		m := events.ParseMerge(e.Detail)
+		return l("Merged", mergeReason(m))
+	case events.PRMerged:
+		return l("Merged", "The pull request was merged.")
+	case events.PRReverts:
+		if pr != 0 && e.PR == pr {
+			return l("Undoes #"+e.Detail, "This pull request reverts #"+e.Detail+".")
+		}
+		if pr != 0 {
+			return l("Undone", "Pull request #"+strconv.Itoa(e.PR)+" reverts this merge.")
+		}
+	case events.StartHeld:
+		return l("No agent started", startHeld(e.Detail))
+	case events.TaskHeld:
+		return l("Held back", taskHeld(e.Detail))
+	case events.TaskAccepted:
+		return l("Accepted by "+who, who+" accepted its text after it was edited, so Mergepace hands it out again.")
+	}
+	return Line{}, false
+}
+
+func mergeReason(m events.Merge) string {
+	by := "Merged"
+	switch m.By {
+	case events.MergedByMergepace():
+		by = "Mergepace merged it"
+	case events.MergedByAgent():
+		by = "An agent merged it"
+	case events.MergedByPerson():
+		by = "A person merged it"
+	}
+	s := by
+	if m.Rule != "" {
+		s += " under the rule \"" + m.Rule + "\""
+	}
+	switch {
+	case !m.ApprovalsKnown:
+	case len(m.Approvals) == 0 && m.MoreApprovals == 0:
+		s += ", with no approvals counted"
+	default:
+		names := make([]string, 0, len(m.Approvals))
+		for _, a := range m.Approvals {
+			names = append(names, name(a))
+		}
+		s += ", with approvals from " + strings.Join(names, ", ")
+		if m.MoreApprovals > 0 {
+			s += fmt.Sprintf(" and %d more", m.MoreApprovals)
+		}
+	}
+	return s + "."
+}
+
+func startHeld(code string) string {
+	switch code {
+	case "budget":
+		return "The usage budget is used up."
+	case "hourly_limit":
+		return "The most starts for this hour were reached."
+	case "paused":
+		return "Starts are paused."
+	case "main_broken":
+		return "Tests are failing on the main branch, so fixing it comes first."
+	case "no_launcher":
+		return "No way to start an agent is set up."
+	}
+	return "Mergepace held the start back."
+}
+
+func taskHeld(detail string) string {
+	kind, blocker, _ := strings.Cut(detail, " ")
+	blocker = strings.TrimSpace(blocker)
+	switch kind {
+	case "files":
+		if blocker != "" {
+			return "Its files are in use by " + blocker + "."
+		}
+		return "Its files are in use."
+	case "after":
+		if blocker != "" {
+			return "It waits for " + blocker + " to merge first."
+		}
+		return "It waits for another task to merge first."
+	}
+	return "Mergepace held it back for now."
+}
+
+// name is an agent or account name made safe to show: no underscores, so a
+// stored word can't show through, and no longer than a name needs to be.
+func name(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "an agent"
+	}
+	if r := []rune(s); len(r) > 60 {
+		s = string(r[:60])
+	}
+	return s
+}
+
+// clean keeps stored words (those with an underscore) out of the lines.
+func clean(s string) string { return strings.ReplaceAll(s, "_", "-") }

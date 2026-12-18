@@ -1,0 +1,443 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/orgs"
+)
+
+// testGrant is an account grant of role at the organization org, made to
+// the code host account uid (account ID account).
+func testGrant(org string, account int64, uid, role string, at time.Time) Grant {
+	return Grant{Level: levels.Org, LevelID: org, GranteeKind: GranteeAccount, Grantee: fmt.Sprint(account),
+		CodeHost: "github.com", CodeHostUserID: uid, Role: role,
+		By: Who{ID: "1", Login: "owner"}, At: at}
+}
+
+// A grant is added, its role changed (one per grantee and level, the new
+// role replacing the old), listed for its level and for its account, and
+// removed; each write returns what the audit needs (#4361).
+func TestGrantsAddChangeRemoveList(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	org := OrgKey("github.com", "100")
+
+	g := testGrant(org, 7, "4242", GrantMember, t0)
+	ch, err := db.AddGrant(ctx, g, GrantOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := GrantChange{By: g.By, Level: levels.Org, LevelID: org, GranteeKind: GranteeAccount, Grantee: "7",
+		CodeHost: "github.com", CodeHostUserID: "4242", NewRole: GrantMember, At: t0}
+	if ch != want {
+		t.Fatalf("add: %+v, want %+v", ch, want)
+	}
+
+	// A new role replaces the old one: still one grant, the old role in
+	// the change.
+	g2 := g
+	g2.Role, g2.By, g2.At = GrantAdmin, Who{ID: "2", Login: "other"}, t0.Add(time.Hour)
+	ch, err = db.AddGrant(ctx, g2, GrantOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.OldRole != GrantMember || ch.NewRole != GrantAdmin || ch.By != g2.By {
+		t.Fatalf("change role: %+v", ch)
+	}
+	// A role change passed other identifiers: the row keeps its own, and
+	// the change reports those stored (#4372).
+	g3 := g2
+	g3.Role, g3.CodeHost, g3.CodeHostUserID = GrantOwner, "gitlab.example", "9999"
+	ch, err = db.AddGrant(ctx, g3, GrantOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch.CodeHost != "github.com" || ch.CodeHostUserID != "4242" || ch.OldRole != GrantAdmin || ch.NewRole != GrantOwner {
+		t.Fatalf("change with other identifiers: %+v, want the stored github.com 4242", ch)
+	}
+	if ch, err = db.AddGrant(ctx, g2, GrantOwner); err != nil || ch.OldRole != GrantOwner || ch.NewRole != GrantAdmin {
+		t.Fatalf("back to admin: %+v %v", ch, err)
+	}
+	list, err := db.LevelGrants(ctx, levels.Org, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Role != GrantAdmin || list[0].By != g2.By || !list[0].At.Equal(g2.At) ||
+		list[0].CodeHostUserID != "4242" || list[0].CodeHost != "github.com" {
+		t.Fatalf("level grants after the change: %+v", list)
+	}
+	// The same role again changes nothing.
+	ch, err = db.AddGrant(ctx, g2, GrantOwner)
+	if err != nil || ch.OldRole != GrantAdmin || ch.NewRole != GrantAdmin {
+		t.Fatalf("same role again: %+v %v", ch, err)
+	}
+
+	// Another level and another account, for the lists.
+	proj := "p-1"
+	pg := g
+	pg.Level, pg.LevelID, pg.Role = levels.Project, proj, GrantViewer
+	if _, err := db.AddGrant(ctx, pg, GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(org, 8, "5000", GrantOwner, t0), GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	group := Grant{Level: levels.Org, LevelID: org, GranteeKind: GranteeGroup, Grantee: "g-team",
+		ProviderConfig: "entra", Tenant: "t1", Role: GrantMember, By: g.By, At: t0}
+	if _, err := db.AddGrant(ctx, group, GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	// A group's role change reports its stored provider and tenant too.
+	group2 := group
+	group2.Role, group2.ProviderConfig, group2.Tenant = GrantAdmin, "okta", "t2"
+	if ch, err := db.AddGrant(ctx, group2, GrantOwner); err != nil || ch.ProviderConfig != "entra" || ch.Tenant != "t1" {
+		t.Fatalf("group change with another provider: %+v %v, want the stored entra t1", ch, err)
+	}
+	if _, err := db.AddGrant(ctx, group, GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	list, err = db.LevelGrants(ctx, levels.Org, org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 || list[0].Grantee != "7" || list[1].Grantee != "8" || list[2].Grantee != "g-team" ||
+		list[2].ProviderConfig != "entra" || list[2].Tenant != "t1" {
+		t.Fatalf("level grants: %+v", list)
+	}
+
+	// An account's grants on several levels; another level of the same
+	// kind isn't read.
+	refs := []levels.Ref{{Kind: levels.Org, ID: org}, {Kind: levels.Project, ID: proj}, {Kind: levels.Project, ID: "p-2"}}
+	mine, err := db.AccountGrants(ctx, 7, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine) != 2 || mine[0].Level != levels.Org || mine[0].Role != GrantAdmin ||
+		mine[1].Level != levels.Project || mine[1].Role != GrantViewer {
+		t.Fatalf("account grants: %+v", mine)
+	}
+	if mine, err := db.AccountGrants(ctx, 7, refs[2:]); err != nil || len(mine) != 0 {
+		t.Fatalf("account grants on a level without one: %+v %v", mine, err)
+	}
+	if mine, err := db.AccountGrants(ctx, 9, refs); err != nil || len(mine) != 0 {
+		t.Fatalf("another account's grants: %+v %v", mine, err)
+	}
+	// A project grant isn't read as the organization's with the same key.
+	if mine, err := db.AccountGrants(ctx, 7, []levels.Ref{{Kind: levels.Org, ID: proj}}); err != nil || len(mine) != 0 {
+		t.Fatalf("a project's grant read for an organization with its key: %+v %v", mine, err)
+	}
+
+	// Remove: the change says the role it had.
+	by := Who{ID: "3", Login: "remover"}
+	ch, ok, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "7", by, t0.Add(2*time.Hour), GrantOwner)
+	if err != nil || !ok {
+		t.Fatalf("remove: %v %v", ok, err)
+	}
+	if ch.OldRole != GrantAdmin || ch.NewRole != "" || ch.By != by || ch.Grantee != "7" || ch.CodeHostUserID != "4242" {
+		t.Fatalf("remove change: %+v", ch)
+	}
+	if _, ok, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "7", by, t0, GrantOwner); err != nil || ok {
+		t.Fatalf("removing it again: %v %v", ok, err)
+	}
+	mine, err = db.AccountGrants(ctx, 7, refs)
+	if err != nil || len(mine) != 1 || mine[0].Level != levels.Project {
+		t.Fatalf("account grants after the remove: %+v %v", mine, err)
+	}
+}
+
+// The 201st grant at a level is refused in plain words; changing the role
+// of one already there, and a grant at another level, still work.
+func TestGrantsLevelLimit(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	org := OrgKey("github.com", "100")
+	for i := 1; i <= MaxLevelGrants; i++ {
+		if _, err := db.AddGrant(ctx, testGrant(org, int64(i), fmt.Sprint(1000+i), GrantViewer, t0), GrantOwner); err != nil {
+			t.Fatalf("grant %d: %v", i, err)
+		}
+	}
+	_, err := db.AddGrant(ctx, testGrant(org, MaxLevelGrants+1, "9999", GrantViewer, t0), GrantOwner)
+	if !errors.Is(err, ErrGrantsFull) {
+		t.Fatalf("the %dth grant: %v, want ErrGrantsFull", MaxLevelGrants+1, err)
+	}
+	if !strings.Contains(err.Error(), "200") || !strings.Contains(err.Error(), "Remove someone first") {
+		t.Fatalf("the refusal doesn't say what to do: %q", err)
+	}
+	if ch, err := db.AddGrant(ctx, testGrant(org, 1, "1001", GrantMember, t0), GrantOwner); err != nil || ch.OldRole != GrantViewer {
+		t.Fatalf("changing a role at a full level: %+v %v", ch, err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(OrgKey("github.com", "200"), MaxLevelGrants+1, "9999", GrantViewer, t0), GrantOwner); err != nil {
+		t.Fatalf("a grant at another level: %v", err)
+	}
+	list, err := db.LevelGrants(ctx, levels.Org, org)
+	if err != nil || len(list) != MaxLevelGrants {
+		t.Fatalf("level grants: %d %v", len(list), err)
+	}
+}
+
+// An unknown role, level kind or grantee kind, a login without its code
+// host ID, or no one who made it is refused, and nothing is saved (fail
+// closed). Reading or removing at a level kind grants can't be at is
+// refused too.
+func TestGrantsRefused(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	org := OrgKey("github.com", "100")
+	ok := testGrant(org, 7, "4242", GrantMember, t0)
+	cases := map[string]func(g *Grant){
+		"unknown role":          func(g *Grant) { g.Role = "superuser" },
+		"role in capitals":      func(g *Grant) { g.Role = "Admin" },
+		"no role":               func(g *Grant) { g.Role = "" },
+		"repository level":      func(g *Grant) { g.Level = levels.Repo },
+		"server level":          func(g *Grant) { g.Level, g.LevelID = levels.Server, "server" },
+		"unknown level":         func(g *Grant) { g.Level = "team" },
+		"no level key":          func(g *Grant) { g.LevelID = "" },
+		"unknown grantee kind":  func(g *Grant) { g.GranteeKind = "login" },
+		"account not an ID":     func(g *Grant) { g.Grantee = "octocat" },
+		"account zero":          func(g *Grant) { g.Grantee = "0" },
+		"account padded":        func(g *Grant) { g.Grantee = "007" },
+		"login without host ID": func(g *Grant) { g.CodeHostUserID = "" },
+		"no code host":          func(g *Grant) { g.CodeHost = "" },
+		"account with provider": func(g *Grant) { g.ProviderConfig = "entra" },
+		"group without provider": func(g *Grant) {
+			g.GranteeKind, g.Grantee, g.CodeHost, g.CodeHostUserID = GranteeGroup, "g1", "", ""
+		},
+		"group with code host account": func(g *Grant) {
+			g.GranteeKind, g.Grantee, g.ProviderConfig = GranteeGroup, "g1", "entra"
+		},
+		"no one made it":    func(g *Grant) { g.By = Who{} },
+		"login only by":     func(g *Grant) { g.By = Who{Login: "owner"} },
+		"made as server":    func(g *Grant) { g.By = ServerWho },
+		"no time":           func(g *Grant) { g.At = time.Time{} },
+		"long code host ID": func(g *Grant) { g.CodeHostUserID = strings.Repeat("1", maxGrantField+1) },
+	}
+	for name, change := range cases {
+		g := ok
+		change(&g)
+		if _, err := db.AddGrant(ctx, g, GrantOwner); err == nil {
+			t.Errorf("%s: saved", name)
+		}
+	}
+	list, err := db.LevelGrants(ctx, levels.Org, org)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("refused grants were saved: %+v %v", list, err)
+	}
+
+	// The table refuses them too, should a write skip the checks.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO grants (`+grantCols+`) VALUES ('org', $1, 'account', '7', 'github.com', '4242', '', '', 'superuser', '1', 'owner', $2)`, org, t0); err == nil {
+		t.Error("the table took an unknown role")
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO grants (`+grantCols+`) VALUES ('repo', $1, 'account', '7', 'github.com', '4242', '', '', 'member', '1', 'owner', $2)`, org, t0); err == nil {
+		t.Error("the table took a repository level")
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO grants (`+grantCols+`) VALUES ('org', $1, 'account', '7', '', '', '', '', 'member', '1', 'owner', $2)`, org, t0); err == nil {
+		t.Error("the table took an account grant without its code host ID")
+	}
+
+	if _, err := db.AddGrant(ctx, ok, GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.LevelGrants(ctx, levels.Repo, org); err == nil {
+		t.Error("listed grants at a repository level")
+	}
+	if _, err := db.AccountGrants(ctx, 7, []levels.Ref{{Kind: levels.Org, ID: org}, {Kind: "team", ID: org}}); err == nil {
+		t.Error("read an account's grants with an unknown level kind")
+	}
+	if _, err := db.AccountGrants(ctx, 0, []levels.Ref{{Kind: levels.Org, ID: org}}); err == nil {
+		t.Error("read grants for no account")
+	}
+	if _, err := db.AccountGrants(ctx, 7, make([]levels.Ref, MaxGrantLevels+1)); err == nil {
+		t.Error("read grants on too many levels")
+	}
+	for name, remove := range map[string]func() error{
+		"unknown level": func() error {
+			_, _, err := db.RemoveGrant(ctx, "team", org, GranteeAccount, "7", ok.By, t0, GrantOwner)
+			return err
+		},
+		"unknown grantee kind": func() error {
+			_, _, err := db.RemoveGrant(ctx, levels.Org, org, "login", "7", ok.By, t0, GrantOwner)
+			return err
+		},
+		"no one": func() error {
+			_, _, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "7", Who{}, t0, GrantOwner)
+			return err
+		},
+		"server": func() error {
+			_, _, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "7", ServerWho, t0, GrantOwner)
+			return err
+		},
+	} {
+		if remove() == nil {
+			t.Errorf("remove with %s: no error", name)
+		}
+	}
+	if list, err := db.LevelGrants(ctx, levels.Org, org); err != nil || len(list) != 1 {
+		t.Fatalf("a refused remove removed: %+v %v", list, err)
+	}
+}
+
+// auditOf is the level's audit entries, newest first, as "what: summary
+// (by login)".
+func auditOf(t *testing.T, db *DB, ref levels.Ref) []string {
+	t.Helper()
+	list, err := db.AuditFor(context.Background(), ref, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, a := range list {
+		if a.Level.Name != ref.Name {
+			t.Errorf("entry %q names the level %q, want %q", a.Summary, a.Level.Name, ref.Name)
+		}
+		out = append(out, a.What+": "+a.Summary+" ("+a.By.Login+")")
+	}
+	return out
+}
+
+// Each role given, changed and removed is in the level's audit log, with
+// who did it and the person's name; giving the role someone already has
+// adds nothing (#4364).
+func TestGrantsAudited(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	org := OrgKey("github.com", "100")
+	if _, err := db.pool.Exec(ctx, `INSERT INTO host_owners (host, owner_id, owner_login) VALUES ('github.com', '100', 'acme')`); err != nil {
+		t.Fatal(err)
+	}
+	ana, err := db.SaveSignIn(ctx, session("ana", 42, "ana", t0), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := testGrant(org, ana, "42", GrantMember, t0)
+	steps := []func() error{
+		func() error { _, err := db.AddGrant(ctx, g, GrantOwner); return err },
+		func() error { _, err := db.AddGrant(ctx, g, GrantOwner); return err }, // the same role: nothing new
+		func() error { g.Role = GrantAdmin; _, err := db.AddGrant(ctx, g, GrantOwner); return err },
+		func() error {
+			_, ok, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, g.Grantee, Who{ID: "2", Login: "alex"}, t0, GrantOwner)
+			if err == nil && !ok {
+				err = errors.New("nothing removed")
+			}
+			return err
+		},
+	}
+	for i, step := range steps {
+		if err := step(); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+	}
+	got := auditOf(t, db, levels.Ref{Kind: levels.Org, ID: org, Name: "acme"})
+	want := []string{
+		"role removed: Removed ana's Admin role. (alex)",
+		"role changed: Changed ana's role from Member to Admin. (owner)",
+		"role given: Gave ana the Member role. (owner)",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("audit:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A writer who may change only Member and Viewer can't give Admin, nor
+// change or remove an Owner's grant: refused with ErrGrantAbove, the grant
+// left as it was and nothing in the audit log (#4364).
+func TestGrantsMayChangeUpTo(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	org := OrgKey("github.com", "100")
+	if _, err := db.AddGrant(ctx, testGrant(org, 7, "4242", GrantAdmin, t0), GrantMember); !errors.Is(err, ErrGrantAbove) {
+		t.Fatalf("an Admin role by someone who may give Member: %v", err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(org, 7, "4242", GrantViewer, t0), ""); !errors.Is(err, ErrGrantAbove) {
+		t.Fatalf("no highest role: %v", err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(org, 8, "4343", GrantOwner, t0), GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(org, 8, "4343", GrantViewer, t0), GrantMember); !errors.Is(err, ErrGrantAbove) {
+		t.Fatalf("lowering an Owner: %v", err)
+	}
+	if _, ok, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "8", Who{ID: "2", Login: "alex"}, t0, GrantMember); !errors.Is(err, ErrGrantAbove) || ok {
+		t.Fatalf("removing an Owner: %v %v", ok, err)
+	}
+	if _, ok, err := db.RemoveGrant(ctx, levels.Org, org, GranteeAccount, "8", Who{ID: "2", Login: "alex"}, t0, "boss"); err == nil || ok {
+		t.Fatalf("removing with an unknown highest role: %v %v", ok, err)
+	}
+	list, err := db.LevelGrants(ctx, levels.Org, org)
+	if err != nil || len(list) != 1 || list[0].Role != GrantOwner {
+		t.Fatalf("grants after refusals: %+v %v", list, err)
+	}
+	if got := auditOf(t, db, levels.Ref{Kind: levels.Org, ID: org}); len(got) != 1 {
+		t.Fatalf("audit after refusals: %q, want only the Owner given", got)
+	}
+}
+
+// An organization is one level for grants however many code accounts are
+// linked to it: a grant kept under one code account's key counts when the
+// organization is asked about through another's, or by its ID, returned
+// under the key asked, the highest role once; a code account linked to
+// another organization, or to none, doesn't get it.
+func TestAccountGrantsThroughTheOrganization(t *testing.T) {
+	t.Parallel()
+	db := testDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
+	o, err := db.MakeOrg(ctx, "FABRIKAM", "fabrikam", orgs.Person{ID: "1", Login: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.MakeOrg(ctx, "Acme", "acme", orgs.Person{ID: "1", Login: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh, gl, acme := OrgKey("github.com", "100"), OrgKey("gitlab.example", "7"), OrgKey("github.com", "300")
+	for _, l := range []struct {
+		org, host, id string
+	}{{o.ID, "github.com", "100"}, {o.ID, "gitlab.example", "7"}, {other.ID, "github.com", "300"}} {
+		if err := db.LinkOrg(ctx, l.org, orgs.Account{Host: l.host, OwnerID: l.id}, orgs.Person{ID: "1", Login: "owner"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.AddGrant(ctx, testGrant(gh, 7, "4242", GrantMember, t0), GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddGrant(ctx, testGrant(gl, 7, "4242", GrantAdmin, t0), GrantOwner); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{gh, gl, o.ID} {
+		got, err := db.AccountGrants(ctx, 7, []levels.Ref{{Kind: levels.Org, ID: key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].LevelID != key || got[0].Role != GrantAdmin {
+			t.Errorf("asked by %s: %+v, want one Admin grant under %s", key, got, key)
+		}
+	}
+	for _, key := range []string{acme, OrgKey("github.com", "999")} {
+		if got, err := db.AccountGrants(ctx, 7, []levels.Ref{{Kind: levels.Org, ID: key}}); err != nil || len(got) != 0 {
+			t.Errorf("asked by %s: %+v, %v; want none", key, got, err)
+		}
+	}
+	// Unlinked, a code account's own grants stay its key's only.
+	if err := db.UnlinkOrg(ctx, o.ID, orgs.Account{Host: "gitlab.example", OwnerID: "7"}, orgs.Person{ID: "1", Login: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.AccountGrants(ctx, 7, []levels.Ref{{Kind: levels.Org, ID: gh}}); len(got) != 1 || got[0].Role != GrantMember {
+		t.Errorf("after unlinking the other code account: %+v, want its own Member grant", got)
+	}
+}

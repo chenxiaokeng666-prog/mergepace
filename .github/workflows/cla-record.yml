@@ -1,0 +1,51 @@
+# Record of the contributor agreement: when an outside pull request is
+# merged, post a comment that keeps the agreement's version and the ticked
+# line, so the record can't change if the description is edited later.
+#
+# pull_request_target runs with this repository's token, so this job never
+# checks out or runs code from the pull request: it reads only the event and
+# posts one comment.
+name: cla-record
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  record:
+    name: Record the contributor agreement
+    if: github.event.pull_request.merged == true && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post the record
+        env:
+          ASSOC: ${{ github.event.pull_request.author_association }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          BODY: ${{ github.event.pull_request.body }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$ASSOC" in OWNER|MEMBER|COLLABORATOR) exit 0 ;; esac
+          perm=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || true)
+          case "$perm" in admin|maintain|write) exit 0 ;; esac
+          line=$(printf '%s' "$BODY" | grep -iE '^[[:space:]]*[-*][[:space:]]*\[x\][[:space:]]*(J.accepte l.\[?Accord de licence de contribution|I agree to the \[?Contributor License Agreement)' | head -1 || true)
+          version=$(gh api "repos/$REPO/contents/CLA.md?ref=$BASE_SHA" --jq .content 2>/dev/null | base64 -d 2>/dev/null | grep -m1 -oE '^Version [0-9]+, [^.]+' || echo "unknown")
+          {
+            echo "Contributor agreement record"
+            echo
+            echo "- Contributor: @$AUTHOR (GitHub user ID $AUTHOR_ID)"
+            echo "- Agreement: CLA.md / CLA.fr.md, $version"
+            echo "- Merged: $MERGED_AT as $MERGE_SHA"
+            if [ -n "$line" ]; then echo "- Ticked: \`$line\`"; else echo "- Ticked: not found in the description at merge"; fi
+          } > record.md
+          gh api "repos/$REPO/issues/$NUMBER/comments" -F body=@record.md --jq .html_url

@@ -1,0 +1,163 @@
+package why
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+)
+
+var t0 = time.Date(2026, 11, 27, 14, 0, 0, 0, time.UTC)
+
+func ev(min int, kind string, pr int, task, agent, detail string) events.Event {
+	return events.Event{At: t0.Add(time.Duration(min) * time.Minute), Kind: kind, PR: pr, Task: task, Agent: agent, Detail: detail}
+}
+
+func TestKinds(t *testing.T) {
+	t.Parallel()
+	merge := events.MergeDetail(events.Merge{Head: "abc1234", By: events.MergedByMergepace(), Approvals: []string{"rev-a"}, ApprovalsKnown: true, Rule: "Two approvals"})
+	cases := []struct {
+		e     events.Event
+		title string
+		has   string
+	}{
+		{ev(0, events.ClaimGranted, 0, "#1", "b_1", ""), "Claimed by b-1", "files were free"},
+		{ev(0, events.ClaimPathsAdded, 0, "#1", "b", "secret why"), "More files added", "none of them were in use"},
+		{ev(0, events.ClaimReleased, 0, "#1", "b", ""), "Given back", "gave it back"},
+		{ev(0, events.ClaimReleased, 0, "#1", "b", "start_silent"), "Given back", "did not answer"},
+		{ev(0, events.ClaimExpired, 0, "#1", "b", ""), "Claim ran out", "renewed"},
+		{ev(0, events.ClaimDone, 0, "#1", "b", ""), "Done", "merged"},
+		{ev(0, events.TaskHeld, 0, "#1", "", "files #12"), "Held back", "files are in use by #12"},
+		{ev(0, events.TaskHeld, 0, "#1", "", "after #12"), "Held back", "waits for #12"},
+		{ev(0, events.StartHeld, 0, "#1", "builder", "hourly_limit"), "No agent started", "most starts"},
+		{ev(0, events.TaskAccepted, 0, "#1", "octo", ""), "Accepted by octo", "octo accepted its text after it was edited, so Mergepace hands it out again."},
+		{ev(0, events.PROpened, 5, "", "", ""), "Pull request opened", "opened"},
+		{ev(0, events.PRReopened, 5, "", "", ""), "Pull request reopened", "again"},
+		{ev(0, events.PRClosed, 5, "", "", ""), "Closed without merging", "nothing was merged"},
+		{ev(0, events.PRPushed, 5, "", "", "abc"), "New commit", "older commit"},
+		{ev(0, events.Review, 5, "", "r", "approved abc"), "Review: approved", "approved"},
+		{ev(0, events.Review, 5, "", "r", "changes_asked abc"), "Review: changes asked", "changes"},
+		{ev(0, events.Approved, 5, "", "rev", "abc"), "Approval counted", "rev approved"},
+		{ev(0, events.ApproveRefused, 5, "", "rev", ""), "Approval did not count", "claimed tasks"},
+		{ev(0, events.ApproveRefused, 5, "", "rev", "base abc 1 main"), "Approval did not count", "base branch changed"},
+		{ev(0, events.ReviewHandedOut, 5, "", "rev", "abc s-1"), "Handed to a reviewer", "one reviewer"},
+		{ev(0, events.ReviewHandoutEnded, 5, "", "rev", "- - run_ended"), "Review hand-out ended", "another can be chosen"},
+		{ev(0, events.MergeCheck, 5, "", "", "success"), "Allowed to merge", "met"},
+		{ev(0, events.MergeCheck, 5, "", "", "failure"), "Blocked", "not met"},
+		{ev(0, events.MergeCheck, 5, "", "", "in_progress"), "Waiting", "CI is running"},
+		{ev(0, events.CanMerge, 5, "", "", "yes bob"), "Allowed to merge", "asked"},
+		{ev(0, events.CanMerge, 5, "", "", "not_yet"), "Blocked", "asked"},
+		{ev(0, events.CIPassed, 5, "", "", ""), "Tests passed", "passed"},
+		{ev(0, events.CIFailed, 5, "", "", ""), "Tests failed", "failed"},
+		{ev(0, events.TestsCancelled, 5, "", "", "x 3"), "Tests stopped", "run again"},
+		{ev(0, events.MergeFailed, 5, "", "", "abc 405 no"), "Merge refused", "git host"},
+		{ev(0, events.BranchUpdated, 5, "", "", "abc"), "Branch brought up to date", "base branch"},
+		{ev(0, events.PRRerunAfterMain, 5, "", "", "abc"), "Tests run again", "main was broken"},
+		{ev(0, events.MergeRecorded, 5, "", "", merge), "Merged", `Mergepace merged it under the rule "Two approvals", with approvals from rev-a.`},
+		{ev(0, events.PRMerged, 5, "", "", ""), "Merged", "merged"},
+	}
+	for _, c := range cases {
+		t.Run(c.e.Kind+"/"+c.e.Detail, func(t *testing.T) {
+			t.Parallel()
+			var got []Line
+			if c.e.PR > 0 {
+				got = ForPR([]events.Event{c.e}, c.e.PR)
+			} else {
+				got = ForTask([]events.Event{c.e}, c.e.Task)
+			}
+			if len(got) != 1 {
+				t.Fatalf("got %d lines, want 1", len(got))
+			}
+			if got[0].Title != c.title || !strings.Contains(got[0].Reason, c.has) {
+				t.Errorf("got %q / %q, want %q containing %q", got[0].Title, got[0].Reason, c.title, c.has)
+			}
+			if strings.Contains(got[0].Title+got[0].Reason, "_") {
+				t.Errorf("line has an underscore: %+v", got[0])
+			}
+			if strings.Contains(got[0].Reason, "secret why") {
+				t.Errorf("free text leaked: %+v", got[0])
+			}
+		})
+	}
+}
+
+func TestOnlyThisItemOldestFirstUnknownLeftOut(t *testing.T) {
+	t.Parallel()
+	in := []events.Event{
+		ev(5, events.PRMerged, 7, "", "", ""),
+		ev(1, events.PROpened, 7, "", "", ""),
+		ev(2, events.PROpened, 8, "", "", ""),
+		ev(3, events.TaskSeen, 7, "", "", ""),
+		ev(4, "something_new", 7, "", "", ""),
+	}
+	got := ForPR(in, 7)
+	if len(got) != 2 || got[0].Title != "Pull request opened" || got[1].Title != "Merged" {
+		t.Fatalf("got %+v", got)
+	}
+	if ForPR(in, 0) != nil || ForTask(in, "") != nil {
+		t.Error("empty target must give no lines")
+	}
+}
+
+func TestRevertLinesBothWays(t *testing.T) {
+	t.Parallel()
+	in := []events.Event{ev(1, events.PRReverts, 9, "", "", "7")}
+	if got := ForPR(in, 9); len(got) != 1 || got[0].Title != "Undoes #7" {
+		t.Errorf("revert side: %+v", got)
+	}
+	if got := ForPR(in, 7); len(got) != 1 || got[0].Title != "Undone" || !strings.Contains(got[0].Reason, "#9") {
+		t.Errorf("reverted side: %+v", got)
+	}
+}
+
+func TestRepeatsCollapse(t *testing.T) {
+	t.Parallel()
+	in := []events.Event{
+		ev(2, events.MergeCheck, 3, "", "", "in_progress"),
+		ev(20, events.MergeCheck, 3, "", "", "in_progress"),
+		ev(10, events.MergeCheck, 3, "", "", "in_progress"),
+		ev(30, events.MergeCheck, 3, "", "", "success"),
+		ev(40, events.MergeCheck, 3, "", "", "in_progress"),
+	}
+	got := ForPR(in, 3)
+	if len(got) != 3 {
+		t.Fatalf("got %d lines: %+v", len(got), got)
+	}
+	if !got[0].At.Equal(t0.Add(2*time.Minute)) || !got[0].Until.Equal(t0.Add(20*time.Minute)) {
+		t.Errorf("collapsed times: %+v", got[0])
+	}
+	if !got[1].Until.IsZero() || got[2].Title != "Waiting" {
+		t.Errorf("rest: %+v", got[1:])
+	}
+}
+
+func TestCap(t *testing.T) {
+	t.Parallel()
+	var in []events.Event
+	for i := 0; i < 600; i++ {
+		// alternate so nothing collapses
+		kind := events.CIPassed
+		if i%2 == 1 {
+			kind = events.CIFailed
+		}
+		in = append(in, ev(i, kind, 4, "", "", ""))
+	}
+	got := ForPR(in, 4)
+	if len(got) != MaxLines {
+		t.Fatalf("got %d lines, want %d", len(got), MaxLines)
+	}
+	if got[0].Title != "Older steps left out" || got[0].Reason != fmt.Sprintf("%d older steps are not shown.", 600-(MaxLines-1)) {
+		t.Errorf("first line: %+v", got[0])
+	}
+	if !got[len(got)-1].At.Equal(t0.Add(599 * time.Minute)) {
+		t.Errorf("newest not kept: %+v", got[len(got)-1])
+	}
+	if got[1].At.Before(got[0].At) {
+		t.Error("kept lines not in order")
+	}
+	if n := len(ForPR(in[:MaxLines], 4)); n != MaxLines {
+		t.Errorf("exactly the cap must not be cut, got %d", n)
+	}
+}

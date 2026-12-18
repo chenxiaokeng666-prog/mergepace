@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: settings at every level</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="{{switchLabel}}" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">{{switchText}}
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <nav aria-label="Where you are" style="font-size: 14px; color: #5F5E5A">
+      <ol style="list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0">
+        <sc-for list="{{crumbs}}" as="b" hint-placeholder-count="2"><li><a href="{{b.href}}" aria-current="{{b.current}}">{{b.text}}</a><span aria-hidden="true">{{b.sep}}</span></li></sc-for>
+      </ol>
+    </nav>
+    <h1 style="margin: 8px 0 0; font-size: 26px; font-weight: 700">{{title}}</h1>
+    <sc-if value="{{isRepo}}" hint-placeholder-val="{{ false }}">
+      <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+        <a href="Main.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Overview</a>
+        <sc-for list="{{tabs}}" as="t" hint-placeholder-count="2"><a href="{{t.href}}" aria-current="{{t.current}}" style="{{t.style}}">{{t.text}}</a></sc-for>
+        <a href="Setup.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Setup</a>
+      </nav>
+    </sc-if>
+    <sc-if value="{{isLevel}}" hint-placeholder-val="{{ true }}">
+      <nav aria-label="{{levelNavLabel}}" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+        <sc-for list="{{levelTabs}}" as="t" hint-placeholder-count="4"><a href="{{t.href}}" aria-current="{{t.current}}" style="{{t.style}}">{{t.text}}</a></sc-for>
+      </nav>
+    </sc-if>
+    <p style="margin: 10px 0 0; font-size: 15px; color: #3D3C39; max-width: 760px">{{intro}}</p>
+
+    <sc-if value="{{hasBanner}}" hint-placeholder-val="{{ false }}">
+      <section aria-labelledby="banner-h" style="margin-top: 20px; padding: 20px; border-radius: 12px; background: #FDF3E1; border: 1px solid #E8C98A; max-width: 860px">
+        <h2 id="banner-h" style="margin: 0; font-size: 18px; color: #6B4600">{{bannerTitle}}</h2>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">{{bannerText}} <a href="{{bannerHref}}">How ↗</a></p>
+      </section>
+    </sc-if>
+    <sc-if value="{{ro}}" hint-placeholder-val="{{ false }}">
+      <p role="note" style="margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; background: #F2F1ED; font-size: 15px; max-width: 760px">{{roText}}</p>
+    </sc-if>
+
+    <sc-if value="{{showProjects}}" hint-placeholder-val="{{ false }}">
+      <section aria-labelledby="projects" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+          <h2 id="projects" style="margin: 0; font-size: 18px; flex: 1">Projects</h2>
+          <sc-if value="{{canEdit}}" hint-placeholder-val="{{ true }}"><button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #FFFFFF; color: #1F6F5C">Make a project</button></sc-if>
+        </div>
+        <sc-if value="{{making}}" hint-placeholder-val="{{ false }}">
+          <form id="make" tabindex="-1" aria-labelledby="make-h" style="margin-top: 12px; padding: 16px; border-radius: 10px; border: 1px solid #8A8883; background: #FAFAF8">
+            <h3 id="make-h" style="margin: 0; font-size: 16px">Make a project</h3>
+            <label style="display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: 15px; font-weight: 600; max-width: 420px">Name
+              <input value="Mobile app" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border-radius: 8px; background: #FFFFFF; border: 1px solid #8A8883"></label>
+            <fieldset style="border: 0; margin: 14px 0 0; padding: 0">
+              <legend style="font-size: 15px; font-weight: 600; padding: 0">Repositories to put in it</legend>
+              <div style="display: flex; flex-direction: column; gap: 2px; margin-top: 6px">
+                <sc-for list="{{pick}}" as="k" hint-placeholder-count="4">
+                  <label style="display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px"><input type="checkbox" checked="{{k.on}}" style="width: 20px; height: 20px; margin: 0; accent-color: #1F6F5C"> <span>{{k.name}}</span><span style="font-size: 13px; color: #5F5E5A">{{k.now}}</span></label>
+                </sc-for>
+              </div>
+            </fieldset>
+            <div id="make-preview" role="region" aria-labelledby="make-preview-h" style="margin-top: 12px; padding: 14px 16px; border-radius: 10px; background: #FDF3E1; font-size: 15px; color: #3D3C39">
+              <h4 id="make-preview-h" style="margin: 0; font-size: 15px">Making project Mobile app with these 2 repositories changes:</h4>
+              <ul style="margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px">
+                <li style="font-weight: 600">Looser: [org]/[repo-b]: "Anything else" was 1 person (from project Client X), now a reviewer agent (from organization fabrikam). It leaves project Client X.</li>
+                <li>[org]/[repo-d]: nothing changes yet. A new project sets nothing, so its repositories keep the organization’s values until you set some here.</li>
+              </ul>
+              <p style="margin: 8px 0 0">Nothing changes until you make it.</p>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px">
+              <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #1F6F5C; color: #FFFFFF">Make it</button>
+              <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Cancel</button>
+            </div>
+          </form>
+        </sc-if>
+        <sc-if value="{{noProjects}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 10px 0 0; font-size: 15px">No projects yet. A project groups repositories, so they share settings and their numbers add up. Make one, then move repositories into it. These are Mergepace projects, not GitHub Projects boards.</p>
+        </sc-if>
+        <sc-if value="{{hasProjects}}" hint-placeholder-val="{{ true }}">
+          <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">A project groups repositories, so their settings and numbers can be shared. A repository is in one project at most.</p>
+        </sc-if>
+        <sc-for list="{{projects}}" as="p" hint-placeholder-count="3">
+          <div style="padding: 14px 0; border-top: 1px solid #EFEDE8; margin-top: 10px">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+              <h3 style="margin: 0; font-size: 16px; flex: 1"><a href="{{p.href}}">{{p.name}}</a> <span style="font-size: 14px; font-weight: 400; color: #5F5E5A">{{p.count}}</span></h3>
+              <sc-if value="{{p.editable}}" hint-placeholder-val="{{ true }}">
+                <button type="button" aria-label="{{p.renameLabel}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Rename</button>
+                <button type="button" aria-label="{{p.deleteLabel}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Delete</button>
+              </sc-if>
+            </div>
+            <ul style="list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px">
+              <sc-for list="{{p.repos}}" as="r" hint-placeholder-count="2">
+                <li style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 15px">
+                  <span style="flex: 1 1 240px">{{r.name}}</span>
+                  <sc-if value="{{canEdit}}" hint-placeholder-val="{{ true }}">
+                    <label style="display: flex; align-items: center; gap: 8px; font-size: 14px">Move to
+                      <select aria-label="{{r.selectLabel}}" style="font: inherit; font-size: 14px; min-height: 40px; padding: 0 8px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF">
+                        <sc-for list="{{r.options}}" as="o" hint-placeholder-count="3"><option selected="{{o.sel}}">{{o.text}}</option></sc-for>
+                      </select></label>
+                    <button type="button" aria-label="{{r.moveLabel}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #1F6F5C; background: #FFFFFF; color: #1F6F5C">Move</button>
+                  </sc-if>
+                </li>
+              </sc-for>
+            </ul>
+          </div>
+        </sc-for>
+        <sc-if value="{{hasPreview}}" hint-placeholder-val="{{ false }}">
+          <div id="preview" tabindex="-1" aria-labelledby="preview-h" style="margin-top: 12px; padding: 14px 16px; border-radius: 10px; background: #FDF3E1; font-size: 15px; color: #3D3C39">
+            <h3 id="preview-h" style="margin: 0; font-size: 16px">{{preview.title}}</h3>
+            <ul style="margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px">
+              <sc-for list="{{preview.lines}}" as="m" hint-placeholder-count="5"><li style="font-weight: {{m.weight}}">{{m.text}}</li></sc-for>
+            </ul>
+            <p style="margin: 10px 0 0">{{preview.after}}</p>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px">
+              <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #1F6F5C; color: #FFFFFF">{{preview.go}}</button>
+              <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Cancel</button>
+            </div>
+          </div>
+        </sc-if>
+      </section>
+    </sc-if>
+
+    <sc-if value="{{refused}}" hint-placeholder-val="{{ false }}">
+      <div role="alert" style="margin-top: 20px; padding: 14px 16px; border-radius: 10px; background: #FCEBEA; border: 1px solid #E8B4B0; font-size: 15px; color: #3D3C39; max-width: 860px">
+        <p style="margin: 0; font-weight: 600; color: #8C1D18">These rules can't be saved: organization fabrikam lets its projects and repositories only make the merge rules stricter.</p>
+        <p style="margin: 6px 0 0">Looser: question 1 was "Only docs" (organization fabrikam), now "Everything".</p>
+        <p style="margin: 6px 0 0">Choose "Only docs" or "Nothing", or ask an admin of organization fabrikam (octo-owner) to change the organization's rules.</p>
+      </div>
+    </sc-if>
+
+    <div style="display: flex; flex-direction: column; gap: 20px; margin-top: 20px">
+      <sc-for list="{{cards}}" as="c" hint-placeholder-count="5">
+        <section aria-labelledby="{{c.id}}" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+          <h2 id="{{c.id}}" style="margin: 0; font-size: 18px">{{c.title}}</h2>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px">
+            <sc-if value="{{c.markerIsLink}}" hint-placeholder-val="{{ true }}"><a href="{{c.markerHref}}" aria-label="{{c.markerLabel}}" style="display: inline-flex; align-items: center; min-height: 44px; text-decoration: underline; color: {{c.fg}}"><span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{c.bg}}; border: 1px solid {{c.border}}">{{c.marker}}</span></a></sc-if>
+            <sc-if value="{{c.markerIsText}}" hint-placeholder-val="{{ false }}"><span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{c.bg}}; color: {{c.fg}}; border: 1px solid {{c.border}}">{{c.marker}}</span></sc-if>
+            <sc-if value="{{c.hasFloor}}" hint-placeholder-val="{{ false }}"><span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F2F1ED; color: #3D3C39; border: 1px solid #8A8883">{{c.floor}}</span></sc-if>
+          </div>
+          <sc-if value="{{c.hasWho}}" hint-placeholder-val="{{ false }}"><p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">{{c.who}}</p></sc-if>
+
+          <sc-if value="{{c.asText}}" hint-placeholder-val="{{ false }}">
+            <dl style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: 14px 0 0">
+              <sc-for list="{{c.fields}}" as="f" hint-placeholder-count="2">
+                <div><dt style="font-size: 14px; color: #5F5E5A">{{f.label}}</dt><dd style="margin: 2px 0 0; font-size: 15px; font-weight: 600">{{f.text}}</dd></div>
+              </sc-for>
+            </dl>
+          </sc-if>
+          <sc-if value="{{c.asControls}}" hint-placeholder-val="{{ true }}">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 14px">
+              <sc-for list="{{c.fields}}" as="f" hint-placeholder-count="2">
+                <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">{{f.label}}
+                  <sc-if value="{{f.isSelect}}" hint-placeholder-val="{{ true }}">
+                    <select aria-invalid="{{f.bad}}" aria-describedby="{{f.desc}}" style="{{f.style}}">
+                      <sc-for list="{{f.options}}" as="o" hint-placeholder-count="3"><option selected="{{o.sel}}">{{o.text}}</option></sc-for>
+                    </select>
+                  </sc-if>
+                  <sc-if value="{{f.isInput}}" hint-placeholder-val="{{ false }}">
+                    <input value="{{f.text}}" style="{{f.style}}">
+                  </sc-if>
+                </label>
+              </sc-for>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{c.hasErr}}" hint-placeholder-val="{{ false }}">
+            <div id="{{c.errId}}" style="margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #FCEBEA; border-left: 4px solid #B3261E; font-size: 14px; color: #8C1D18">{{c.err}}</div>
+          </sc-if>
+          <sc-if value="{{c.hasNote}}" hint-placeholder-val="{{ false }}">
+            <p role="note" style="margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px">{{c.note}}</p>
+          </sc-if>
+          <sc-if value="{{c.hasDrift}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 12px 0 0; font-size: 14px"><strong>{{c.driftTitle}}</strong> <sc-for list="{{c.driftItems}}" as="d" hint-placeholder-count="2"><a href="{{d.href}}" style="display: inline-flex; align-items: center; min-height: 44px">{{d.name}}</a> {{d.value}}{{d.sep}} </sc-for>{{c.driftAfter}}</p>
+          </sc-if>
+          <sc-if value="{{c.hasActions}}" hint-placeholder-val="{{ true }}">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px">
+              <sc-for list="{{c.actions}}" as="a" hint-placeholder-count="1"><button type="button" aria-label="{{a.label}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">{{a.text}}</button></sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{c.hasLock}}" hint-placeholder-val="{{ true }}">
+            <details open="{{c.lockOpen}}" style="border-top: 1px solid #EFEDE8; margin: 16px 0 0; padding: 12px 0 0">
+            <summary style="cursor: pointer; font-size: 15px; min-height: 44px; display: flex; align-items: center">{{c.lockSummary}}</summary>
+            <fieldset style="border: 0; margin: 0; padding: 0">
+              <legend style="font-size: 15px; font-weight: 600; padding: 0">{{lockQuestion}}</legend>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 8px">
+                <sc-for list="{{c.locks}}" as="l" hint-placeholder-count="3">
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 15px; min-height: 44px"><input type="radio" name="{{l.name}}" checked="{{l.on}}" style="width: 20px; height: 20px; margin: 0; accent-color: #1F6F5C"> {{l.text}}</label>
+                </sc-for>
+              </div>
+            </fieldset>
+            </details>
+          </sc-if>
+          <sc-if value="{{c.hasLockText}}" hint-placeholder-val="{{ false }}">
+            <p style="margin: 12px 0 0; font-size: 14px; color: #5F5E5A">{{c.lockText}}</p>
+          </sc-if>
+          <sc-if value="{{c.hasConfirm}}" hint-placeholder-val="{{ false }}">
+            <div id="{{c.confirmId}}" tabindex="-1" aria-labelledby="{{c.confirmHid}}" style="margin-top: 10px; padding: 14px 16px; border-radius: 10px; background: #FDF3E1; font-size: 15px; color: #3D3C39">
+              <h3 id="{{c.confirmHid}}" style="margin: 0; font-size: 16px">{{c.confirm.title}}</h3>
+              <ul style="margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px">
+                <sc-for list="{{c.confirm.lines}}" as="m" hint-placeholder-count="3"><li style="font-weight: {{m.weight}}">{{m.text}}</li></sc-for>
+              </ul>
+              <p style="margin: 8px 0 0">{{c.confirm.after}}</p>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px">
+                <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #1F6F5C; color: #FFFFFF">{{c.confirm.go}}</button>
+                <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Cancel</button>
+              </div>
+            </div>
+          </sc-if>
+        </section>
+      </sc-for>
+      <sc-if value="{{hasRest}}" hint-placeholder-val="{{ false }}">
+        <p style="margin: 0; padding: 14px 16px; border-radius: 12px; background: #F2F1ED; font-size: 15px">{{restText}} <button type="button" aria-expanded="false" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">{{restButton}}</button></p>
+      </sc-if>
+    </div>
+
+    <sc-if value="{{showBar}}" hint-placeholder-val="{{ false }}">
+      <div role="region" aria-label="Changes not saved" style="position: sticky; bottom: 0; margin-top: 20px; padding: 14px 16px; border-radius: 12px; background: #1D1D1B; color: #FFFFFF; display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <span style="flex: 1 1 320px; font-size: 15px">{{barText}}</span>
+        <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #FFFFFF; background: #FFFFFF; color: #1D1D1B">Save</button>
+        <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #FFFFFF; background: transparent; color: #FFFFFF">Discard</button>
+      </div>
+    </sc-if>
+    <sc-if value="{{conflict}}" hint-placeholder-val="{{ false }}">
+      <div role="alert" style="position: sticky; bottom: 0; margin-top: 20px; padding: 14px 16px; border-radius: 12px; background: #FCEBEA; border: 1px solid #E8B4B0; color: #3D3C39; display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <span style="flex: 1 1 320px; font-size: 15px"><strong style="color: #8C1D18">Not saved.</strong> Someone else changed "Agents at the same time" at 14:02. Reload to see their change, then make yours again.</span>
+        <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #1F6F5C; color: #FFFFFF">Reload</button>
+      </div>
+    </sc-if>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["inherited","overridden","save_conflict","locked_at_org","stricter_refused","locked_by_server","repo_agents","no_projects","make_project","lock_confirm","unlock_confirm","moving_repo","delete_project","personal_account","no_members_permission","no_database","no_sign_in"],"default":"inherited","section":"Example state"},"readOnly":{"editor":"boolean","default":false,"section":"Example state"},"$preview":{"width":1280,"height":2200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st = this.props.state ?? 'inherited';
+    const page = ['inherited', 'overridden', 'save_conflict'].includes(st) ? 'project'
+      : ['locked_at_org', 'stricter_refused', 'locked_by_server'].includes(st) ? 'repo'
+      : st === 'repo_agents' ? 'agents' : 'org';
+    // Amended 2026-11-01: organization and project pages have tabs (Overview, Projects for an organization, Rules, Agents, Usage).
+    const projectsTab = page === 'org' && ['no_projects', 'make_project', 'moving_repo', 'delete_project'].includes(st);
+    const personal = st === 'personal_account';
+    const off = st === 'no_database';
+    // Read-only: the example toggle, or the organization's admins can't be checked yet.
+    const ro = !!this.props.readOnly || st === 'no_members_permission' || st === 'no_sign_in';
+    const canEdit = !ro;
+    const orgName = personal ? 'your account octo-owner' : 'organization fabrikam';
+    const below = page === 'org' ? (personal ? 'projects and repositories in your account' : 'projects and repositories in fabrikam') : 'repositories in Mobile app';
+    const tone = {
+      here: { bg: '#E6F2EE', fg: '#1F6F5C', border: '#1F6F5C' },
+      from: { bg: '#F2F1ED', fg: '#3D3C39', border: '#8A8883' },
+      lock: { bg: '#FDF3E1', fg: '#6B4600', border: '#8A5A00' }
+    };
+    const ctl = (bad) => 'font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border-radius: 8px; background: #FFFFFF; border: ' + (bad ? '2px solid #B3261E' : '1px solid #8A8883');
+    const sel = (label, opts, pick, bad, desc) => ({ label, text: pick, isSelect: true, isInput: false, options: opts.map((t) => ({ text: t, sel: t === pick })), bad: bad ? 'true' : null, desc: desc || null, style: ctl(bad) });
+    const val = (label, text) => ({ label, text, isSelect: false, isInput: true, options: [], bad: null, desc: null, style: ctl(false) });
+    const Q1 = ['Nothing', 'Only docs', 'Small changes', 'Everything'];
+    const WHO = ['A reviewer agent', 'People, 1', 'People, 2'];
+    const parentWord = page === 'project' ? 'organization' : page === 'org' ? 'server' : 'project';
+    const A = (text, label) => ({ text, label: label || text });
+    // A card: kind is here / from / lock; editable only when set here and the person can change this level.
+    const card = (o) => {
+      const editable = o.kind === 'here' && canEdit && !o.textOnly;
+      const lockable = (page === 'org' || page === 'project') && canEdit && o.lockable !== false;
+      const locks = (o.stricter ? [['open', 'Yes'], ['locked', 'No, locked'], ['stricter', 'Only to make it stricter']] : [['open', 'Yes'], ['locked', 'No, locked']])
+        .map(([k, text]) => ({ name: o.id + '-lock', text, on: k === (o.lockOn || 'open') }));
+      const lockWords = { open: 'can change this.', locked: 'can’t change this: locked here.', stricter: 'may only make it stricter.' };
+      const lockShort = { open: 'lower levels can change it', locked: 'locked here', stricter: 'lower levels may only make it stricter' };
+      const away = (o.kind === 'from' || o.kind === 'lock') && !/server/i.test(o.marker);
+      return Object.assign({}, tone[o.kind], o, {
+        hasFloor: !!o.floor, hasWho: !!o.who, hasErr: !!o.err, errId: o.id + '-err', hasNote: !!o.note,
+        asControls: editable, asText: !editable,
+        actions: canEdit ? (o.actions || []) : [], hasActions: canEdit && !!(o.actions && o.actions.length),
+        hasLock: lockable, locks,
+        hasLockText: (page === 'org' || page === 'project') && !canEdit && o.lockable !== false,
+        lockText: 'The ' + below + ' ' + lockWords[o.lockOn || 'open'],
+        hasConfirm: !!o.confirm && canEdit, confirmId: o.id + '-confirm', confirmHid: o.id + '-confirm-h',
+        markerIsLink: away, markerIsText: !away, markerHref: 'Levels.dc.html', markerLabel: o.marker + ': open its settings',
+        lockOpen: !!o.confirm || (o.lockOn || 'open') !== 'open', lockSummary: 'Lock for lower levels (now: ' + lockShort[o.lockOn || 'open'] + ')',
+        hasDrift: !!o.drift && (page === 'org' || page === 'project'), driftTitle: 'Set differently below:',
+        driftItems: (o.drift ? o.drift.items : []).map(([name, value], i, a) => ({ name, value, href: 'Levels.dc.html', sep: i < a.length - 1 ? ' and' : '.' })),
+        driftAfter: o.drift ? o.drift.after : ''
+      });
+    };
+    const serverFloor = 'This server’s minimum: failing tests block every merge';
+
+    let cards = [];
+    if (page === 'project') {
+      const over = st !== 'inherited';
+      cards = [
+        card({ id: 'who', title: 'Who may merge', kind: over ? 'here' : 'from', marker: over ? 'Set here' : 'From organization fabrikam',
+          floor: 'Projects and repositories in fabrikam may only make it stricter (from organization fabrikam)',
+          fields: [sel('1. What may agents merge on their own, once tests pass?', Q1, over ? 'Nothing' : 'Only docs'),
+                   sel('2. Who approves everything else?', WHO, 'A reviewer agent'),
+                   sel('3. Changes to risky files need', WHO, 'People, 1')],
+          actions: over ? [A('Use the organization value', 'Use the organization value for who may merge')] : [A('Set it here', 'Set it here: who may merge')], stricter: true }),
+        card({ id: 'risky', title: 'Risky files', kind: 'from', marker: 'From organization fabrikam', floor: 'Projects and repositories in fabrikam may only add to this list (from organization fabrikam)',
+          fields: [val('Which files?', '**/migrations/** **/auth/** **/payments/** .github/** and 33 more')],
+          actions: [A('Add files here', 'Add risky files here')], stricter: true }),
+        card({ id: 'agents', title: 'Agents at the same time', kind: over ? 'here' : 'from', marker: over ? 'Set here' : 'From organization fabrikam',
+          drift: { items: [['repository [org]/[repo-d]', '(1 to 1)']], after: 'Its own value applies there.' },
+          fields: [val('Fewest', '1'), val('Most', over ? '3' : '2')], actions: over ? [A('Use the organization value', 'Use the organization value for agents at the same time')] : [A('Set it here', 'Set it here: agents at the same time')], stricter: true }),
+        card({ id: 'instr', title: 'What agents are told with each task', kind: 'lock', marker: 'Locked by organization fabrikam',
+          who: 'Organization admins can unlock it: octo-owner.', fields: [val('Instructions', 'Work on {task} in {repo} on a new branch, touching only the files you were given…')], lockable: false })
+      ];
+    } else if (page === 'repo') {
+      if (st === 'stricter_refused') {
+        cards = [card({ id: 'who', title: 'Who may merge', kind: 'here', marker: 'Set here (not saved yet)',
+          floor: 'May only be stricter than organization fabrikam’s rules (question 1: Only docs) and ' + 'this server’s minimum',
+          fields: [sel('1. What may agents merge on their own, once tests pass?', Q1, 'Everything', true, 'who-err'), sel('3. Changes to risky files need', WHO, 'People, 1')],
+          err: 'Looser than organization fabrikam allows. Choose "Only docs" or "Nothing".',
+          note: 'Question 2 isn’t asked with "Everything".', actions: [A('Use the project value', 'Use the project value for who may merge')] })];
+      } else if (st === 'locked_by_server') {
+        cards = [
+          card({ id: 'label', title: 'Tasks are issues with the label', kind: 'lock', marker: 'Locked by this server’s settings', who: 'Whoever runs the server can change it.', fields: [val('Label', 'agent-ready')] }),
+          card({ id: 'who', title: 'Who may merge', kind: 'here', marker: 'Set here', floor: serverFloor, textOnly: true,
+            fields: [val('You’ve written your own rules', 'These rules don’t fit the three questions. In short:'),
+                     val('Line 1', 'Risky files: a reviewer agent.'), val('Line 2', 'Tests not passing: nobody merges it.'), val('Anything else', 'A reviewer agent.')],
+            note: 'Your own lines under Advanced put "Risky files" before "Tests not passing". Failing tests still block every merge: this server’s minimum comes first.',
+            actions: [A('Start again from the 3 questions'), A('Use the project value', 'Use the project value for who may merge')] })
+        ];
+      } else {
+        cards = [
+          card({ id: 'who', title: 'Who may merge', kind: 'lock', marker: 'Locked by organization fabrikam', who: 'Organization admins can unlock it: octo-owner.',
+            fields: [val('1. What may agents merge on their own, once tests pass?', 'Only docs'), val('2. Who approves everything else?', 'A reviewer agent'), val('3. Changes to risky files need', 'People, 1')],
+            note: 'This repository’s own rules ("Small changes", "A reviewer agent", "A reviewer agent") are kept but don’t apply while organization fabrikam locks this. They apply again if they unlock.',
+            actions: [A('Use the locked value and forget mine', 'Use the locked value and forget this repository’s own rules')] }),
+          card({ id: 'agents', title: 'Agents at the same time', kind: 'from', marker: 'From project Mobile app', fields: [val('Fewest', '1'), val('Most', '3')], actions: [A('Set it here', 'Set it here: agents at the same time')] }),
+          card({ id: 'claim', title: 'Take a task back after', kind: 'here', marker: 'Set here', fields: [val('Minutes without news', '180')], actions: [A('Use the project value', 'Use the project value for taking a task back')] })
+        ];
+      }
+    } else if (page === 'agents') {
+      cards = [
+        card({ id: 'start', title: 'Let Mergepace start your agents', kind: 'from', marker: 'From project Mobile app', textOnly: true,
+          fields: [val('Builder', 'Claude Code scheduled task · working · last start 14:05'), val('Reviewer', 'Webhook · paused here')],
+          note: 'These launchers are shared by every repository in Mobile app: their hourly limit and whether they work are shared too. Pausing here only stops starts for this repository.',
+          actions: [A('Pause here', 'Pause here: the builder'), A('Resume here', 'Resume here: the reviewer'), A('Set launchers here', 'Set launchers here for this repository')] }),
+        card({ id: 'budget', title: 'Daily start budget', kind: 'lock', marker: 'Locked by organization fabrikam', who: 'Organization admins can unlock it: octo-owner.', fields: [val('Starts per day', '24 (11 used today)')] }),
+        card({ id: 'paused', title: 'Starting agents', kind: 'here', marker: 'Set here', textOnly: true, floor: 'Projects and repositories in fabrikam may only pause it (from organization fabrikam)',
+          fields: [val('Mergepace starts agents here', 'Yes')], note: 'Pausing is always allowed, even where settings are locked.', actions: [A('Pause all starts here')] })
+      ];
+    } else if (!off && !projectsTab) {
+      const lockOn = st === 'unlock_confirm' ? 'open' : st === 'lock_confirm' ? 'locked' : 'open';
+      cards = [
+        card({ id: 'agents', title: 'Agents at the same time', kind: 'here', marker: 'Set here', fields: [val('Fewest', '1'), val('Most', '2')],
+          drift: lockOn === 'locked' ? null : { items: [['project Mobile app', '(1 to 3)'], ['repository [org]/[repo-b]', '(2 to 4)']], after: 'Their own values apply there; locking would stop that.' },
+          actions: [A('Use the server value', 'Use the server value for agents at the same time')], stricter: true, lockOn,
+          confirm: st === 'lock_confirm' ? { title: 'Lock "Agents at the same time" at 1 to 2?', lines: [
+              { text: 'After you lock it, ' + below + ' can’t change this.', weight: 400 },
+              { text: 'Locking stops 2 lower levels from using their own value. Their values are kept and apply again if you unlock: project Mobile app (1 to 3), repository [org]/[repo-b] (2 to 4).', weight: 400 }],
+              after: 'Nothing changes until you lock it.', go: 'Lock it' }
+            : st === 'unlock_confirm' ? { title: 'Unlock "Agents at the same time"?', lines: [
+              { text: 'Looser: project Mobile app was 1 to 2 (locked here), now 1 to 3 (its own value comes back). It applies to the repositories in Mobile app that don’t set their own.', weight: 600 },
+              { text: 'Looser: repository [org]/[repo-b] was 1 to 2 (locked here), now 2 to 4 (its own value comes back).', weight: 600 },
+              { text: 'The other 3 repositories keep 1 to 2 from here.', weight: 400 }],
+              after: 'Nothing changes until you unlock it.', go: 'Unlock it' } : null }),
+        card({ id: 'who', title: 'Who may merge', kind: 'here', marker: 'Set here', floor: serverFloor,
+          fields: [sel('1. What may agents merge on their own, once tests pass?', Q1, 'Only docs'), sel('2. Who approves everything else?', WHO, 'A reviewer agent'), sel('3. Changes to risky files need', WHO, 'People, 1')],
+          actions: [A('Use the server value', 'Use the server value for who may merge')], stricter: true, lockOn: 'stricter' })
+      ];
+    }
+
+    const groups = st === 'no_projects' ? [['Not in a project', ['[org]/[repo-a]', '[org]/[repo-b]', '[org]/[repo-d]', '[org]/[repo-e]', '[org]/[repo-c]']]]
+      : st === 'make_project' ? [['Client X', ['[org]/[repo-a]', '[org]/[repo-b]']], ['Not in a project', ['[org]/[repo-d]', '[org]/[repo-e]', '[org]/[repo-c]']]]
+      : [['Client X', ['[org]/[repo-a]', '[org]/[repo-b]']], ['Mobile app', ['[org]/[repo-d]']], ['Not in a project', ['[org]/[repo-e]', '[org]/[repo-c]']]];
+    const names = groups.map((g) => g[0]);
+    const projects = groups.map(([name, repos]) => ({
+      name, href: name === 'Not in a project' ? '#projects' : 'Org.dc.html', editable: name !== 'Not in a project' && canEdit,
+      count: repos.length + (repos.length === 1 ? ' repository' : ' repositories'),
+      renameLabel: 'Rename project ' + name, deleteLabel: 'Delete project ' + name,
+      repos: repos.map((r) => ({ name: r, moveLabel: 'Move ' + r, selectLabel: 'Move to, for ' + r,
+        options: (st === 'no_projects' ? ['Not in a project'] : names).map((t) => ({ text: t, sel: st === 'moving_repo' && r === '[org]/[repo-b]' ? t === 'Mobile app' : t === name })) }))
+    }));
+    const previews = {
+      moving_repo: { title: 'Moving [org]/[repo-b] from project Client X to project Mobile app changes:', lines: [
+        { text: 'Looser: "Anything else" was 1 person (from project Client X), now a reviewer agent (from organization fabrikam).', weight: 600 },
+        { text: 'Looser: risky files: 3 patterns are no longer on the list (from project Client X): **/billing/** and 2 more.', weight: 600 },
+        { text: 'Agents at the same time: was 1 to 2 (from project Client X), now 1 to 3 (from project Mobile app).', weight: 400 },
+        { text: 'Locked by organization fabrikam: what agents are told with each task (no change).', weight: 400 },
+        { text: 'Kept: this repository’s own task time, 180 minutes.', weight: 400 }], after: 'Nothing changes until you move it.', go: 'Move it' },
+      delete_project: { title: 'Deleting project Client X moves its 2 repositories to "Not in a project". It changes:', lines: [
+        { text: 'Looser: [org]/[repo-a] and [org]/[repo-b]: "Anything else" was 1 person (from project Client X), now a reviewer agent (from organization fabrikam).', weight: 600 },
+        { text: '[org]/[repo-a] and [org]/[repo-b]: agents at the same time stay 1 to 2 (now from organization fabrikam).', weight: 400 },
+        { text: 'The project’s launcher "Client X builder" is removed, and its secret deleted. [org]/[repo-a] and [org]/[repo-b] then have no launcher.', weight: 400 },
+        { text: 'You can undo the delete for 30 days: the project, its settings and locks come back, and its launcher comes back paused, without its secret.', weight: 400 }], after: 'Nothing changes until you delete it.', go: 'Delete it' }
+    };
+    const preview = previews[st];
+
+    const levelTitle = page === 'org' ? (personal ? 'Your account octo-owner: settings' : 'Organization fabrikam: settings') : page === 'project' ? 'Project Mobile app: settings' : '[org]/[repo-d]';
+    const crumbs = page === 'org' ? [[personal ? 'Your account octo-owner' : 'Organization fabrikam', true]] : page === 'project' ? [['Organization fabrikam', false], ['Project Mobile app', true]]
+      : [['Organization fabrikam', false], ['Project Mobile app', false], ['[org]/[repo-d]', true]];
+    const banners = {
+      no_database: ['Organization and project settings need a database', 'Without one, Mergepace can’t keep them. Repositories keep their own settings, with this server’s minimum. Whoever runs this server sets DATABASE_URL.'],
+      no_sign_in: ['Organization and project settings can’t be changed without sign-in with GitHub', 'Without it, Mergepace can’t tell who administers organization fabrikam. The values and locks saved here still apply. Whoever runs this server turns sign-in on.'],
+      no_members_permission: ['Mergepace can’t tell who administers organization fabrikam yet', 'An owner of fabrikam gives the Mergepace app "Members: read" on GitHub. Until then, these settings can be seen but not changed.']
+    };
+    const b = banners[st];
+    const pick = [['[org]/[repo-d]', true, 'not in a project'], ['[org]/[repo-e]', false, 'not in a project'], ['[org]/[repo-c]', false, 'not in a project'],
+      ['[org]/[repo-a]', false, 'now in Client X'], ['[org]/[repo-b]', true, 'now in Client X']].map(([name, on, now]) => ({ name, on, now }));
+    const tabStyle = (on) => on ? 'padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C' : 'padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none';
+    return {
+      ro: ro && !off, canEdit, isRepo: page === 'repo' || page === 'agents',
+      tabs: [['Rules', 'Rules.dc.html', page === 'repo'], ['Agents', 'Connect.dc.html', page === 'agents']].map(([text, href, on]) => ({ text, href, current: on ? 'page' : null, style: tabStyle(on) })),
+      switchLabel: page === 'repo' || page === 'agents' ? 'Change repository, now [org]/[repo-d]' : 'Change organization or project, now ' + (page === 'org' ? orgName : 'project Mobile app'),
+      switchText: page === 'repo' || page === 'agents' ? '[org]/[repo-d]' : page === 'org' ? (personal ? 'octo-owner' : 'fabrikam') : 'fabrikam › Mobile app',
+      crumbs: crumbs.map(([text, cur]) => ({ text, href: cur ? '#main' : 'Levels.dc.html', current: cur ? 'page' : null, sep: cur ? '' : ' ›' })),
+      title: levelTitle,
+      intro: projectsTab ? 'Group the repositories in ' + orgName + ' into projects. A project’s repositories share its settings, and its numbers add up on its Overview.'
+        : page === 'org' ? 'These settings apply to every repository in ' + orgName + ', unless a project or a repository sets its own. This server’s locks come first.'
+        : page === 'project' ? 'These settings apply to the 1 repository in Mobile app, unless it sets its own. Where nothing is set here, the organization’s value applies.'
+        : 'Settings for this repository. Where it sets nothing, its project’s or organization’s value applies; each setting says which.',
+      hasBanner: !!b, bannerTitle: b ? b[0] : '', bannerText: b ? b[1] : '', bannerHref: 'https://github.com/mergepace/mergepace/blob/main/docs/' + (st === 'no_database' ? 'hosting.md' : 'github-app.md'),
+      roText: page === 'org' || page === 'project' ? 'You can see these settings. Changing and locking them needs admin access to ' + orgName + '.' : 'You can see these settings. Changing them needs admin access to the repository.',
+      showProjects: projectsTab && !off, making: st === 'make_project' && canEdit, pick,
+      isLevel: page === 'org' || page === 'project', levelNavLabel: page === 'project' ? 'Project' : 'Organization',
+      levelTabs: (page === 'project' ? ['Overview', 'Rules', 'Agents', 'Usage'] : ['Overview', 'Projects', 'Rules', 'Agents', 'Usage']).map((text) => {
+        const on = projectsTab ? text === 'Projects' : text === 'Rules';
+        return { text, href: text === 'Overview' ? 'Org.dc.html' : on ? '#main' : 'Levels.dc.html', current: on ? 'page' : null, style: tabStyle(on) };
+      }),
+      hasRest: (page === 'org' || page === 'project') && !projectsTab && !off,
+      restText: page === 'project' ? '8 more settings follow this server, among them Aim to merge within (2 hours) and the daily start budget (24).' : '10 more settings follow this server.',
+      restButton: 'Show them', noProjects: st === 'no_projects', hasProjects: st !== 'no_projects', projects,
+      hasPreview: !!preview && canEdit, preview: preview || { title: '', lines: [], after: '', go: '' },
+      refused: st === 'stricter_refused' && canEdit,
+      lockQuestion: 'Can ' + below + ' change this?',
+      cards,
+      showBar: (st === 'stricter_refused' || st === 'overridden') && canEdit, conflict: st === 'save_conflict' && canEdit,
+      barText: st === 'stricter_refused' ? 'You have changes that aren’t saved, and 1 answer needs fixing first (marked below). Save takes you to it.'
+        : 'You have changes that aren’t saved. They apply to every repository in Mobile app that doesn’t set its own, only after you save.'
+    };
+  }
+}
+</script>
+</body>
+</html>

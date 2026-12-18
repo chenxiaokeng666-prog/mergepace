@@ -1,0 +1,656 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/setupcheck"
+	"github.com/mergepace/mergepace/internal/stuck"
+)
+
+// repoAskNeed is the Needs-you item for a required file that waits for an
+// answer only a person can give (license, security, owners): never made
+// without it. Fields are the same picks as on Set up, answered here: the
+// form posts to the same handler (Action) and comes back to Today. Each
+// row's Link opens the step on Set up, only as a fallback.
+type repoAskNeed struct {
+	Rows   []reachedRow
+	Fields []setupField
+	Action string
+	// Form is the item's form (the questions and the picks, drawn by Set
+	// up's own picks template), which the row's one button submits.
+	Form template.HTML
+}
+
+// repoAskFormID is the id of the form in the repository-files item.
+const repoAskFormID = "repo-ask"
+
+// repoAskForm draws the item's form: each question, then Set up's picks.
+func (s *Server) repoAskForm(n *repoAskNeed) template.HTML {
+	picks, err := s.partial("repo", "setupfields", n.Fields)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(`<form id="` + repoAskFormID + `" method="post" action="` + template.HTMLEscapeString(n.Action) + `" class="repo-ask" hx-boost="true"><input type="hidden" name="back" value="today">`)
+	for _, r := range n.Rows {
+		b.WriteString("<strong>" + template.HTMLEscapeString(r.Text) + "</strong><br>")
+	}
+	b.WriteString(string(picks) + "</form>")
+	return template.HTML(b.String())
+}
+
+// repoAskNeedFor is the item for repo, for a viewer who may change its
+// setup; nil when no required license or security is waiting for an answer.
+func (s *Server) repoAskNeedFor(ctx context.Context, r *http.Request, repo string) *repoAskNeed {
+	if s.Setup == nil {
+		return nil
+	}
+	asks := s.requiredAsks(ctx, repo)
+	if len(asks) == 0 {
+		return nil
+	}
+	if ok, err := s.editAccess(ctx, r, repo, false); err != nil || !ok {
+		return nil
+	}
+	n := &repoAskNeed{}
+	for _, q := range asks {
+		n.Rows = append(n.Rows, reachedRow{Text: q.Ask + " " + repoFileLabelOf(q.Kind) + " is required here.", Link: repoPath(repo) + "/setup"})
+		n.Fields = append(n.Fields, s.repoFilesField(ctx, repo, q))
+	}
+	n.Action = repoPath(repo) + "/setup/" + setupRepoFilesTask
+	n.Form = s.repoAskForm(n)
+	return n
+}
+
+// optionalStep says a Setup row that is to do is one of the optional steps
+// (usage reports, a second reviewer account): worth doing, but nothing waits
+// for it, so it isn't one of the things that need a person (#3746). Today
+// shows it as a quiet suggestion.
+func optionalStep(r setupcheck.Row) bool {
+	return r.Key == setupcheck.KeyUsageReport || r.Key == setupcheck.KeyReviewers
+}
+
+// needLine is the first thing that needs a person, as the answer banner
+// names it: what it is and where its fix is.
+type needLine struct {
+	Text, Action, Href string
+}
+
+// FirstNeed is the first item of Needs you, in the order the list shows
+// them, so the banner can name it ("Set up the usage report · Fix it");
+// nil when none can be named. More is how many others the banner counts.
+func (d liveData) FirstNeed() *needLine {
+	repo := repoPath(d.Repo)
+	switch {
+	case len(d.Seen.Waiting) > 0:
+		return &needLine{Text: "An agent isn't accepted yet", Action: "Open Team", Href: repo + "/team"}
+	case len(d.Stuck) > 0:
+		for _, it := range d.Stuck {
+			if it.Kind == stuck.MainRed {
+				continue
+			}
+			href := it.URL
+			if href == "" {
+				href = repo
+			}
+			return &needLine{Text: strings.TrimSpace(it.Why), Action: "Fix it", Href: href}
+		}
+	}
+	switch {
+	case len(d.Over.ForYou) > 0:
+		p := d.Over.ForYou[0]
+		return &needLine{Text: fmt.Sprintf("#%d “%s” %s", p.Number, p.Title, p.Needs), Action: "Open it", Href: p.Link}
+	case len(d.Held) > 0:
+		if len(d.Held) == 1 {
+			return &needLine{Text: strings.TrimSpace(d.Held[0].Ref + " isn't handed out yet"), Action: "See it", Href: "#waiting"}
+		}
+		return &needLine{Text: d.HeldTitle(), Action: "See it", Href: "#waiting"}
+	case d.TurnOn != "":
+		return &needLine{Text: "Watching only: agents get no tasks", Action: "Turn on", Href: d.TurnOn}
+	case d.RunsAs != nil:
+		// The item's button posts (#3786), so the banner goes to it.
+		return &needLine{Text: d.RunsAs.Text, Action: "See it", Href: "#waiting"}
+	case d.APILimit != nil:
+		return &needLine{Text: d.APILimit.Text, Action: "See GitHub calls", Href: d.APILimit.Href}
+	case d.Rotation != "":
+		return &needLine{Text: rotationTitle, Action: rotationAction, Href: rotationLink}
+	case d.Proposals != nil && len(d.Proposals.Rows) > 0:
+		// Apply and Skip post, so the banner goes to the item.
+		return &needLine{Text: "Proposed: “" + d.Proposals.Rows[0].Title + "”", Action: "See it", Href: "#waiting"}
+	case len(d.Looser) > 0:
+		return &needLine{Text: d.Looser[0].Text, Action: d.Looser[0].Label, Href: d.Looser[0].Home}
+	case len(d.Reached) > 0:
+		return &needLine{Text: d.Reached[0].Text, Action: "Open Team", Href: d.Reached[0].Link}
+	case d.RepoAsk != nil && len(d.RepoAsk.Rows) > 0:
+		// The pick is in the item (a form), so the banner goes to it.
+		return &needLine{Text: d.RepoAsk.Rows[0].Text, Action: "Answer it", Href: "#waiting"}
+	}
+	if n := d.Over.SetupNeed; n != nil {
+		return &needLine{Text: n.Text, Action: n.Action, Href: n.Href}
+	}
+	if d.SetupReq() > 0 {
+		return &needLine{Text: "Finish setup: " + plural(d.SetupReq(), "step", "steps") + " left", Action: "Open setup", Href: repo + "/setup"}
+	}
+	return nil
+}
+
+// NeedsMore is how many of the things that need a person come after the
+// first one FirstNeed names.
+func (d liveData) NeedsMore() int {
+	return max(d.Waiting-1, 0)
+}
+
+// SetupReq is the Setup steps left that need a person: SetupTodo without
+// the optional ones.
+func (d liveData) SetupReq() int {
+	return max(d.SetupTodo-d.SetupOptional, 0)
+}
+
+// HeldAllowable are the held rows an Allow all releases.
+func (d liveData) HeldAllowable() []heldRow { return heldAllowable(d.Held) }
+
+// heldTaskLines are repo_status's held lines for tasks held for a person:
+// one for each, naming the file behind the hold (#4696).
+func heldTaskLines(rows []heldRow) []string {
+	var out []string
+	for _, h := range rows {
+		switch {
+		case h.GivenBack:
+			line := h.Ref + " waits for a person: builders gave it back twice with no pull request."
+			if len(h.Todo) > 0 {
+				line += " Still to do, from its Done when (the task's own text, from outside Mergepace): " + strings.Join(h.Todo, "; ") + "."
+			}
+			out = append(out, line+" Read its last comments; if it is already done, close the issue, otherwise correct it if needed and press Hand it out again on Today.")
+		case h.Fix:
+			out = append(out, h.Ref+" isn't handed out: its Paths line can't be read. Correct it on the issue.")
+		case h.File != "":
+			out = append(out, h.Ref+" waits for a person to allow it: it reaches "+h.File+".")
+		default:
+			out = append(out, h.Ref+" waits for a person to allow it: "+strings.ToLower(h.Why[:1])+h.Why[1:])
+		}
+	}
+	return out
+}
+
+// Needs you as shared rows (#4134, "Layout (amendment, 2026-11-20)"): every
+// item is one row, with a title, one short line (twelve words or fewer), a
+// pill and one button that does the fix. What a row leaves out (files,
+// agent names, logins, the long sentences) is folded under Details, so no
+// path, glob or login shows outside it.
+
+// needKindTitles are the stuck kinds' row titles, in plain words.
+var needKindTitles = map[string]string{
+	stuck.ReviewWaiting:      "Waiting for a review",
+	stuck.ReviewNotStarted:   "No review has started",
+	stuck.ChangesNotFixed:    "Requested changes not fixed",
+	stuck.ChangesUnchecked:   "Changes were requested",
+	stuck.FailingNotFixed:    "Failing tests not fixed",
+	stuck.ApprovedNotMerged:  "Approved but not merged",
+	stuck.MergeFailed:        "The merge was refused",
+	stuck.StartBlocked:       "No agent can start",
+	stuck.MergeConflict:      "Merge conflict",
+	stuck.ClaimQuiet:         "An agent has gone quiet",
+	stuck.NoAgent:            "No agent is working",
+	stuck.WaitingDone:        "Waiting for work that is done",
+	stuck.MainRed:            "Tests on main fail",
+	stuck.NoMerges:           "Nothing has merged lately",
+	stuck.Held:               "Held for you",
+	stuck.CINotStarted:       "CI doesn't start",
+	stuck.CIStopped:          "CI stopped",
+	stuck.FlakyTest:          "A test fails at random",
+	stuck.ReviewNotCounted:   "A review didn't count",
+	stuck.NoChanges:          "An agent made no changes",
+	stuck.NeedsAnswer:        "A question waits for you",
+	stuck.QuestionSettled:    "A question is answered",
+	stuck.PathsUnread:        "A Paths line can't be read",
+	stuck.WaitingNotTask:     "Waiting for something that isn't a task",
+	stuck.SendBackRounds:     "Sent back again and again",
+	stuck.TaskDoneElsewhere:  "A task is done elsewhere",
+	stuck.IssueDoneElsewhere: "An issue is done elsewhere",
+	stuck.AbandonedDraft:     "A draft pull request is abandoned",
+	stuck.PullBlocksTasks:    "A pull request blocks tasks",
+	stuck.ChecksMissing:      "Checks are missing",
+}
+
+// needPost is a Needs-you button that posts to the repository's path and
+// answers in the live part.
+func (d liveData) needPost(label, path string, pairs ...string) *uiAction {
+	a := uiPostAction(label, repoPath(d.Repo)+path, pairs...)
+	a.Target, a.Swap = "#live", "innerHTML"
+	return a
+}
+
+// needLink is a Needs-you button that opens a page.
+func needLink(label, href string) *uiAction { return &uiAction{Label: label, Href: href} }
+
+// needWhy is the quiet "Why" button of a row about a pull request or a
+// task: it opens that item's why page (whyPRPath, whyTaskPath).
+func needWhy(href string) *uiAction { return &uiAction{Label: "Why", Href: href} }
+
+// needSince is "Waiting since <time>", the line of an item that began at t.
+func needSince(t time.Time) template.HTML {
+	if t.IsZero() {
+		return ""
+	}
+	return "Waiting since " + when(t)
+}
+
+// stuckRow is the i-th "Stuck now" item as a row, with a "Why" link when
+// it is about a pull request or a task.
+func (d liveData) stuckRow(i int, l stuckLine) uiRow {
+	r := d.stuckRowBase(i, l)
+	repo := d.Repo
+	switch ref := strings.TrimSpace(l.Ref); {
+	case l.SetAside != "":
+		r.Also = append(r.Also, needWhy(whyTaskPath(repo, l.SetAside)))
+	case strings.HasPrefix(ref, "PR #"):
+		if n, err := strconv.Atoi(strings.TrimPrefix(ref, "PR #")); err == nil && n > 0 {
+			r.Also = append(r.Also, needWhy(whyPRPath(repo, n)))
+		}
+	}
+	if l.Note != "" && l.Kind != stuck.NeedsAnswer {
+		// What a press on this row just did (startBuilderCards).
+		r.Note = &uiNotice{Tone: toneOK, Text: l.Note}
+	}
+	if l.Kind == stuck.NeedsAnswer {
+		// A question's options as buttons, for a person who may answer
+		// (#5269); after a press, what it did instead. Decisions are one
+		// link away for everyone.
+		switch {
+		case l.Note != "":
+			r.Note = &uiNotice{Tone: toneOK, Text: l.Note}
+		case d.CanAnswer && len(l.Options) > 0:
+			r.Also = append(r.Also, d.answerButtons(l)...)
+		}
+		r.Also = append(r.Also, needLink("See all decisions", decisionsPath(repo)))
+	}
+	return r
+}
+
+func (d liveData) stuckRowBase(i int, l stuckLine) uiRow {
+	repo := repoPath(d.Repo)
+	r := uiRow{Href: l.URL, Pill: &uiPill{Text: "Stuck", Tone: toneWarn}, LineHTML: needSince(l.Since)}
+	switch {
+	case l.GivenBack:
+		r.Title = l.SetAside
+		if l.Title != "" {
+			r.Title += " “" + l.Title + "”"
+		}
+		r.LineHTML = "Given back twice with no pull request"
+		r.Details = []string{l.Reason, "Read its last comments: if it is already done, close it; if not, correct it if needed and hand it out again."}
+		for _, t := range l.Todo {
+			r.Details = append(r.Details, "Still to do: "+t)
+		}
+	case l.SetAside != "":
+		r.Title = l.SetAside
+		r.LineHTML = "Needs a person or a split: " + template.HTML(plural(l.Rounds, "review round", "review rounds"))
+		r.Details = []string{l.PageFix()}
+	default:
+		r.Title = needKindTitles[l.Kind]
+		if r.Title == "" {
+			r.Title = "Needs a look"
+		}
+		if strings.HasPrefix(l.Ref, "#") || strings.HasPrefix(l.Ref, "PR #") {
+			r.Title += " " + strings.TrimPrefix(l.Ref, "PR ")
+		}
+		fix := l.Fix
+		if l.URL != "" || l.RulesPage() != "" || l.AgentsPage() != "" || l.Copy != "" {
+			fix = l.PageFix()
+		}
+		r.Details = []string{l.Why, fix}
+		if l.Kind == stuck.ApprovedNotMerged && len(l.Refs) > 1 {
+			// Several pull requests behind one holder: one row, the list
+			// folded under it (#5808). A single one stays as it is.
+			r.Fold = groupedRefsFold(l)
+		}
+	}
+	if l.SetAside != "" || l.GivenBack {
+		if d.CanHandOut {
+			r.Action = d.needPost("Hand it out again", "/tasks/hand-out-again", "task", l.SetAside)
+			if l.URL != "" {
+				r.Also = []*uiAction{{Label: "Open it", Href: l.URL}}
+			}
+		} else {
+			r.Action = needLink("Open it", l.URL)
+			r.Details = append(r.Details, "Someone with write access, signed in with GitHub, can hand it out again here.")
+		}
+		if l.GivenBack && l.URL != "" && d.CanHandOut {
+			r.Also = []*uiAction{{Label: "Close on GitHub ↗", Href: l.URL}}
+		}
+		return r
+	}
+	switch {
+	case l.Kind == stuck.CINotStarted:
+		r.Action = d.needPost("CI is fixed", "/ci-fixed")
+	case l.Kind == stuck.QuestionSettled:
+		r.Action = d.needPost("Remove "+l.RemoveLabel, "/remove-question-label", "ref", l.Ref)
+	case l.Copy != "":
+		id := "copy-stuck-" + strconv.Itoa(i)
+		r.Fold = &uiFold{Summary: "Task to copy", Extra: template.HTML(`<textarea readonly rows="3" id="` + id + `" aria-label="Task to copy">` + template.HTMLEscapeString(l.Copy) + `</textarea>`)}
+		r.Action = &uiAction{Label: "Copy", Copy: id}
+	case l.AgentsPage() != "" || l.RulesPage() != "":
+		// The pages the fix names: the first is the button, the other the
+		// quiet one.
+		var pages []*uiAction
+		if p := l.AgentsPage(); p != "" {
+			pages = append(pages, needLink("Open Team", p))
+		}
+		if p := l.RulesPage(); p != "" {
+			pages = append(pages, needLink("Open the Rules page", p))
+		}
+		r.Action, r.Also = pages[0], pages[1:]
+	case l.URL != "":
+		r.Action = needLink("Open it", l.URL)
+	default:
+		r.Action = needLink("Open Team", repo+"/team")
+	}
+	d.startBuilderRow(&r, l)
+	d.runAgainRow(&r, l)
+	return r
+}
+
+// pullNeedRow is a pull request that waits for a person as a row.
+func (d liveData) pullNeedRow(p overviewPull) uiRow {
+	r := uiRow{Title: fmt.Sprintf("#%d %s", p.Number, p.Title), Href: p.Link, Pill: &uiPill{Text: "Needs you", Tone: toneWarn}, Details: []string{p.Facts}}
+	open := &uiAction{Label: "Open on GitHub ↗", Href: p.Link}
+	switch {
+	case p.AllowTask != "":
+		r.Line = "It changes agent rules or CI: allow it or close it."
+		r.Details = append(r.Details, "Allow "+p.AllowTask+" for the files it changes, and the merge rules decide it as usual. If it shouldn't change them, close it on GitHub.")
+		if d.CanAllow {
+			r.Action = d.needPost("Allow", "/tasks/allow", "task", p.AllowTask, "pr", strconv.Itoa(p.Number))
+			r.Also = []*uiAction{open}
+		} else {
+			r.Action = open
+			r.Details = append(r.Details, d.AllowNote)
+		}
+	case p.NoTask && !p.Short:
+		r.Line = "Approve it on GitHub, or close it there."
+		r.Action = &uiAction{Label: "Approve on GitHub ↗", Href: p.Link}
+	case p.Short:
+		r.Line = "No one else can approve it."
+		can := fmt.Sprintf("only %d other people can", p.Can)
+		switch p.Can {
+		case 0:
+			can = "no one else can"
+		case 1:
+			can = "only 1 other person can"
+		}
+		r.Details = append(r.Details, "Your agents open pull requests under your GitHub account, so GitHub doesn't let you approve this one, and "+can+". Add a reviewer with its own account, or change the rule.")
+		r.Action = needLink("Add a reviewer account", repoPath(d.Repo)+"/rules?open=approvers#approvers")
+		r.Also = []*uiAction{needLink("Change the rule", repoPath(d.Repo)+"/rules")}
+	default:
+		r.Line = p.Needs
+		r.Details = append(r.Details, "After "+d.People(p.People)+" approve, the agent merges it on its next run, or you can merge it on GitHub.")
+		r.Action = &uiAction{Label: "Approve on GitHub ↗", Href: p.Link}
+	}
+	return r
+}
+
+// NeedRows is Needs you as shared rows, in the order the list has always
+// had: agents to accept, what is stuck, pull requests for people, held
+// tasks, then the repository's own questions and setup. The first button is
+// the filled one: one per list.
+func (d liveData) NeedRows() []uiRow {
+	repo := repoPath(d.Repo)
+	var out []uiRow
+	// quiet are the rows whose button stays outlined (a split that goes
+	// ahead on its own after 24 hours).
+	var quiet []bool
+	add := func(r uiRow, q ...bool) {
+		r.Include = seenInclude
+		out = append(out, r)
+		quiet = append(quiet, len(q) > 0 && q[0])
+	}
+	if d.PullsUnread {
+		add(uiRow{Title: "Couldn't read pull requests", Line: "Some may wait for you. Try again in a moment.",
+			Pill:   &uiPill{Text: "Check", Tone: toneWarn},
+			Action: &uiAction{Label: "Try again", Href: repo, Get: repo + "/live", Target: "#live", Swap: "innerHTML"}})
+	}
+	for _, a := range d.Seen.Waiting {
+		r := uiRow{Title: "Agent not accepted yet", LineHTML: "It gets no work until an admin accepts it", Pill: &uiPill{Text: "New agent", Tone: toneWarn},
+			Details: []string{a.Line}, Action: needLink("Open Team", repo+"/team")}
+		if d.Seen.Admin {
+			r.Action = d.needPost("Accept", "/agents/accept", "agent", a.Name)
+		}
+		add(r)
+	}
+	if n := d.Seen.WaitingMore; n > 0 {
+		add(uiRow{Title: plural(n, "more agent", "more agents") + " not accepted yet", Line: "They get no work until an admin accepts them.",
+			Pill: &uiPill{Text: "New agent", Tone: toneWarn}, Action: needLink("See agents", d.Seen.OpenLink())})
+	}
+	for i, l := range d.Stuck {
+		add(d.stuckRow(i, l))
+	}
+	for _, p := range d.Over.ForYou {
+		row := d.pullNeedRow(p)
+		row.Details = append(row.Details, checklistNeedLines(p)...)
+		row.Also = append(row.Also, needWhy(whyPRPath(d.Repo, p.Number)))
+		add(row)
+	}
+	if len(d.Held) > 0 {
+		r := uiRow{Title: d.HeldTitle(), Line: "An agent can take each one once it is allowed.", Pill: &uiPill{Text: "Held", Tone: toneWarn}}
+		for _, h := range d.Held {
+			line := h.Ref
+			if h.Title != "" {
+				line += " “" + h.Title + "”"
+			}
+			r.Details = append(r.Details, line+": "+h.Why)
+		}
+		if !d.CanAllow && d.AllowNote != "" {
+			r.Details = append(r.Details, d.AllowNote)
+		}
+		switch allow := d.HeldAllowable(); {
+		case d.CanAllow && len(allow) > 0:
+			pairs := make([]string, 0, 2*len(allow))
+			for _, h := range allow {
+				pairs = append(pairs, "task", h.Ref)
+			}
+			label := "Allow"
+			if len(allow) > 1 {
+				label = "Allow all"
+			}
+			r.Action = d.needPost(label, "/tasks/allow", pairs...)
+		default:
+			r.Action = needLink("Open it", d.Held[0].Link)
+		}
+		// A task whose Paths line can't be read is corrected on its issue.
+		for _, h := range d.Held {
+			if h.Fix && h.Link != "" {
+				fix := needLink("Correct it on GitHub ↗", h.Link)
+				if r.Action.Post == "" && r.Action.Href == h.Link {
+					r.Action = fix
+				} else {
+					r.Also = append(r.Also, fix)
+				}
+				break
+			}
+		}
+		add(r)
+	}
+	if n := d.Triage; n != nil {
+		for _, r := range d.triageRows(n) {
+			add(r)
+		}
+	}
+	if d.TurnOn != "" {
+		add(uiRow{Title: "Watching only", Line: "Agents get no tasks until you turn it on.", Pill: &uiPill{Text: "Off", Tone: toneWarn}, Action: needLink("Turn on", d.TurnOn)})
+	}
+	if n := d.RunsAs; n != nil {
+		add(uiRow{Title: "Reviewer approvals now count", Line: "A reviewer now runs as an account.", Pill: &uiPill{Text: "Looser", Tone: toneWarn},
+			Details: []string{n.Text}, Action: &uiAction{Label: "See the change", Post: n.Action}})
+	}
+	if n := d.APILimit; n != nil {
+		add(uiRow{Title: "GitHub calls are running low", Line: "Most of this hour's limit is used.", Pill: &uiPill{Text: "Limit", Tone: toneWarn},
+			Details: []string{n.Text}, Action: needLink("See GitHub calls", n.Href)})
+	}
+	if d.Rotation != "" {
+		add(uiRow{Title: rotationTitle, Line: rotationLine(d.Rotation), Pill: &uiPill{Text: "Server", Tone: toneWarn},
+			Action: needLink(rotationAction, rotationLink)})
+	}
+	if t := d.TestFiles; t != nil {
+		for _, pat := range t.Patterns {
+			r := uiRow{Title: "New test files found", Line: "Accept them to count them as tests.", Pill: &uiPill{Text: "Looser", Tone: toneWarn},
+				Details: []string{pat, "Until then, these files don't count as tests on pull requests (“Code without tests”)."}}
+			if t.Admin {
+				r.Action = d.needPost("Accept", "/test-files/accept", "test", pat)
+				r.Also = []*uiAction{d.needPost("Ignore", "/test-files/ignore", "test", pat)}
+			} else {
+				r.Line = "An admin can accept them."
+				r.Action = needLink("Open Rules", repo+"/rules")
+			}
+			add(r)
+		}
+	}
+	if n := d.RiskyNew; n != nil {
+		add(d.riskyNewRow(n))
+	}
+	for _, w := range d.Waive {
+		id := fmt.Sprintf("let-merge-%d-%s", w.PR, w.Principle)
+		use := d.needPost("Let it merge", "/principles/let-merge", "pr", strconv.Itoa(w.PR), "head", w.Head, "principle", w.Principle, "looser", "yes")
+		add(uiRow{ID: id, Title: w.Text, Href: w.Link, Line: "Open it, then fix it or close it.", Pill: &uiPill{Text: "Blocked", Tone: toneWarn},
+			Details: []string{"A newer commit that passes can merge."},
+			Fold:    &uiFold{Summary: "Let it merge", Looser: uiLooserAsk(id+"-ask", use, nil, w.Looser())},
+			Also:    []*uiAction{needWhy(whyPRPath(d.Repo, w.PR))},
+			Action:  &uiAction{Label: "Look at it ↗", Href: w.Link}})
+	}
+	if pr := d.Proposals; pr != nil {
+		for _, p := range pr.Rows {
+			add(d.proposalNeedRow(p), p.Split != nil && p.Split.Agreed)
+		}
+	}
+	if len(d.Looser) > 0 {
+		for _, u := range noteUIRows(d.Looser) {
+			u.Pill = &uiPill{Text: "Looser", Tone: toneWarn}
+			if len(u.Also) > 0 {
+				u.Also[0].Plain, u.Also[0].Target = true, ""
+				u.Also[0].Fields = append(u.Also[0].Fields, uiField{Name: "back", Value: repo})
+			}
+			add(u)
+		}
+	}
+	for _, rc := range d.Reached {
+		add(uiRow{Title: "A usage budget is full", Line: "Agents wait until it starts over.", Pill: &uiPill{Text: "Limit", Tone: toneWarn},
+			Details: []string{rc.Text}, Action: needLink("Open Team", rc.Link)})
+	}
+	if a := d.RepoAsk; a != nil && len(a.Rows) > 0 {
+		add(uiRow{ID: "repo-ask-row", Title: "Required files need your answer", Line: "Pick below and Mergepace adds them.", Pill: &uiPill{Text: "Setup", Tone: toneWarn},
+			Extra: a.Form, Action: uiFormAction("Add them", repoAskFormID, "", ""), Also: []*uiAction{needLink("Open Set up", a.Rows[0].Link)}})
+	}
+	switch n := d.Over.SetupNeed; {
+	case n != nil:
+		add(uiRow{Title: n.Text, Line: "Mergepace can't go on until it is done.", Pill: &uiPill{Text: "Setup", Tone: toneWarn}, Action: needLink(n.Action, n.Href)})
+	case d.SetupReq() > 0:
+		add(uiRow{Title: "Finish setup", Line: plural(d.SetupReq(), "step", "steps") + " left.", Pill: &uiPill{Text: "Setup", Tone: toneWarn}, Action: needLink("Open setup", repo+"/setup")})
+	}
+	for i := range out {
+		if a := out[i].Action; a != nil && !quiet[i] {
+			a.Primary = true
+			break
+		}
+	}
+	return out
+}
+
+// proposalNeedRow is an improvement proposal, or a split of a task set
+// aside, as a row.
+func (d liveData) proposalNeedRow(p proposalRow) uiRow {
+	pr := d.Proposals
+	id := strconv.FormatInt(p.ID, 10)
+	r := uiRow{ID: "proposal-" + id, Pill: &uiPill{Text: "Proposal", Tone: toneWarn}}
+	if sp := p.Split; sp != nil {
+		r.Title, r.Href = sp.Task+" was set aside after "+plural(sp.Rounds, "review round", "review rounds"), sp.TaskURL
+		r.Line = fmt.Sprintf("Split it into %d smaller tasks?", len(sp.Titles))
+		for _, t := range sp.Titles {
+			r.Details = append(r.Details, "“"+t+"”")
+		}
+		if sp.Agreed {
+			r.Details = append(r.Details, "Agreed on its own after 24 hours. The planner files it next; Apply split does it now.")
+		} else {
+			r.Details = append(r.Details, fmt.Sprintf("Apply split opens them as tasks, closes pull request #%d and closes %s. With no answer in 24 hours, the planner splits it.", sp.PR, sp.Task))
+		}
+		if p.Why != "" {
+			r.Details = append(r.Details, "Why, as the planner wrote it: "+p.Why)
+		}
+		if !pr.Admin {
+			r.Details = append(r.Details, "An admin can apply or close this.")
+		}
+		if !pr.HandOut {
+			r.Details = append(r.Details, "Someone with write access, signed in with GitHub, can hand it out again.")
+		}
+		switch {
+		case pr.Admin:
+			r.Action = d.needPost("Apply split", "/proposals/"+id+"/apply")
+			if pr.HandOut {
+				r.Also = append(r.Also, d.needPost("Hand it out again", "/tasks/hand-out-again", "task", sp.Task))
+			}
+			r.Also = append(r.Also, d.needPost("Close", "/proposals/"+id+"/skip"))
+		case pr.HandOut:
+			r.Action = d.needPost("Hand it out again", "/tasks/hand-out-again", "task", sp.Task)
+		default:
+			r.Action = needLink("Open it", sp.TaskURL)
+		}
+		return r
+	}
+	r.Title = "Proposed: “" + p.Title + "”"
+	r.Line = "Apply it or skip it."
+	if p.Looser {
+		r.Pill = &uiPill{Text: "Looser", Tone: toneWarn}
+	}
+	r.Details = []string{p.What}
+	if p.Why != "" {
+		r.Details = append(r.Details, "Why, as the improver wrote it: "+p.Why)
+	}
+	if p.Text != "" {
+		label := p.TextLabel
+		if label == "" {
+			label = "The text"
+		}
+		r.Fold = &uiFold{Summary: label, Extra: template.HTML(`<pre class="outside">` + template.HTMLEscapeString(p.Text) + `</pre>`)}
+	}
+	if pr.Admin {
+		r.Action = d.needPost("Apply", "/proposals/"+id+"/apply")
+		r.Also = []*uiAction{d.needPost("Skip", "/proposals/"+id+"/skip")}
+	} else {
+		r.Line = "An admin can apply this."
+		r.Action = needLink("Open Rules", repoPath(d.Repo)+"/rules")
+	}
+	return r
+}
+
+// groupedRefsFold is the folded list of a grouped item's pull requests, each
+// a link when its address is known.
+func groupedRefsFold(l stuckLine) *uiFold {
+	var b strings.Builder
+	b.WriteString("<ul>")
+	for i, ref := range l.Refs {
+		b.WriteString("<li>")
+		if i < len(l.RefURLs) && l.RefURLs[i] != "" {
+			fmt.Fprintf(&b, `<a href="%s">%s</a>`, template.HTMLEscapeString(l.RefURLs[i]), template.HTMLEscapeString(ref))
+		} else {
+			b.WriteString(template.HTMLEscapeString(ref))
+		}
+		b.WriteString("</li>")
+	}
+	b.WriteString("</ul>")
+	return &uiFold{Summary: plural(len(l.Refs), "pull request", "pull requests") + " waiting", Extra: template.HTML(b.String())}
+}
+
+// checklistNeedLines are the pull request checklist's lines for a pull
+// request that waits for a person (#6112), added to its Needs you row under
+// a heading: what it seems to miss, in plain words with the next step, each
+// line once. The agent that opened it is the one to act, and nothing is
+// held: it is a reminder. Nil when nothing is missing, so the lines leave
+// once the pull request is fixed or says why.
+func checklistNeedLines(p overviewPull) []string {
+	if len(p.Checklist) == 0 {
+		return nil
+	}
+	return append([]string{"The pull request checklist (a reminder for the agent that opened it; it doesn't hold the merge):"}, p.Checklist...)
+}

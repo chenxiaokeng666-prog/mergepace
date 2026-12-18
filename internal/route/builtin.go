@@ -1,0 +1,626 @@
+package route
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// Limits of Mergepace's own task list (tasks design, "The built-in list",
+// "Limits").
+const (
+	BuiltinRefMax      = 50
+	BuiltinTitleMax    = 200
+	BuiltinDoneWhenMax = 10000
+	// BuiltinURLMax bounds a task's URL, so a row stays small.
+	BuiltinURLMax = 2000
+	// builtinRefTries is how many refs Mergepace makes before giving up
+	// when each one it made is taken.
+	builtinRefTries = 5
+	// builtinBy is who ends a task on a merge, in the task_done event.
+	builtinBy = "mergepace"
+)
+
+// builtinRef is the form of a ref the caller sends (tasks design, "Refs:
+// one form per source").
+var builtinRef = regexp.MustCompile(`^(?:` + BuiltinRefPattern + `)$`)
+
+// BuiltinRefPattern is the form of ref the built-in list owns, as a regular
+// expression for the whole ref (task sources register it).
+const BuiltinRefPattern = `[A-Za-z][A-Za-z0-9_-]{0,39}(?:-[0-9]{1,9})?`
+
+// RepoFilesRef is the ref of the task that adds a repository's missing
+// files (docs/design/projects, "Files a repository should have"). One task
+// per repository is open at a time: the first has this ref, a later one
+// (after a pull request closed without merging, or one that left files
+// missing) the ref with "-2", "-3" and so on.
+const RepoFilesRef = "repo-files"
+
+// repoFilesGenerationMax bounds how many of those refs are looked at.
+const repoFilesGenerationMax = 50
+
+// builtinClosedBy is who ends a task whose pull request was closed without
+// merging, in the task's "by"; the task isn't handed out again.
+const builtinClosedBy = "pr-closed"
+
+// RepoFilesRefN is the ref of the n-th (from 1) task that adds missing
+// files.
+func RepoFilesRefN(n int) string {
+	if n <= 1 {
+		return RepoFilesRef
+	}
+	return fmt.Sprintf("%s-%d", RepoFilesRef, n)
+}
+
+var repoFilesRefForm = regexp.MustCompile(`^` + RepoFilesRef + `(?:-[0-9]{1,9})?$`)
+
+// IsRepoFilesRef says whether ref is the ref of a task that adds missing
+// files.
+func IsRepoFilesRef(ref string) bool { return repoFilesRefForm.MatchString(ref) }
+
+// OwnTaskStore keeps the tasks of Builtin: *store.DB is one.
+type OwnTaskStore interface {
+	PutOwnTask(ctx context.Context, t store.OwnTask, opts store.OwnTaskPut, now time.Time) (string, error)
+	RemoveOwnTask(ctx context.Context, repo, ref string, now time.Time) (store.OwnTask, error)
+	DoneOwnTask(ctx context.Context, repo, ref, by string, now time.Time) (store.OwnTask, bool, error)
+	OpenOwnTasks(ctx context.Context, repo string, limit int) ([]store.OwnTask, error)
+}
+
+// Builtin is the task source for Mergepace's own task list, one per
+// repository (tasks design, "The built-in list"), for teams that don't
+// track work in GitHub issues. Its refs are the caller's own IDs in the
+// built-in form, or "mp-" and 6 hex characters Mergepace makes. It is
+// read only when the repository turns it on (Sources has "builtin").
+type Builtin struct {
+	// Store keeps the tasks; nil fails every call.
+	Store OwnTaskStore
+	// Invalidate drops the router's cached tasks of a repository
+	// (Router.Invalidate), so the next next_task sees a change at once.
+	Invalidate func(repo string)
+	// Events gets task_added, task_changed, task_removed and task_done.
+	Events *events.Log
+	// Others are the server's other task sources. A ref any of them owns
+	// is refused (TaskConflict), whether or not it is on for the
+	// repository, so a ref never changes owner when a source is turned on
+	// later. GitHub's "#12" refs are always refused.
+	Others []TaskSource
+	// MaxOpen gives a repository's most open tasks; nil or 0 is
+	// store.OwnTasksOpenMax (1,000).
+	MaxOpen func(repo string) int
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Rand makes refs; nil is crypto/rand.
+	Rand io.Reader
+}
+
+// Codes of a TaskError.
+const (
+	TaskInvalid  = "invalid"
+	TaskConflict = "conflict"
+	TaskFull     = "too_many_tasks"
+	TaskRate     = "too_many_changes"
+	TaskNotFound = "not_found"
+)
+
+// TaskError is a change to the own task list that was refused: Code says
+// which way (TaskInvalid, TaskConflict, TaskFull, TaskRate, TaskNotFound),
+// Message says in plain words what to fix. Neither carries the task's
+// text. Field is the task field refused (one of the TaskField
+// constants), when the refusal is about one field; "" else.
+type TaskError struct {
+	Code    string
+	Message string
+	Field   string
+}
+
+// The fields a TaskError can name.
+const (
+	TaskFieldRef      = "ref"
+	TaskFieldTitle    = "title"
+	TaskFieldURL      = "url"
+	TaskFieldPaths    = "paths"
+	TaskFieldDoneWhen = "done_when"
+	TaskFieldPriority = "priority"
+)
+
+func (e *TaskError) Error() string { return e.Message }
+
+func taskErr(code, format string, args ...any) error {
+	return &TaskError{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// fieldErr is a TaskInvalid refusal of the task field field.
+func fieldErr(field, format string, args ...any) error {
+	return &TaskError{Code: TaskInvalid, Message: fmt.Sprintf(format, args...), Field: field}
+}
+
+// TaskInput is a task sent to the own list. Ref is the caller's ID, or ""
+// for Mergepace to make one. CreatedAt is when the task was written, if
+// the caller says; zero is when it is added (and, for a task already
+// open, keeps its place).
+type TaskInput struct {
+	Ref       string
+	Title     string
+	URL       string
+	Paths     []string
+	DoneWhen  string
+	Priority  int
+	CreatedAt time.Time
+}
+
+// What Put did.
+const (
+	TaskWasAdded   = store.OwnTaskAdded
+	TaskWasUpdated = store.OwnTaskUpdated
+	// TaskWasIgnored: a done task with the ref is kept, so nothing
+	// changed (a done task is never opened again).
+	TaskWasIgnored = store.OwnTaskIgnored
+)
+
+// PutResult is what Put did, with the task's ref.
+type PutResult struct {
+	Ref string
+	Did string
+}
+
+// Name is "builtin".
+func (*Builtin) Name() string { return config.SourceBuiltin }
+
+// Owns says whether ref is in the built-in form.
+func (*Builtin) Owns(ref string) bool { return builtinRef.MatchString(ref) }
+
+func (b *Builtin) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
+}
+
+func (b *Builtin) maxOpen(repo string) int {
+	if b.MaxOpen != nil {
+		if n := b.MaxOpen(repo); n > 0 {
+			return n
+		}
+	}
+	return store.OwnTasksOpenMax
+}
+
+var errNoOwnTasks = errors.New("Mergepace's task list isn't available: it needs the database (DATABASE_URL)")
+
+// Tasks lists repo's open tasks, oldest first, then by ref.
+func (b *Builtin) Tasks(ctx context.Context, repo string) ([]Task, error) {
+	if b.Store == nil {
+		return nil, errNoOwnTasks
+	}
+	list, err := b.Store.OpenOwnTasks(ctx, repo, b.maxOpen(repo))
+	if err != nil {
+		return nil, err
+	}
+	tasks := make([]Task, 0, len(list))
+	for _, t := range list {
+		paths := t.Paths
+		if paths == nil {
+			paths = []string{}
+		}
+		task := Task{
+			Ref:        t.Ref,
+			Title:      t.Title,
+			URL:        t.URL,
+			DoneWhen:   t.DoneWhen,
+			Paths:      paths,
+			Order:      t.Order,
+			Priority:   t.Priority,
+			SourceName: config.SourceBuiltin,
+		}
+		if IsRepoFilesRef(t.Ref) {
+			// The task that adds missing repository files is standard
+			// and goes after other new work, whatever its paths say (docs/
+			// design/projects, "An agent writes them").
+			task.Tier, task.late = TierStandard, true
+		}
+		tasks = append(tasks, task)
+	}
+	return tasks, nil
+}
+
+// Done marks repo's open task ref done, when a pull request that names it
+// merges. A task done already, or none, changes nothing.
+func (b *Builtin) Done(ctx context.Context, repo, ref string) error {
+	if b.Store == nil {
+		return errNoOwnTasks
+	}
+	if !b.Owns(ref) {
+		return nil
+	}
+	now := b.now()
+	t, changed, err := b.Store.DoneOwnTask(ctx, repo, ref, builtinBy, now)
+	if err != nil || !changed {
+		return err
+	}
+	b.changed(repo, events.TaskDone, builtinBy, t.Ref, t.Title, now)
+	return nil
+}
+
+// Put adds in to repo's list for by (who or what sent it), or updates the
+// open task with its ref. A ref in the built-in form is the task's; any
+// other, or none, gets one Mergepace makes ("mp-" and 6 hex characters).
+// Refused, as a *TaskError: a "#" ref (GitHub's), a ref longer than
+// BuiltinRefMax or one another source owns; a field past its limit or
+// not valid; a full list; too many changes this minute. A done task with
+// the ref is left as it is (TaskWasIgnored).
+func (b *Builtin) Put(ctx context.Context, repo, by string, in TaskInput) (PutResult, error) {
+	if b.Store == nil {
+		return PutResult{}, errNoOwnTasks
+	}
+	t, err := b.check(in)
+	if err != nil {
+		return PutResult{}, err
+	}
+	now := b.now()
+	t.Repo, t.By = repo, by
+	opts := store.OwnTaskPut{MaxOpen: b.maxOpen(repo)}
+	switch {
+	case in.CreatedAt.IsZero():
+		t.Order, opts.KeepOrder = now, true
+	case in.CreatedAt.After(now):
+		t.Order = now // never ahead of the tasks written before it
+	default:
+		t.Order = in.CreatedAt
+	}
+	ref := strings.TrimSpace(in.Ref)
+	made := ref == "" || !b.Owns(ref)
+	if !made {
+		if err := b.ownedElsewhere(ref); err != nil {
+			return PutResult{}, err
+		}
+	}
+	for try := 0; try < builtinRefTries; try++ {
+		if made {
+			if ref, err = b.makeRef(); err != nil {
+				return PutResult{}, err
+			}
+			if b.ownedElsewhere(ref) != nil {
+				continue // another source's form: make another
+			}
+		}
+		t.Ref = ref
+		opts.New = made
+		did, err := b.Store.PutOwnTask(ctx, t, opts, now)
+		switch {
+		case errors.Is(err, store.ErrOwnTaskTaken) && made:
+			continue // made a ref already kept: make another
+		case err != nil:
+			return PutResult{}, b.storeErr(err, repo, ref)
+		}
+		switch did {
+		case TaskWasAdded:
+			b.changed(repo, events.TaskAdded, by, ref, t.Title, now)
+		case TaskWasUpdated:
+			b.changed(repo, events.TaskChanged, by, ref, t.Title, now)
+		}
+		return PutResult{Ref: ref, Did: did}, nil
+	}
+	return PutResult{}, errNoFreeRef
+}
+
+// TaskPatch is the fields of a task an edit changes: nil is left as it
+// is.
+type TaskPatch struct {
+	Title    *string
+	URL      *string
+	Paths    *[]string
+	DoneWhen *string
+	Priority *int
+}
+
+// Edit changes the fields p names of repo's open task ref for by, and
+// keeps the others and the task's place in the list. The others are read
+// when the change is made, under the list's lock, so two edits at once
+// both keep their change. The fields are checked as Put checks them.
+// Refused, as a *TaskError: no open task with the ref (TaskNotFound, a
+// done task too), a field past its limit or not valid, too many changes
+// this minute. Edit never adds a task.
+func (b *Builtin) Edit(ctx context.Context, repo, by, ref string, p TaskPatch) error {
+	if b.Store == nil {
+		return errNoOwnTasks
+	}
+	ref = strings.TrimSpace(ref)
+	noTask := taskErr(TaskNotFound, "There's no open task with that ref in this repository's list (a done task can't be changed). Check the ref: it is the one you sent, or the one Mergepace gave back when the task was added.")
+	if !b.Owns(ref) {
+		return noTask
+	}
+	now := b.now()
+	var title string
+	opts := store.OwnTaskPut{MaxOpen: b.maxOpen(repo), Edit: func(cur store.OwnTask) (store.OwnTask, error) {
+		in := TaskInput{Ref: ref, Title: cur.Title, URL: cur.URL, Paths: cur.Paths, DoneWhen: cur.DoneWhen, Priority: cur.Priority}
+		if p.Title != nil {
+			in.Title = *p.Title
+		}
+		if p.URL != nil {
+			in.URL = *p.URL
+		}
+		if p.Paths != nil {
+			in.Paths = *p.Paths
+		}
+		if p.DoneWhen != nil {
+			in.DoneWhen = *p.DoneWhen
+		}
+		if p.Priority != nil {
+			in.Priority = *p.Priority
+		}
+		next, err := b.check(in)
+		title = next.Title
+		return next, err
+	}}
+	did, err := b.Store.PutOwnTask(ctx, store.OwnTask{Repo: repo, Ref: ref, By: by}, opts, now)
+	switch {
+	case err != nil:
+		if errors.Is(err, store.ErrOwnTaskNotFound) {
+			return noTask
+		}
+		return b.storeErr(err, repo, ref)
+	case did == TaskWasIgnored:
+		return noTask
+	}
+	b.changed(repo, events.TaskChanged, by, ref, title, now)
+	return nil
+}
+
+var errNoFreeRef = errors.New("Mergepace couldn't make a free ref for the task. Send it again")
+
+// Remove removes repo's open task ref for by. No such task is
+// TaskNotFound; a done task can't be removed (TaskInvalid): it is kept so
+// its ref isn't added again.
+func (b *Builtin) Remove(ctx context.Context, repo, by, ref string) error {
+	if b.Store == nil {
+		return errNoOwnTasks
+	}
+	ref = strings.TrimSpace(ref)
+	if !b.Owns(ref) {
+		return taskErr(TaskNotFound, "There's no task with that ref in this repository's list. Check the ref: it is the one you sent, or the one Mergepace gave back when the task was added.")
+	}
+	now := b.now()
+	t, err := b.Store.RemoveOwnTask(ctx, repo, ref, now)
+	if err != nil {
+		return b.storeErr(err, repo, ref)
+	}
+	b.changed(repo, events.TaskRemoved, by, t.Ref, t.Title, now)
+	return nil
+}
+
+// check is in as the store keeps it (no ref, repo, order or who yet), or
+// the first limit it breaks.
+func (b *Builtin) check(in TaskInput) (store.OwnTask, error) {
+	ref := strings.TrimSpace(in.Ref)
+	switch {
+	case strings.HasPrefix(ref, "#"):
+		return store.OwnTask{}, fieldErr(TaskFieldRef, "Refs that start with # are GitHub issues, which Mergepace reads from GitHub. Send another ref, or none and Mergepace makes one.")
+	case utf8.RuneCountInString(ref) > BuiltinRefMax:
+		return store.OwnTask{}, fieldErr(TaskFieldRef, "The ref is longer than %d characters. Send a shorter one, or none and Mergepace makes one.", BuiltinRefMax)
+	}
+	title := strings.TrimSpace(in.Title)
+	if err := checkText(TaskFieldTitle, "title", title, BuiltinTitleMax); err != nil {
+		return store.OwnTask{}, err
+	}
+	if title == "" {
+		return store.OwnTask{}, fieldErr(TaskFieldTitle, "Add a title: a few words saying what the task is.")
+	}
+	doneWhen := strings.TrimSpace(in.DoneWhen)
+	if err := checkText(TaskFieldDoneWhen, "done-when", doneWhen, BuiltinDoneWhenMax); err != nil {
+		return store.OwnTask{}, err
+	}
+	link := strings.TrimSpace(in.URL)
+	if link != "" {
+		if err := checkText(TaskFieldURL, "URL", link, BuiltinURLMax); err != nil {
+			return store.OwnTask{}, err
+		}
+		u, err := url.Parse(link)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || strings.ContainsAny(link, " \t\r\n") {
+			return store.OwnTask{}, fieldErr(TaskFieldURL, "The URL must be a web address starting with http:// or https://. Fix it, or leave it out.")
+		}
+	}
+	if in.Priority < 0 || in.Priority > UrgentPriority {
+		return store.OwnTask{}, fieldErr(TaskFieldPriority, "Priority must be 0 to %d (%d is urgent). Leave it out for 0.", UrgentPriority, UrgentPriority)
+	}
+	paths := make([]string, 0, len(in.Paths))
+	seen := map[string]bool{}
+	for i, p := range in.Paths {
+		p = strings.TrimSpace(p)
+		if !ValidPath(p) {
+			return store.OwnTask{}, fieldErr(TaskFieldPaths, "Path %d isn't valid. %s", i+1, PathRule)
+		}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	if len(paths) > MaxPaths {
+		return store.OwnTask{}, fieldErr(TaskFieldPaths, "A task can list at most %d paths. Use folders or globs (web/**) to list fewer.", MaxPaths)
+	}
+	return store.OwnTask{Title: title, URL: link, Paths: paths, DoneWhen: doneWhen, Priority: in.Priority}, nil
+}
+
+// checkText refuses s, the task field field called name, when it is
+// longer than n characters or has characters the database can't keep.
+func checkText(field, name, s string, n int) error {
+	if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+		return fieldErr(field, "The %s has characters Mergepace can't keep (not UTF-8, or a NUL). Remove them and send it again.", name)
+	}
+	if utf8.RuneCountInString(s) > n {
+		return fieldErr(field, "The %s is longer than %s characters. Shorten it and send it again.", name, thousands(n))
+	}
+	return nil
+}
+
+// thousands is n with a comma between thousands (10,000).
+func thousands(n int) string {
+	s := fmt.Sprint(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// ownedElsewhere refuses ref when another source owns it.
+func (b *Builtin) ownedElsewhere(ref string) error {
+	for _, s := range b.Others {
+		if s == nil || s.Name() == config.SourceBuiltin {
+			continue
+		}
+		if s.Owns(ref) {
+			return &TaskError{Code: TaskConflict, Field: TaskFieldRef, Message: fmt.Sprintf("That ref is in the form of the %s task source, which owns it. Send another ref, or none and Mergepace makes one.", s.Name())}
+		}
+	}
+	return nil
+}
+
+// makeRef is a new ref: "mp-" and 6 hex characters.
+func (b *Builtin) makeRef() (string, error) {
+	r := b.Rand
+	if r == nil {
+		r = rand.Reader
+	}
+	var buf [3]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return "", err
+	}
+	return "mp-" + hex.EncodeToString(buf[:]), nil
+}
+
+// storeErr is the store's refusal as a *TaskError, or err as it is.
+func (b *Builtin) storeErr(err error, repo, ref string) error {
+	switch {
+	case errors.Is(err, store.ErrOwnTasksFull):
+		return taskErr(TaskFull, "This repository's task list already has %s open tasks, its most. Finish or remove some, then send it again.", thousands(b.maxOpen(repo)))
+	case errors.Is(err, store.ErrOwnTaskRate):
+		return taskErr(TaskRate, "This repository's task list changed %d times in the last minute, its most. Wait a minute, then send it again.", store.OwnTaskChangesPerMinute)
+	case errors.Is(err, store.ErrOwnTaskNotFound):
+		return taskErr(TaskNotFound, "There's no task with that ref in this repository's list. Check the ref: it is the one you sent, or the one Mergepace gave back when the task was added.")
+	case errors.Is(err, store.ErrOwnTaskIsDone):
+		return taskErr(TaskInvalid, "That task is done, so it stays in the list (done tasks are deleted after 90 days). Nothing to remove.")
+	case errors.Is(err, store.ErrOwnTaskTaken):
+		return errNoFreeRef
+	}
+	return err
+}
+
+// changed records a change of repo's list and drops the router's cached
+// tasks of repo.
+func (b *Builtin) changed(repo, kind, by, ref, title string, at time.Time) {
+	if b.Invalidate != nil {
+		b.Invalidate(repo)
+	}
+	b.Events.Add(events.TaskChange(repo, kind, by, ref, title, at))
+}
+
+// Closed ends repo's open task ref, when its pull request was closed
+// without merging: it is no longer handed out and stays in the list as
+// done (by "pr-closed"), so it isn't made again until a person asks. A task
+// done already, or none, changes nothing.
+func (b *Builtin) Closed(ctx context.Context, repo, ref string) error {
+	if b.Store == nil {
+		return errNoOwnTasks
+	}
+	if !b.Owns(ref) {
+		return nil
+	}
+	now := b.now()
+	t, changed, err := b.Store.DoneOwnTask(ctx, repo, ref, builtinClosedBy, now)
+	if err != nil || !changed {
+		return err
+	}
+	b.changed(repo, events.TaskChanged, builtinClosedBy, t.Ref, t.Title, now)
+	return nil
+}
+
+// RepoFilesState is where repo's task that adds missing files stands.
+type RepoFilesState struct {
+	// Ref is the latest such task's ref; "" when there has been none.
+	Ref string
+	// Open: the task is open (an agent is adding the files).
+	Open bool
+	// Closed: its pull request was closed without merging; nothing is made
+	// again until a person asks.
+	Closed bool
+	// Next is the ref of the task to make next.
+	Next string
+}
+
+// ownTaskReader is a store that can read one task, open or done.
+type ownTaskReader interface {
+	OwnTaskFor(ctx context.Context, repo, ref string) (store.OwnTask, bool, error)
+}
+
+// RepoFilesState reads where repo's task that adds missing files stands,
+// from the list itself, so a restart or another server copy reads the same.
+// A store that can't read done tasks sees only an open one.
+func (b *Builtin) RepoFilesState(ctx context.Context, repo string) (RepoFilesState, error) {
+	if b.Store == nil {
+		return RepoFilesState{}, errNoOwnTasks
+	}
+	open, err := b.Store.OpenOwnTasks(ctx, repo, b.maxOpen(repo))
+	if err != nil {
+		return RepoFilesState{}, err
+	}
+	var st RepoFilesState
+	for _, t := range open {
+		if IsRepoFilesRef(t.Ref) {
+			st.Ref, st.Open = t.Ref, true
+			st.Next = t.Ref
+			return st, nil
+		}
+	}
+	st.Next = RepoFilesRefN(1)
+	rd, ok := b.Store.(ownTaskReader)
+	if !ok {
+		return st, nil
+	}
+	for n := 1; n <= repoFilesGenerationMax; n++ {
+		t, found, err := rd.OwnTaskFor(ctx, repo, RepoFilesRefN(n))
+		if err != nil {
+			return RepoFilesState{}, err
+		}
+		if !found {
+			break
+		}
+		st.Ref = t.Ref
+		st.Closed = t.State == store.OwnTaskDone && t.By == builtinClosedBy
+		st.Next = RepoFilesRefN(n + 1)
+	}
+	return st, nil
+}
+
+// repoFilesOnly is the built-in list as read for a repository that has it
+// off for people's tasks: only the tasks that add missing files, which
+// Mergepace makes itself and hands out whatever the sources are (tasks
+// design, "Sources").
+type repoFilesOnly struct{ *Builtin }
+
+func (repoFilesOnly) Owns(ref string) bool { return IsRepoFilesRef(ref) }
+
+func (r repoFilesOnly) Tasks(ctx context.Context, repo string) ([]Task, error) {
+	all, err := r.Builtin.Tasks(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0:0]
+	for _, t := range all {
+		if IsRepoFilesRef(t.Ref) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}

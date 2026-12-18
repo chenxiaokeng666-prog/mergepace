@@ -1,0 +1,57 @@
+package web
+
+import (
+	"github.com/mergepace/mergepace/internal/stats"
+)
+
+// reportFlow is the Flow strip (design: docs/design/stats/README.md, "The
+// Flow strip"): the steps with their usual times, the slowest one marked
+// with the top suggestion that reads it, and a line of totals. It is built
+// only from the saved numbers the Report already holds (no read of the code
+// host), and the template partial "flow-strip" draws it on any page that has
+// one: the Report first, the Overviews later.
+type reportFlow struct {
+	Steps []reportFlowStep
+	// Slowest is the line under the strip; SuggestionHref links to the
+	// suggestion it quotes ("" when it quotes none).
+	Slowest        string
+	SuggestionHref string
+	Totals         string
+	// TimeHref is where each step links to: "Where the time went".
+	TimeHref string
+}
+
+type reportFlowStep struct {
+	Name, Usual, Detail string
+	Slowest             bool
+	Pill                uiPill // "Slowest" on the slowest step
+}
+
+// flowStripFor builds the strip for one repository from the period's
+// answer and merged numbers; nil when it isn't shown (fewer than 5 ended
+// agent pull requests: the "Not enough yet" line stands).
+func flowStripFor(a statsAnswer, m mergedNumbers) *reportFlow {
+	in := stats.FlowStripInput{
+		EndedPulls: a.EndedPulls, Merged: m.N, MergeUsual: m.Usual, MergeSlow: m.Slow,
+		Suggestions: a.suggested,
+	}
+	for _, p := range a.Parts {
+		in.Parts = append(in.Parts, stats.FlowPart{Part: p.Part, Seconds: p.Seconds, Started: p.Started})
+	}
+	f := stats.Flow(in)
+	if len(f.Steps) == 0 {
+		return nil
+	}
+	out := &reportFlow{Slowest: f.Slowest, Totals: f.Totals, TimeHref: "#time-fold"}
+	if f.Suggestion != nil {
+		out.SuggestionHref = "#suggestion-" + f.Suggestion.ID
+	}
+	for _, s := range f.Steps {
+		st := reportFlowStep{Name: s.Name, Usual: s.Usual, Detail: s.Detail, Slowest: s.Slowest}
+		if s.Slowest {
+			st.Pill = uiPill{Text: "Slowest", Tone: toneAmber}
+		}
+		out.Steps = append(out.Steps, st)
+	}
+	return out
+}

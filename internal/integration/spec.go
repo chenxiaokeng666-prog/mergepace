@@ -1,0 +1,359 @@
+package integration
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Area is the kind of work an integration does. It is an open string: a
+// new area needs no change here.
+type Area string
+
+// The areas known today.
+const (
+	AreaLauncher   Area = "launcher"    // starts agents
+	AreaTaskSource Area = "task_source" // hands Mergepace tasks
+	AreaNotifier   Area = "notifier"    // tells people something
+	AreaUsage      Area = "usage"       // reports what agents used
+	AreaCodeHost   Area = "code_host"   // holds the repositories
+	AreaCI         Area = "ci"          // runs the tests
+	AreaAgent      Area = "agent"       // the coding agent a worker runs
+	AreaDocSource  Area = "doc_source"  // where documents agents may read come from
+	AreaIdentity   Area = "identity"    // signs people in
+)
+
+// OptionKind is how an option is typed in.
+type OptionKind string
+
+// The option kinds.
+const (
+	OptionText   OptionKind = "text"
+	OptionURL    OptionKind = "url"
+	OptionList   OptionKind = "list"   // several values, one per line
+	OptionChoice OptionKind = "choice" // one of Choices
+	OptionNumber OptionKind = "number"
+)
+
+// Option is one setting a person gives an integration (an address, a
+// project name, a list of labels). Nothing secret: secrets are SecretSpecs.
+type Option struct {
+	Key   string // stored name, e.g. "url"
+	Label string // what the form shows, e.g. "Address"
+	Help  string // one line under the field, in plain words
+	Kind  OptionKind
+	// Choices are the allowed values of an OptionChoice.
+	Choices []string
+	// Default is the value when the person gives none; "" for none.
+	Default string
+	// Validate checks a value the person gave and says what to fix; nil
+	// accepts any value of the right kind.
+	Validate func(value string) error
+}
+
+// SecretSpec is one secret an integration keeps, sealed with
+// secret.Sealer.
+type SecretSpec struct {
+	Key   string // stored name, e.g. "token"
+	Label string // e.g. "Token"
+	Help  string // where to find it or what it is for
+	// Made is true when Mergepace makes the secret and shows it once (a
+	// signing secret), false when the person pastes it (a token).
+	Made bool
+}
+
+// Spec describes an integration: what it is, where its docs page is, and
+// what a person gives it. Every adapter has one.
+type Spec struct {
+	Name  string // the registered name, e.g. "webhook"
+	Title string // what pages show, e.g. "Webhook"
+	// Tagline is an optional short line for the kind's tile on a page that
+	// lists the ways to connect (e.g. "Claude Code in the cloud"). Any
+	// adapter may set it; a page shows Title when it is empty.
+	Tagline string
+	Area    Area
+	// Docs is the path of its docs page in this repository, e.g.
+	// "docs/launchers/webhook.md".
+	Docs    string
+	Options []Option
+	// Scope are the scope options: what a connection may reach in the
+	// service (projects, teams, spaces), set by whoever adds it and
+	// stored with the connection (docs/design/access, "Connections").
+	// They are typed in like Options; an OptionList holds one entry per
+	// line.
+	Scope []Option
+	// Reaches places one call in the scope (Guard): which scope option
+	// and entry it reaches, or Reach{} when it reaches nothing a scope
+	// names. ok false is a call it doesn't know, and it is refused. A
+	// Spec with Scope options must have it; without them, it may be nil
+	// (every call allowed).
+	Reaches func(r Request) (reach Reach, ok bool)
+	Secrets []SecretSpec
+	// HostFolder is the git host's own folder where a repository file
+	// (a pull request template, issue templates, CODEOWNERS …) also
+	// counts, as a path from the repository root without a leading or
+	// trailing "/" (a host adapter sets it; "" for none). Any adapter
+	// may set it; nothing outside an adapter names a vendor's folder.
+	HostFolder string
+	// InstructionFiles are the agent instruction files the agent reads, as
+	// paths from the repository root, with a trailing "/" for a folder (a
+	// launcher kind sets it; nil for none). Mergepace tells people to
+	// point them at AGENTS.md.
+	InstructionFiles []string
+	// Steps are the setup steps a page shows to connect it, in order
+	// (docs/design/ui, "Add an agent"): what to copy, what to paste and
+	// into which Option or SecretSpec, and what a test says. A new kind is
+	// a new Spec, not a new screen. Nil for an integration set up with
+	// the plain fields alone.
+	Steps []Step
+}
+
+// CopyKey names a text Mergepace fills in for a person to copy (an
+// address, a prompt). The page resolves it; the Spec never holds the text
+// itself, and a key is never a secret.
+type CopyKey string
+
+// The texts a step can offer to copy. A new one is added here and to the
+// page that resolves it.
+const (
+	CopyConnectorAddress CopyKey = "connector_address" // Mergepace's MCP connector address
+	CopyPrompt           CopyKey = "prompt"            // the setup prompt for this repository
+)
+
+// copyKeys are the CopyKeys a page can resolve.
+var copyKeys = map[CopyKey]bool{CopyConnectorAddress: true, CopyPrompt: true}
+
+// StatusKey names a state a page shows on a step (is the connector added
+// yet). The page resolves it.
+type StatusKey string
+
+// The states a step can show.
+const (
+	StatusConnector StatusKey = "connector" // the person's connector to Mergepace, added or not
+)
+
+var statusKeys = map[StatusKey]bool{StatusConnector: true}
+
+// PickKey names a launcher-wide choice a page offers on a step, picked
+// from a list rather than typed: these aren't an integration's own
+// options, every launcher has them.
+type PickKey string
+
+// The choices a step can offer.
+const (
+	PickRoles  PickKey = "roles"   // which roles it starts (from Who works here)
+	PickRunsAs PickKey = "runs_as" // whose account its pull requests come from
+	PickTier   PickKey = "tier"    // light, standard or strong
+)
+
+var pickKeys = map[PickKey]bool{PickRoles: true, PickRunsAs: true, PickTier: true}
+
+// Step is one setup step.
+type Step struct {
+	Title string // e.g. "Paste its Fire URL and token"
+	Text  string // one or two plain sentences: what to do; "" for none
+	// Status is a state the step shows, e.g. whether the connector is
+	// added; "" for none.
+	Status StatusKey
+	// Copy is a text Mergepace fills in for the person to copy, named by
+	// its key (never a secret); "" for none. CopyLabel is its button,
+	// e.g. "Copy the prompt"; "" for plain "Copy".
+	Copy      CopyKey
+	CopyLabel string
+	// Open is a page at the vendor the step links to, e.g. where to make
+	// the routine: an https:// address with its link text.
+	Open *Link
+	// Fills are the keys of the Options and SecretSpecs the person pastes
+	// or types in this step.
+	Fills []string
+	// Picks are the launcher-wide choices offered in this step.
+	Picks []PickKey
+	// ShowsOnce is the key of a secret Mergepace makes (SecretSpec.Made)
+	// that this step shows once, when it is made; "" for none.
+	ShowsOnce string
+	// Test, when set, makes this the step that saves and tests the
+	// connection, with what the test says.
+	Test *TestTexts
+}
+
+// Link is a page outside Mergepace a step links to.
+type Link struct {
+	Label string // e.g. "Open claude.ai routines"
+	URL   string // https:// only
+}
+
+// TestTexts are what a step's test shows, one at a time.
+type TestTexts struct {
+	Testing    string // while it waits, e.g. "Testing…"
+	Connected  string // the started run called back
+	Failed     string // the service refused the start
+	NoCallBack string // started, but nothing called back in time
+}
+
+// Check says what is wrong with s, for tests: every adapter's test calls
+// it on its Spec.
+func (s Spec) Check() error {
+	var problems []string
+	if !ValidName(s.Name) {
+		problems = append(problems, fmt.Sprintf("the name %q isn't a short lower-case name such as webhook", s.Name))
+	}
+	if strings.TrimSpace(s.Title) == "" {
+		problems = append(problems, "it has no title")
+	}
+	if !ValidName(string(s.Area)) {
+		problems = append(problems, fmt.Sprintf("the area %q isn't a short lower-case name such as launcher", s.Area))
+	}
+	if !strings.HasPrefix(s.Docs, "docs/") || !strings.HasSuffix(s.Docs, ".md") {
+		problems = append(problems, fmt.Sprintf("the docs page %q isn't a docs/….md path", s.Docs))
+	}
+	keys := map[string]bool{}
+	key := func(k string) {
+		switch {
+		case !ValidName(k):
+			problems = append(problems, fmt.Sprintf("the key %q isn't a short lower-case name", k))
+		case keys[k]:
+			problems = append(problems, fmt.Sprintf("the key %q is used twice", k))
+		}
+		keys[k] = true
+	}
+	for _, o := range append(append([]Option(nil), s.Options...), s.Scope...) {
+		key(o.Key)
+		if strings.TrimSpace(o.Label) == "" {
+			problems = append(problems, fmt.Sprintf("the option %q has no label", o.Key))
+		}
+		switch o.Kind {
+		case OptionText, OptionURL, OptionList, OptionNumber:
+		case OptionChoice:
+			if len(o.Choices) == 0 {
+				problems = append(problems, fmt.Sprintf("the choice %q has no choices", o.Key))
+			}
+		default:
+			problems = append(problems, fmt.Sprintf("the option %q has the unknown kind %q", o.Key, o.Kind))
+		}
+	}
+	if len(s.Scope) > 0 && s.Reaches == nil {
+		problems = append(problems, "it has scope options but no Reaches to place each call in them")
+	}
+	for _, sec := range s.Secrets {
+		key(sec.Key)
+		if strings.TrimSpace(sec.Label) == "" {
+			problems = append(problems, fmt.Sprintf("the secret %q has no label", sec.Key))
+		}
+	}
+	problems = append(problems, s.stepProblems()...)
+	problems = append(problems, s.fileProblems()...)
+	if len(problems) > 0 {
+		return errors.New("integration " + s.Name + ": " + strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// fileProblems says what is wrong with s's HostFolder and
+// InstructionFiles: a path that isn't inside the repository, or one that is
+// given twice.
+func (s Spec) fileProblems() []string {
+	var problems []string
+	if f := s.HostFolder; f != "" && (!repoPath(f) || strings.HasPrefix(f, "/") || strings.HasSuffix(f, "/")) {
+		problems = append(problems, fmt.Sprintf("the host folder %q isn't a path inside the repository without a leading or trailing /", f))
+	}
+	seen := map[string]bool{}
+	for _, f := range s.InstructionFiles {
+		switch {
+		case !repoPath(strings.TrimSuffix(f, "/")) || strings.HasPrefix(f, "/"):
+			problems = append(problems, fmt.Sprintf("the instruction file %q isn't a path inside the repository", f))
+		case seen[strings.ToLower(f)]:
+			problems = append(problems, fmt.Sprintf("the instruction file %q is given twice", f))
+		}
+		seen[strings.ToLower(f)] = true
+	}
+	return problems
+}
+
+// repoPath reports whether p is a non-empty relative path with no "." or
+// ".." part, no backslash and no control character.
+func repoPath(p string) bool {
+	if p == "" || strings.ContainsAny(p, "\\") {
+		return false
+	}
+	for _, r := range p {
+		if r < ' ' || r == 0x7f {
+			return false
+		}
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// stepProblems says what is wrong with s's Steps: a step with no title, a
+// step that fills a key the Spec doesn't declare, a copy, state or choice
+// no page knows, a secret offered to copy, a shown-once secret that
+// Mergepace doesn't make, a link that isn't https, or a test missing one
+// of its texts.
+func (s Spec) stepProblems() []string {
+	var problems []string
+	options, secrets := map[string]bool{}, map[string]bool{}
+	made := map[string]bool{}
+	for _, o := range s.Options {
+		options[o.Key] = true
+	}
+	for _, sec := range s.Secrets {
+		secrets[sec.Key] = true
+		made[sec.Key] = sec.Made
+	}
+	filled := map[string]bool{}
+	for i, st := range s.Steps {
+		name := fmt.Sprintf("step %d", i+1)
+		if strings.TrimSpace(st.Title) == "" {
+			problems = append(problems, name+" has no title")
+		} else {
+			name = fmt.Sprintf("step %d (%q)", i+1, st.Title)
+		}
+		if st.Status != "" && !statusKeys[st.Status] {
+			problems = append(problems, fmt.Sprintf("%s shows the unknown state %q", name, st.Status))
+		}
+		switch {
+		case st.Copy == "":
+			if st.CopyLabel != "" {
+				problems = append(problems, name+" has a copy button but nothing to copy")
+			}
+		case secrets[string(st.Copy)]:
+			problems = append(problems, fmt.Sprintf("%s offers the secret %q to copy: a secret is never copied from a page (a secret Mergepace makes is ShowsOnce)", name, st.Copy))
+		case !copyKeys[st.Copy]:
+			problems = append(problems, fmt.Sprintf("%s offers the unknown text %q to copy", name, st.Copy))
+		}
+		if st.Open != nil && (strings.TrimSpace(st.Open.Label) == "" || !strings.HasPrefix(st.Open.URL, "https://") || strings.ContainsAny(st.Open.URL, " \t\r\n")) {
+			problems = append(problems, fmt.Sprintf("%s links to %q: a link needs a label and an https:// address", name, st.Open.URL))
+		}
+		for _, k := range st.Fills {
+			switch {
+			case !options[k] && !secrets[k]:
+				problems = append(problems, fmt.Sprintf("%s fills %q, which isn't one of its options or secrets", name, k))
+			case made[k]:
+				problems = append(problems, fmt.Sprintf("%s has the person paste %q, a secret Mergepace makes (use ShowsOnce)", name, k))
+			case filled[k]:
+				problems = append(problems, fmt.Sprintf("%s fills %q again", name, k))
+			}
+			filled[k] = true
+		}
+		for _, p := range st.Picks {
+			if !pickKeys[p] {
+				problems = append(problems, fmt.Sprintf("%s offers the unknown choice %q", name, p))
+			}
+		}
+		if st.ShowsOnce != "" && !made[st.ShowsOnce] {
+			problems = append(problems, fmt.Sprintf("%s shows %q once, which isn't a secret Mergepace makes", name, st.ShowsOnce))
+		}
+		if t := st.Test; t != nil {
+			for _, txt := range []struct{ what, v string }{{"testing", t.Testing}, {"connected", t.Connected}, {"failed", t.Failed}, {"no call-back", t.NoCallBack}} {
+				if strings.TrimSpace(txt.v) == "" {
+					problems = append(problems, fmt.Sprintf("%s tests with no %s text", name, txt.what))
+				}
+			}
+		}
+	}
+	return problems
+}

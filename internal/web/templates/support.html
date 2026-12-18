@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>Report a problem</h1>
+{{with .Support}}<p class="lede">Look in <a href="/docs/troubleshooting">Troubleshooting</a> first: most problems have a fix there. If yours doesn't, send what happened to {{if .Hosted}}the Mergepace team{{else}}whoever runs this Mergepace{{end}}.</p>
+<section class="card">
+  <p><strong>Email this address</strong></p>
+  {{template "copyline" (dict "Rows" 1 "ID" "support-address" "Label" "The support address" "Text" .Address "ButtonLabel" "Copy the support address")}}
+  <p class="hint">Say which page you were on and what you expected. Don't send passwords or keys.</p>
+  <p><a class="button primary" href="{{.Open}}">Open in your email app</a></p>
+</section>
+{{end}}
+{{end}}

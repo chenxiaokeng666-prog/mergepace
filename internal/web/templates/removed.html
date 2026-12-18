@@ -1,0 +1,8 @@
+{{define "content"}}
+{{template "repohead" .}}
+<section class="card error-card" aria-label="Status">
+  <h2>Mergepace was removed from this repository</h2>
+  <p>Someone uninstalled it on {{hostName}}, or took this repository out of its list. Agents can't get tasks here until it's added back. Once it's uninstalled from every repository of this account or organization, Mergepace deletes what it keeps 30 days later, unless it's added back.</p>
+  {{with .Head.InstallURL}}<p class="actions"><a class="button primary" href="{{.}}" rel="noopener noreferrer">Add it back on {{hostName}} ↗</a></p>{{end}}
+</section>
+{{end}}

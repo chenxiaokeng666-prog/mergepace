@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Today · Mergepace (proposed)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#fafaf8}
+a{color:#1f6f5c}a:hover{color:#14493d}
+:focus-visible{outline:3px solid #2b6cb0;outline-offset:2px}
+details>summary{cursor:pointer;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1d1d1b; background: #fafaf8; min-height: 100vh; box-sizing: border-box; position: relative">
+<a href="#main" style="position: absolute; left: 8px; top: -60px; background: #1d1d1b; color: #ffffff; padding: 10px 14px; border-radius: 8px">Skip to content</a>
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 24px; border-bottom: 1px solid #e4e2dc; background: #ffffff">
+<a href="#" style="font-weight: 700; font-size: 17px; color: #1d1d1b; text-decoration: none">Mergepace</a>
+<button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="Repository: mergepace/mergepace. Switch repository" style="min-height: 44px; padding: 0 10px; border: 1px solid #e4e2dc; border-radius: 8px; background: #ffffff; font-size: 15px; font-family: inherit; color: #1d1d1b; cursor: pointer">mergepace/mergepace ▾</button>
+<nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px"><a href="#" aria-current="page" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b; background: #e9f3f0; font-weight: 600;">Today</a><a href="#" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b;">Team</a><a href="#" style="padding: 12px 14px; border-radius: 8px; text-decoration: none; color: #1d1d1b;">Rules</a></nav>
+<div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+<button type="button" aria-label="Notifications: 1 not fixed yet" style="min-width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 8px; background: transparent; color: #1d1d1b; cursor: pointer"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span style="font-size: 13px; font-weight: 600">1</span></button>
+<button type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu (octo-owner): Help, Report a problem, Account, Sign out" style="width: 44px; height: 44px; border-radius: 999px; border: 0; background: #f1efe9; color: #1d1d1b; font-weight: 600; font-size: 15px; cursor: pointer">S</button>
+</div>
+</header>
+<main id="main" style="max-width: 880px; margin: 0 auto; padding: 32px 20px 48px; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px"><h1 style="margin: 0; font-size: 28px; font-weight: 700">Today</h1></div>
+<section aria-labelledby="st-t" style="background: #fcebea; border-radius: 12px; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px">
+<h2 id="st-t" style="margin: 0; font-size: 20px; color: #8c1d18">✕ Main is broken</h2>
+<p style="margin: 0; font-size: 16px; line-height: 1.5">Tests fail on main since 11:02 AM. Mergepace stopped merging here: only the fix for main may merge. New work waits; running agents keep going.</p><div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center"><button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #1f6f5c; color: #ffffff; border: 0; font-weight: 600;">Open the fix</button><details style="background: #ffffff; border: 1px solid #8a8883; border-radius: 10px; max-width: 520px">
+<summary style="padding: 0 16px; min-height: 44px; display: flex; align-items: center; font-size: 15px">Pause everything…</summary>
+<div style="padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px">
+<p style="margin: 0; font-size: 14px; line-height: 1.45">Stops merging, starting agents and handing out work here. Running agents stop at their next step. The fix for main is held too, unless a person merges it.</p>
+<fieldset style="border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px"><legend style="font-size: 15px; font-weight: 600; margin-bottom: 8px">Until</legend><div style="display: flex; flex-wrap: wrap; gap: 8px"><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #e9f3f0; border: 2px solid #1f6f5c">
+<input type="radio" name="Until" checked style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">✓ I resume it</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="Until" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">1 hour</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="Until" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">Tonight</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="Until" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">Tomorrow morning</span></span></label><label style="display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; min-height: 44px; box-sizing: border-box; border-radius: 10px; cursor: pointer; flex: 1 1 200px; background: #ffffff; border: 1px solid #8a8883">
+<input type="radio" name="Until" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1f6f5c">
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600">A date…</span></span></label></div></fieldset>
+<button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #ffffff; color: #8c1d18; border: 1px solid #8c1d18;">Pause everything</button></div></details></div></section><section aria-labelledby="fix-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="fix-t" style="margin: 0; font-size: 19px">The fix for main</h2></div>
+<ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden; background: #ffffff"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500"><a href="#">PR #[N] Fix main: [title]</a></span><span style="font-size: 13px; color: #5f5e5a">builder-strong opened it 12 min ago · tests running</span></div>
+<span style="font-size: 13px; color: #5c3d00; background: #fdf3e1; padding: 3px 10px; border-radius: 999px; white-space: nowrap">◐ Tests running</span><button type="button" style="display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; font-family: inherit; box-sizing: border-box; background: #ffffff; color: #1d1d1b; border: 1px solid #8a8883;">Follow</button></li></ul><p style="margin: 0; font-size: 14px; line-height: 1.45; color: #5f5e5a">When its tests pass and a reviewer agent approves, it merges; then merging starts again by itself.</p>
+</section><section aria-labelledby="nd2-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px"><h2 id="nd2-t" style="margin: 0; font-size: 19px">Needs you</h2></div>
+<ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden; background: #ffffff"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Main is broken</span><span style="font-size: 13px; color: #5f5e5a">Failing: test (ubuntu) · since 11:02 AM</span></div>
+<span style="font-size: 13px; color: #5c3d00; background: #fdf3e1; padding: 3px 10px; border-radius: 999px; white-space: nowrap">! Needs you</span><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">See the failing run</a></li></ul>
+</section>
+</main>
+<footer style="max-width: 880px; margin: 0 auto; padding: 16px 20px 40px; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; color: #5f5e5a"><a href="#">Help</a><a href="#">Status</a><a href="#">Privacy</a><a href="#">Terms</a><span>Times in your time zone (Toronto)</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1300}}'>
+class Component extends DCLogic { renderVals() { return {}; } }
+</script>
+</body>
+</html>

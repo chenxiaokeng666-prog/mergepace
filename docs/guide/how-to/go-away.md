@@ -1,0 +1,34 @@
+# How to go away without worrying
+
+Away mode tells Mergepace you won't be looking. Until the day you pick, it
+sends only urgent alerts and saves the rest for the digest. It never
+loosens a rule: the merge rules and budgets stay as they are.
+
+You need to be an admin of the repository.
+
+1. Open any tab of the repository and press **Going away?** (next to
+   **Pause everything…**).
+2. Check the date. It starts a week ahead; you can pick up to 60 days.
+3. Optional: tick **Pause new work** (nothing merges, starts or is handed
+   out) or **Only people merge** (agents take tasks, people merge).
+4. Press **Save**.
+
+Every page of the repository now says "Away until Fri Dec 4. Only urgent
+alerts are sent." It ends by itself on that day. To end it sooner, an admin
+presses **I'm back** in that line.
+
+Questions that only a person can answer wait too. The planner comments
+"Waiting: the owner is away until 4 December." once on each, and doesn't
+ask again until away mode ends.
+
+## Coming back
+
+Nothing you ticked is undone for you. When away mode ends, each admin gets
+one notification, "You're back. Looser: …", and the repository's pages show
+the same question. Press **Use it** to resume new work or let agents merge
+again; the lines say what gets looser first. Until you press it, the pause
+or mode stays as it is.
+
+More: [notifications.md](../../notifications.md), "While you're away".
+
+Next: [How to pause for a holiday](pause-for-a-holiday.md).

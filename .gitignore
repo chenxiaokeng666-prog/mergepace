@@ -1,0 +1,9 @@
+/mergepace
+/cmd/mergepace/mergepace
+/dist/
+*.test
+*.out
+.env
+
+# Secrets files (docs/hosting.md step 4)
+*.env

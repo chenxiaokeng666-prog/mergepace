@@ -1,0 +1,508 @@
+package web
+
+// Rules › More › "Where tasks come from" (#255; tasks design, "Screens";
+// ui design, "Layout (amendment, 2026-11-20)", Rules › More): the
+// repository's task sources, one row each, in this order:
+//
+//   - GitHub issues with the task label (on/off);
+//   - Mergepace's list (on/off), with where to add a task;
+//   - Webhook (on/off): its address with Copy, its secret (made when the
+//     webhook is turned on and shown once, on that answer), Rotate (asks
+//     first: the old secret stops at once) and Test (the last request
+//     Mergepace acted on, read from the activity log).
+//
+// Every control posts to the rules form's address (saveMerge hands the
+// actions here), works without scripts as a plain form post and, with
+// them, swaps in the Rules page's body. Only the repository's admins
+// change a row or make a secret, checked again here (mayEdit); anyone who
+// sees the page may press Test, which changes nothing. Each change goes in
+// the activity log with who made it (events.SettingChanged), never the
+// secret. No source counts as looser: none of them lets more merge or
+// start (settingMoves says the same).
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// The actions of the Where tasks come from rows, sent to the rules
+// form's address.
+const (
+	sourcesAction     = "sources"      // a row's On/Off: source=<name>, to=on|off, v
+	secretAction      = "sources_key"  // make or rotate the webhook's secret (confirm=yes after asking)
+	sourcesTestAction = "sources_test" // the webhook's last request
+)
+
+// isSourcesAction says whether action is one of the rows'.
+func isSourcesAction(action string) bool {
+	return action == sourcesAction || action == secretAction || action == sourcesTestAction
+}
+
+// taskSourcesTestSince is how far back Test looks for the webhook's last
+// request: the activity log keeps no longer than this for pages.
+const taskSourcesTestSince = 30 * 24 * time.Hour
+
+// taskSourcesReadWait bounds a read of the database for the rows.
+const taskSourcesReadWait = 3 * time.Second
+
+// taskSourcesInfo reads what the rows show of the webhook without opening
+// its secret (*store.DB).
+type taskSourcesInfo interface {
+	TaskHookSecretInfo(ctx context.Context, repo string) (store.TaskHookSecretState, time.Time, error)
+	LastTaskHookChange(ctx context.Context, repo, by string, since time.Time) (events.Event, bool, error)
+}
+
+var _ taskSourcesInfo = (*store.DB)(nil)
+
+// The words of the rows.
+const (
+	sourceNameGitHub  = "GitHub issues"
+	sourceNameBuiltin = "Mergepace's list"
+	sourceNameHook    = "Webhook"
+
+	msgSourcesNotAdmin   = "Nothing was saved: only the repository's admins can change where tasks come from."
+	msgSourcesStale      = "Nothing was saved: where tasks come from changed since you opened the page. The rows now show it as it is; change it again if you still want to."
+	msgSourcesReload     = "Nothing was saved. Reload the page and try again."
+	msgSourcesNoHook     = "Nothing was saved: this server can't take signed task requests. Whoever runs Mergepace must set MERGEPACE_TOKEN_KEY and DATABASE_URL and restart it."
+	msgSourcesNoList     = "Nothing was saved: Mergepace's list needs the database. Whoever runs Mergepace must set DATABASE_URL and restart it."
+	msgSourcesKeyFailed  = "The secret couldn't be made just now. Press Make the secret in a minute."
+	msgSourcesKeyOff     = "Nothing was made: turn the webhook on first."
+	msgSourcesTestFailed = "Mergepace couldn't read the activity log just now. Press Test again in a minute."
+)
+
+// taskSourcesView is the Where tasks come from fold.
+type taskSourcesView struct {
+	Repo string
+	// CanEdit: the person may change the rows (an admin, the settings
+	// loaded). EditNote says why not when it isn't "not an admin".
+	CanEdit  bool
+	EditNote string
+	// Unreadable: the settings in force can't be read just now, so no row
+	// is shown (never one that may be wrong).
+	Unreadable bool
+	// Label is the GitHub issues' task label.
+	Label                 string
+	GitHub, Builtin, Hook bool
+	// Version is the sources the rows were shown with, sent back with a
+	// change: one made from a page that is out of date saves nothing.
+	Version string
+	// ListReady and HookReady: this server has what the list and the
+	// webhook need (the database; and the sealing key). A row that can't
+	// work can still be turned off, never on.
+	ListReady, HookReady bool
+	// AddHref is where to add a task: the list's page with a database,
+	// else where to read how ("" when the docs aren't
+	// published); HookDocs how to sign a request.
+	AddHref, HookDocs string
+	// HookURL is the webhook's address.
+	HookURL string
+	// Key is the webhook's secret as Mergepace keeps it (taskHookKey*),
+	// KeyAt when it was made.
+	Key   string
+	KeyAt time.Time
+	// Secret is the secret just made, shown this once.
+	Secret string
+	// KeptSecret: the webhook was turned on again with the secret made
+	// earlier, which still works.
+	KeptSecret bool
+	// AskRotate: Rotate was pressed; it asks first.
+	AskRotate bool
+	// Tested: Test was pressed; TestText is its answer.
+	Tested   bool
+	TestText string
+	// Saved, Unchanged and Problem are what the last press did.
+	Saved     string
+	Unchanged bool
+	Problem   string
+	// Jumped: a link asked for this part (?open=tasks), so it is drawn open.
+	Jumped bool
+}
+
+// The states of the webhook's secret on the page.
+const (
+	taskHookKeyNone    = "none"
+	taskHookKeyMade    = "made"
+	taskHookKeyNew     = "needs_new"
+	taskHookKeyUnknown = "unknown" // couldn't be read: Rotate asks first, as for one made
+)
+
+// Open says the fold is drawn open: the answer to a press is never folded
+// away (above all a secret shown once).
+func (v *taskSourcesView) Open() bool {
+	return v.Secret != "" || v.KeptSecret || v.AskRotate || v.Tested || v.Saved != "" || v.Unchanged || v.Problem != ""
+}
+
+// Summary is the fold's value: the sources that are on, in words.
+func (v *taskSourcesView) Summary() string {
+	if v.Unreadable {
+		return "Can't read it just now"
+	}
+	var on []string
+	if v.GitHub {
+		on = append(on, sourceNameGitHub)
+	}
+	if v.Builtin {
+		on = append(on, sourceNameBuiltin)
+	}
+	if v.Hook {
+		on = append(on, sourceNameHook)
+	}
+	if len(on) == 0 {
+		return "None"
+	}
+	return strings.Join(on, ", ")
+}
+
+// None says no source is on; NoneText is what agents are told then.
+func (v *taskSourcesView) None() bool { return !v.GitHub && !v.Builtin && !v.Hook }
+
+func (v *taskSourcesView) NoneText() string { return route.NoSourceReason }
+
+// HookWaits: the webhook is on but Mergepace's list is off, so the tasks
+// it adds are kept and not handed out.
+func (v *taskSourcesView) HookWaits() bool { return v.Hook && !v.Builtin }
+
+// sourceSwitch is one row's On/Off.
+type sourceSwitch struct {
+	Repo, Name, Title, Version string
+	On, Disabled               bool
+}
+
+// Switch is the On/Off of the row of source name.
+func (v *taskSourcesView) Switch(name string) sourceSwitch {
+	sw := sourceSwitch{Repo: v.Repo, Name: name, Version: v.Version, Disabled: !v.CanEdit}
+	switch name {
+	case config.SourceGitHub:
+		sw.Title, sw.On = sourceNameGitHub, v.GitHub
+	case config.SourceBuiltin:
+		sw.Title, sw.On = sourceNameBuiltin, v.Builtin
+		sw.Disabled = sw.Disabled || (!sw.On && !v.ListReady)
+	case config.SourceHook:
+		sw.Title, sw.On = sourceNameHook, v.Hook
+		sw.Disabled = sw.Disabled || (!sw.On && !v.HookReady)
+	}
+	return sw
+}
+
+// sourcesVersion is the sources in force as a page sends them back.
+func sourcesVersion(src settings.Sources) string {
+	return strings.Join(src.Names(), ",")
+}
+
+// sourcesWords is the sources that are on, in words, for the activity log
+// and the Saved line.
+func sourcesWords(src settings.Sources) string {
+	v := taskSourcesView{GitHub: bool(src.GitHub), Builtin: bool(src.Builtin), Hook: bool(src.Hook)}
+	return v.Summary()
+}
+
+// sourcesOf is the sources cfg has on.
+func sourcesOf(cfg config.Config) settings.Sources {
+	return settings.Sources{GitHub: settings.OnlyTrue(cfg.SourceOn(config.SourceGitHub)),
+		Builtin: settings.OnlyTrue(cfg.SourceOn(config.SourceBuiltin)), Hook: settings.OnlyTrue(cfg.SourceOn(config.SourceHook))}
+}
+
+// taskHookReady says this server can take signed task requests.
+func (s *Server) taskHookReady() bool {
+	return s.Launch.Sealer != nil && s.TaskHooks != nil && s.ownList() != nil
+}
+
+// taskSourcesViewFor is the fold for repo, from cfg, the settings in force
+// as the Rules page read them (cfgErr when they can't be). nil without a
+// settings store: there is nowhere to save the rows.
+func (s *Server) taskSourcesViewFor(ctx context.Context, repo string, cfg config.Config, cfgErr error, canEdit bool, editNote string) *taskSourcesView {
+	if s.Settings == nil {
+		return nil
+	}
+	v := &taskSourcesView{Repo: repo, CanEdit: canEdit, EditNote: editNote}
+	if settingsStop(cfgErr) {
+		v.Unreadable, v.CanEdit = true, false
+		return v
+	}
+	src := sourcesOf(cfg)
+	v.GitHub, v.Builtin, v.Hook = bool(src.GitHub), bool(src.Builtin), bool(src.Hook)
+	v.Version = sourcesVersion(src)
+	v.Label = cfg.Tasks.Label
+	if v.Label == "" {
+		v.Label = s.Config.Tasks.Label
+	}
+	v.ListReady, v.HookReady = s.ownList() != nil, s.taskHookReady()
+	if base := s.docsOutside(); base != "" {
+		v.AddHref, v.HookDocs = base+"/tasks.md#mergepaces-list", base+"/tasks.md#from-a-webhook"
+	}
+	if v.ListReady {
+		v.AddHref = "/r/" + repo + "/tasks" // the list's own page (#257)
+	}
+	v.HookURL = s.publicBase() + "/api/v1/tasks/hook/" + repo
+	if v.Hook {
+		v.Key, v.KeyAt = s.taskHookKey(ctx, repo)
+	}
+	return v
+}
+
+// taskHookKey is the state of repo's webhook secret for the page, read
+// without opening it; unknown when it can't be read.
+func (s *Server) taskHookKey(ctx context.Context, repo string) (string, time.Time) {
+	info, ok := s.TaskHooks.(taskSourcesInfo)
+	if !ok || s.TaskHooks == nil {
+		return taskHookKeyUnknown, time.Time{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, pageWait(taskSourcesReadWait))
+	defer cancel()
+	st, at, err := info.TaskHookSecretInfo(ctx, repo)
+	if err != nil {
+		s.Log.Warn("where tasks come from: reading whether the webhook has a secret", "repo", repo, "err", err)
+		return taskHookKeyUnknown, time.Time{}
+	}
+	switch st {
+	case store.TaskHookSecretMade:
+		return taskHookKeyMade, at
+	case store.TaskHookSecretNeedsNew:
+		return taskHookKeyNew, time.Time{}
+	}
+	return taskHookKeyNone, time.Time{}
+}
+
+// saveTaskSources is a press on one of the rows (saveMerge hands it over,
+// with the form read): a source turned on or off, the webhook's secret
+// made or rotated, or Test. The page comes back with what it did; a
+// secret made is on this answer only (no-store), never in an address.
+func (s *Server) saveTaskSources(w http.ResponseWriter, r *http.Request, repo, action string) {
+	w.Header().Set("Cache-Control", "no-store")
+	// show answers with the page, edit saying what happened on the fold.
+	show := func(code int, edit func(v *taskSourcesView)) {
+		mf := s.newMergeForm(r, repo)
+		if mf.Tasks != nil {
+			edit(mf.Tasks)
+		}
+		if code == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "60")
+		}
+		w.WriteHeader(code)
+		s.renderRules(w, r, repo, mf, nil)
+	}
+	problem := func(code int, msg string) { show(code, func(v *taskSourcesView) { v.Problem = msg }) }
+	if action == sourcesTestAction {
+		s.testTaskHook(r, repo, show)
+		return
+	}
+	if ok, p := s.mayEdit(r.Context(), r, repo); !ok {
+		if p != "" {
+			problem(http.StatusServiceUnavailable, p)
+			return
+		}
+		problem(http.StatusForbidden, msgSourcesNotAdmin)
+		return
+	}
+	if !s.settingsReady() {
+		problem(http.StatusServiceUnavailable, "Nothing was saved: saved settings are still loading. Try again in a minute.")
+		return
+	}
+	if _, _, err := s.editChecked(r.Context(), repo); editStop(err) {
+		problem(http.StatusServiceUnavailable, "Nothing was saved: "+err.Error())
+		return
+	}
+	if action == secretAction {
+		s.taskHookSecret(r, repo, show, problem)
+		return
+	}
+	name, to := r.PostFormValue("source"), r.PostFormValue("to")
+	if (name != config.SourceGitHub && name != config.SourceBuiltin && name != config.SourceHook) || (to != "on" && to != "off") {
+		problem(http.StatusUnprocessableEntity, msgSourcesReload)
+		return
+	}
+	on := to == "on"
+	switch {
+	case on && name == config.SourceHook && !s.taskHookReady():
+		problem(http.StatusServiceUnavailable, msgSourcesNoHook)
+		return
+	case on && name == config.SourceBuiltin && s.ownList() == nil:
+		problem(http.StatusServiceUnavailable, msgSourcesNoList)
+		return
+	}
+	sent := r.PostFormValue("v")
+	by := s.heldByOf(r)
+	type result int
+	const (
+		saved result = iota
+		unchanged
+		stale
+	)
+	var (
+		out       result
+		was, next settings.Sources
+	)
+	_, _, err := s.saveHeld(r.Context(), by, repo, func(st *settings.Settings) {
+		was = st.SourcesOn()
+		next = was
+		switch name {
+		case config.SourceGitHub:
+			next.GitHub = settings.OnlyTrue(on)
+		case config.SourceBuiltin:
+			next.Builtin = settings.OnlyTrue(on)
+		case config.SourceHook:
+			next.Hook = settings.OnlyTrue(on)
+		}
+		switch {
+		case next == was:
+			out = unchanged // a second click, or the same change made meanwhile
+			return
+		case sent != sourcesVersion(was):
+			out = stale
+			return
+		}
+		out = saved
+		n := next
+		st.Sources = &n
+		st.UpdatedBy, st.UpdatedAt = s.user(r), s.now().UTC()
+	})
+	switch {
+	case err != nil:
+		code, msg, held := heldRefused(err, saveErrCode(w, err))
+		if !held {
+			msg = "Nothing was saved: " + msg
+		}
+		problem(code, msg)
+		return
+	case out == stale:
+		problem(http.StatusConflict, msgSourcesStale)
+		return
+	case out == unchanged:
+		show(http.StatusOK, func(v *taskSourcesView) { v.Unchanged = true })
+		return
+	}
+	s.Log.Info("settings saved", "repo", repo, "by", s.user(r), "setting", "sources")
+	s.addSettingChanged(repo, settingBy(by), []settingMove{{name: "Where tasks come from", was: sourcesWords(was), now: sourcesWords(next)}}, false)
+	s.afterSettings(repo)
+	savedLine := "Saved: " + sourceTitle(name) + " " + onOffWords(!on) + " → " + onOffWords(on) + "."
+	// Turning the webhook on makes its secret when it has none, and shows
+	// it on this answer.
+	var secret string
+	kept, keyProblem := false, ""
+	if name == config.SourceHook && on {
+		plain, made, err := s.TaskHooks.MakeTaskHookSecret(r.Context(), repo, s.Launch.Sealer, s.now())
+		switch {
+		case err != nil:
+			s.Log.Warn("where tasks come from: making the webhook's secret", "repo", repo, "err", err)
+			keyProblem = msgSourcesKeyFailed
+		case made:
+			secret = plain
+			s.addSettingChanged(repo, settingBy(by), []settingMove{{name: "task webhook secret made"}}, false)
+		default:
+			kept = true
+		}
+	}
+	show(http.StatusOK, func(v *taskSourcesView) {
+		v.Saved, v.Secret, v.KeptSecret, v.Problem = savedLine, secret, kept, keyProblem
+		if secret != "" {
+			v.Key, v.KeyAt = taskHookKeyMade, s.now()
+		}
+	})
+}
+
+// sourceTitle is a source's name on the Saved line.
+func sourceTitle(name string) string {
+	switch name {
+	case config.SourceGitHub:
+		return sourceNameGitHub
+	case config.SourceBuiltin:
+		return sourceNameBuiltin
+	}
+	return sourceNameHook
+}
+
+// taskHookSecret makes the webhook's secret, or rotates it: a secret that
+// works (or whose state can't be read) is replaced only once the person
+// confirmed, since the old one stops at once. Admin access was checked.
+func (s *Server) taskHookSecret(r *http.Request, repo string, show func(int, func(*taskSourcesView)), problem func(int, string)) {
+	if !s.taskHookReady() {
+		problem(http.StatusServiceUnavailable, msgSourcesNoHook)
+		return
+	}
+	cfg, err := s.repoConfigSaved(r.Context(), repo)
+	if settingsStop(err) {
+		problem(http.StatusServiceUnavailable, "Nothing was made: Mergepace can't read this repository's settings just now. Try again in a minute.")
+		return
+	}
+	if !cfg.SourceOn(config.SourceHook) {
+		problem(http.StatusConflict, msgSourcesKeyOff)
+		return
+	}
+	key, _ := s.taskHookKey(r.Context(), repo)
+	works := key == taskHookKeyMade || key == taskHookKeyUnknown
+	if works && r.PostFormValue("confirm") != "yes" {
+		show(http.StatusOK, func(v *taskSourcesView) { v.AskRotate = true })
+		return
+	}
+	plain, err := s.TaskHooks.RotateTaskHookSecret(r.Context(), repo, s.Launch.Sealer, s.now())
+	if err != nil {
+		s.Log.Warn("where tasks come from: rotating the webhook's secret", "repo", repo, "err", err)
+		problem(http.StatusServiceUnavailable, "Nothing was changed: "+msgSourcesKeyFailed)
+		return
+	}
+	by := s.heldByOf(r)
+	what := "task webhook secret made"
+	if works {
+		what = "task webhook secret rotated"
+	}
+	s.Log.Info("settings saved", "repo", repo, "by", s.user(r), "setting", "task webhook secret")
+	s.addSettingChanged(repo, settingBy(by), []settingMove{{name: what}}, false)
+	show(http.StatusOK, func(v *taskSourcesView) {
+		v.Secret, v.Key, v.KeyAt = plain, taskHookKeyMade, s.now()
+		if works {
+			v.Saved = "Saved: a new secret. The old one no longer works."
+		}
+	})
+}
+
+// testTaskHook answers Test: when the webhook's last request Mergepace
+// acted on arrived and what it did, from the activity log, or that none
+// has arrived. It changes nothing, so anyone who sees the page may ask.
+func (s *Server) testTaskHook(r *http.Request, repo string, show func(int, func(*taskSourcesView))) {
+	info, ok := s.TaskHooks.(taskSourcesInfo)
+	if !ok || s.TaskHooks == nil {
+		show(http.StatusServiceUnavailable, func(v *taskSourcesView) { v.Problem = msgSourcesTestFailed })
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), taskSourcesReadWait)
+	defer cancel()
+	now := s.now()
+	e, found, err := info.LastTaskHookChange(ctx, repo, taskHookBy, now.Add(-taskSourcesTestSince))
+	if err != nil {
+		s.Log.Warn("where tasks come from: reading the webhook's last request", "repo", repo, "err", err)
+		show(http.StatusServiceUnavailable, func(v *taskSourcesView) { v.Problem = msgSourcesTestFailed })
+		return
+	}
+	text := "No request has arrived yet."
+	if found {
+		text = taskHookTestText(e, now)
+	}
+	show(http.StatusOK, func(v *taskSourcesView) { v.Tested, v.TestText = true, text })
+}
+
+// taskHookTestText is Test's answer for e, the webhook's last change, seen
+// at now: "The last request arrived 5 minutes ago (Sat Nov 21, 08:55 UTC)
+// and added the task LIN-482 "Fix the login page"."
+func taskHookTestText(e events.Event, now time.Time) string {
+	did := "changed"
+	switch e.Kind {
+	case events.TaskAdded:
+		did = "added"
+	case events.TaskRemoved:
+		did = "removed"
+	}
+	ago := agoText(now.Sub(e.At))
+	text := "The last request arrived " + ago + " (" + whenText(e.At) + ") and " + did + " the task " + e.Task
+	if title := strings.Join(strings.Fields(e.Detail), " "); title != "" {
+		text += " “" + title + "”"
+	}
+	return text + "."
+}

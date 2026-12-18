@@ -1,0 +1,35 @@
+# CI isn't starting
+
+Mergepace shows "CI isn't starting on pull requests" when checks have been
+waiting on several pull requests and none has started. Nothing can merge
+until tests run. Check these three, in this order.
+
+## 1. No runner has the job's labels
+
+The run is queued and its jobs ask for a runner label (the `runs-on` line in
+the workflow) that no online runner has. This happens after a repository
+moves off its old self-hosted runners or renames their labels.
+
+Open a queued run on your code host and read the label it waits for. Then
+either start a runner with that label, or change `runs-on` in the workflow to
+a label a runner has.
+
+## 2. The pull request is on an older workflow
+
+A pull request runs the workflow file from its own branch. Branches opened
+before you changed `runs-on` still ask for the old labels, so their jobs wait
+forever. Update each such branch from the default branch (merge or rebase it)
+and CI starts with the new workflow. Cancel the stuck runs first.
+
+## 3. Your Actions minutes or spending limit ran out
+
+Your code host stops starting jobs when the plan's minutes or the spending
+limit is used up. Open your account's billing page on the code host, raise the
+limit or wait for the next period, then re-run the checks.
+
+## Then tell Mergepace
+
+When CI runs again, press **CI is fixed** under **Stuck now** on the
+repository's page. Mergepace also notices on its own when checks start.
+
+See also [Troubleshooting](troubleshooting.md).

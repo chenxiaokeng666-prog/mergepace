@@ -1,0 +1,15 @@
+package stuck
+
+import "testing"
+
+// With no triage-only launcher, the fix names the one next action, not
+// "connection for triages" (#5832).
+func TestStartBlockedFixTriage(t *testing.T) {
+	t.Parallel()
+	if got, want := startBlockedFix("triage"), "Add a launcher with only the triage role on Team › How agents start."; got != want {
+		t.Fatalf("fix %q, want %q", got, want)
+	}
+	if got := startBlockedFix("reviewer"); got != "Fix or add a connection for reviewers on the Team page." {
+		t.Fatalf("reviewer fix changed: %q", got)
+	}
+}

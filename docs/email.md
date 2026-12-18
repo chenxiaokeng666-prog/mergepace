@@ -1,0 +1,64 @@
+# Email
+
+Mergepace can email people what needs them. It is **off until whoever runs
+the server sets it up**. Today it sends one kind of email, the alert emails
+below, to one address you choose; each person choosing their own emails on
+their Account page comes next. This page is for whoever runs the server.
+
+## What the server needs
+
+Two values in the server's environment, read once when Mergepace starts:
+
+| Value | What it is |
+| --- | --- |
+| `MERGEPACE_SMTP_URL` | Your mail server, as `smtp://user:password@mail.example.com:587`. The user name and password are optional; the port is 587 when left out. |
+| `MERGEPACE_EMAIL_FROM` | Optional. The address the mail comes from. When left out it is `mergepace@` followed by this server's host name. |
+
+Restart Mergepace after changing either. With no `MERGEPACE_SMTP_URL`,
+email stays off and nothing else changes; if the value can't be used,
+Mergepace says what to fix.
+
+## Alert emails
+
+When main stays broken or nothing lands, Mergepace emails one address you
+choose, so a person hears about it without opening Mergepace:
+
+- **Tests failing on main for over an hour** (and they haven't passed again
+  since);
+- **Nothing merged for two hours** while an agent pull request is open or a
+  task is claimed. Not while the repository is paused or in away mode: a
+  person chose that.
+
+To turn them on, set both, then restart Mergepace:
+
+| Value | What it is |
+| --- | --- |
+| `MERGEPACE_SMTP_URL` | Your mail server (above). |
+| `MERGEPACE_ALERT_EMAIL` | The one address the alerts go to, as `name@example.com`, for every repository on this server. A team list works well. |
+
+They also need the database (`DATABASE_URL`): Mergepace saves each problem
+it emailed there, so it is sent **once**, even after a restart or with
+several server copies. A problem still going a week later is sent once
+more. When several repositories have a problem at the same time, they come
+in one email. A send that fails is tried again a few minutes later.
+
+Mergepace looks for these problems in the repositories someone opened in
+Mergepace in the last 30 days, every couple of minutes, from what it has
+already read: it makes no extra calls to GitHub for them. If one value is
+missing or can't be used, the server's log says what to set.
+
+## Always encrypted
+
+Mergepace sends only over STARTTLS and checks the server's certificate. If
+your mail server doesn't offer STARTTLS, nothing is sent, and your password
+is never sent in the clear. Each send has a time limit (30 seconds). A
+server that keeps failing is left alone for a while before the next try.
+
+The password is never logged, shown or put in an error message.
+
+## What a message contains
+
+One plain-text message per send, with a short subject and a few lines. It is
+written only from Mergepace's own words, numbers and references: never the
+text of an issue, pull request or comment, so nothing someone else wrote
+reaches an inbox through Mergepace.

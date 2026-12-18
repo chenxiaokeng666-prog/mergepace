@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notifications</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#fafaf8}
+a{color:#1f6f5c}a:hover{color:#14493d}
+button{font-family:inherit}
+details>summary{cursor:pointer;list-style:none}
+details>summary::-webkit-details-marker{display:none}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1d1d1b; background: #fafaf8; min-height: 100vh; box-sizing: border-box">
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 10px 24px; border-bottom: 1px solid #e4e2dc; background: #ffffff">
+<strong style="font-size: 17px">Mergepace</strong>
+<span style="color: #6b6a66; font-size: 15px">Your repositories</span>
+
+<div style="margin-left: auto; display: flex; align-items: center; gap: 8px">
+<a href="#" aria-label="Notifications: 5 need you" style="min-width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; text-decoration: none; color: #1d1d1b; gap: 4px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span style="font-size: 13px; font-weight: 600">5</span></a>
+<a href="#" aria-label="Account menu: Help, Report a problem, Account, Sign out" style="width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; background: #f1efe9; color: #1d1d1b; text-decoration: none; font-weight: 600">S</a>
+</div>
+</header>
+<main style="max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 700">Notifications</h1>
+
+</div>
+<section aria-labelledby="n-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+<h2 id="n-t" style="margin: 0; font-size: 19px">5 need you</h2>
+</div>
+<p style="margin: 0; font-size: 16px; line-height: 1.5">The same 5 items as Overview › Needs you: a stopped connection, PR #3021, cancelled keys, 2 setup steps, a looser change. 5 earlier items are fixed.</p><div style="display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center"><a href="#" style="display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #c9c6bd; background: #ffffff; color: #1d1d1b; text-decoration: none">Mark all read</a><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">What you&#x27;re told about</a></div>
+</section><section aria-labelledby="nl-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+<h2 id="nl-t" style="margin: 0; font-size: 19px">Latest</h2>
+</div>
+<ul style="margin: 0; padding: 0; list-style: none; border: 1px solid #e4e2dc; border-radius: 10px; overflow: hidden"><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Today's 200 agent starts were used up</span><span style="font-size: 13px; color: #6b6a66">Nov 19, 7:40 PM · resolved: the budget is now 1,000</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">✓ Resolved</span><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">Agents › How much</a>
+</li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Tests are failing on main</span><span style="font-size: 13px; color: #6b6a66">Nov 19 · resolved: passing now</span></div>
+<span style="font-size: 13px; color: #4d4c48; background: #f1efe9; padding: 3px 10px; border-radius: 999px; white-space: nowrap">✓ Resolved</span><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">Overview</a>
+</li><li style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 16px; border-top: 1px solid #efede8">
+<div style="flex: 999 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 500">Reviewer · standard stopped starting agents</span><span style="font-size: 13px; color: #6b6a66">Nov 19 · [state]</span></div>
+<span style="font-size: 13px; color: #5c3d00; background: #fdf3e1; padding: 3px 10px; border-radius: 999px; white-space: nowrap">! Needs you</span><a href="#" style="font-size: 15px; display: inline-flex; align-items: center; min-height: 44px">Agents › How agents start</a>
+</li></ul>
+</section><section aria-labelledby="nf-t" style="background: #ffffff; border: 1px solid #e4e2dc; border-radius: 12px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px">
+<h2 id="nf-t" style="margin: 0; font-size: 19px">Pull requests you follow</h2>
+</div>
+<p style="margin: 0; font-size: 14px; color: #6b6a66">None. Press Follow on a pull request, or ask your agent to follow one, to hear about each change until it merges or closes (up to 7 days).</p>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1600}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

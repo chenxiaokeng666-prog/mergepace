@@ -1,0 +1,355 @@
+# Deploys main to Google Cloud Run after the ci workflow's test job passes on
+# it.
+#
+# Setup (docs/hosting.md, "5b. Deploy automatically"): a GitHub environment
+# named `production` that only `main` may deploy to, and the repository
+# variables CLOUD_RUN_SERVICE (the service's name), GCP_WIF_PROVIDER (the
+# workload identity provider's full name) and GCP_DEPLOY_SA (the deploy
+# service account's email), which deploy/cloudrun/setup.sh prints. No key is
+# stored: GitHub signs this job in to Google for the length of the deploy.
+# Optional: CLOUD_RUN_REGION (default us-central1) and CLOUD_RUN_MAX_INSTANCES
+# (default 3). Without CLOUD_RUN_SERVICE, this workflow does nothing.
+# Optional: DEPLOY_MIN_GAP_MINUTES (e.g. 30). Set, a merge less than that
+# long after the last deploy isn't deployed now: the next deploy run after
+# the gap (another merge's, or the :07/:37 schedule) ships the newest main.
+# It never waits on the runner: on a self-hosted runner shared with main's
+# tests, a waiting deploy held them up (23 Nov: 28 min). Each deploy starts fresh copies with empty
+# GitHub answer caches, so frequent deploys cost API calls (#3121).
+# A new version starts with no traffic under the tag `next`, passes a smoke
+# check there (/ready, /health, /healthz/deep on its own address), and only
+# then gets the traffic. For 5 minutes after that, /healthz/deep failing 3
+# times in a row moves the traffic back to the version that ran before (kept
+# short: the job holds its runner, which may also run main's tests).
+# Self-hosters who deploy by hand can delete this file.
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # Only does something when DEPLOY_MIN_GAP_MINUTES is set (see the job's `if`).
+    - cron: '7,37 * * * *'
+
+permissions:
+  contents: read
+  actions: read        # read the ci run's jobs, to check `test` really ran
+  pull-requests: write # say on the merged pull request whether it went live
+  id-token: write      # GitHub signs the job in to Google, no stored key
+
+jobs:
+  deploy:
+    # Only a green ci run for a push to main in this repository, never a fork.
+    # Or, with DEPLOY_MIN_GAP_MINUTES set, the schedule.
+    if: >-
+      vars.CLOUD_RUN_SERVICE != '' && (
+      (github.event_name == 'schedule' && vars.DEPLOY_MIN_GAP_MINUTES != '') || (
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml'))
+    # GitHub's runners by default. To deploy from somewhere else (a
+    # self-hosted runner, or a managed runner service such as Ubicloud), set
+    # the repository variable DEPLOY_RUNS_ON to its label in JSON:
+    # "ubicloud-standard-2" (with the quotes) or ["self-hosted", "mergepace-main"].
+    # Delete the variable to go back.
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 60 # build, deploy, smoke check and the 5-minute watch
+    environment: production
+    # One deploy at a time; a newer one waits instead of cutting a running one
+    # off. Set on the job, not the workflow, so runs skipped by the `if` above
+    # (for example a fork's pull request from its own `main`) never join the
+    # group and can't replace a waiting deploy.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      REPO: ${{ github.repository }}
+      SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+      REGION: ${{ vars.CLOUD_RUN_REGION || 'us-central1' }}
+    steps:
+      # SHA and RUN_ID: the ci run that started this, or on the schedule the
+      # newest commit on main and its newest green ci run for a push (none:
+      # Decide finds no test jobs and doesn't deploy).
+      - name: Pick the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            sha=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+            run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          else
+            sha=$RUN_SHA run=$RUN
+          fi
+          echo "Commit $sha, ci run ${run:-none}."
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "RUN_ID=$run" >> "$GITHUB_ENV"
+
+      # Sign in before deciding, to read which commit is running.
+      # The credentials file lands in the workspace, so the source is checked
+      # out under src/ below and never builds it into the image.
+      - name: Sign in to Google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Check for gcloud
+        id: gcloud
+        run: |
+          if command -v gcloud >/dev/null; then echo "have=true" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        if: steps.gcloud.outputs.have != 'true'
+
+      - name: Find the running site
+        id: site
+        run: |
+          # A service that doesn't exist yet gives no address: deploy.
+          # Cloud Run answers public paths ending in "z" itself: /health.
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)' 2>/dev/null || true)
+          [ -z "$url" ] || url="$url/health"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Decide
+        id: go
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SITE: ${{ steps.site.outputs.url }}
+          EVENT: ${{ github.event_name }}
+          GAP: ${{ vars.DEPLOY_MIN_GAP_MINUTES }}
+        run: |
+          # Minutes since the newest revision was made; empty when unknown.
+          since_last() {
+            local t
+            t=$(gcloud run revisions list --service "$SERVICE" --region "$REGION" \
+              --sort-by '~metadata.creationTimestamp' --limit 1 \
+              --format 'value(metadata.creationTimestamp)' 2>/dev/null) || return 0
+            [ -n "$t" ] || return 0
+            t=$(date -d "$t" +%s 2>/dev/null) || return 0
+            echo $(( ($(date +%s) - t) / 60 ))
+          }
+          # Whether anything the server is built from changed since the running
+          # commit ($1, from /healthz). Only files that never reach the image
+          # count as unchanged; anything unsure (no running commit, a failed
+          # compare, 300 or more files) deploys.
+          ships() {
+            local running=$1 files
+            case "$running" in ""|unknown|*[!0-9a-f]*) return 0 ;; esac
+            [ "$running" != "$SHA" ] || { echo "$SHA is already running."; return 1; }
+            # Both names of a renamed file count; a compare that isn't strictly
+            # ahead (main rewritten, or the running commit not on main) deploys.
+            files=$(gh api "repos/$REPO/compare/$running...$SHA" --jq 'if .status != "ahead" or (.files | length) >= 300 then "UNSURE" else (.files[] | .filename, (.previous_filename // empty)) end') || return 0
+            [ -n "$files" ] || return 0
+            while IFS= read -r f; do
+              case "$f" in
+                *_test.go|*/testdata/*|docs/design/*|site/*|.github/*|AGENTS.md|README.md|SECURITY.md) ;;
+                docs/guide/*) return 0 ;; # embedded in the binary
+                docs/*.md|docs/*/*.md) ;;
+                *) return 0 ;;
+              esac
+            done <<<"$files"
+            echo "Not deploying $SHA: nothing the server is built from changed since $running."
+            return 1
+          }
+          # ci's pace gate can skip `test` on an older commit while the run
+          # still ends green, so check the jobs themselves: all six test
+          # shards of a push to main (ci.yml) must have passed, and a missing
+          # one counts as failed.
+          [ -n "$RUN_ID" ] || RUN_ID=0 # no green ci run: the jobs read fails below
+          test=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '([.jobs[] | {(.name): .conclusion}] | add // {}) as $j
+              | [("test (web-1)", "test (web-2)", "test (web-3)", "test (web-4)", "test (sim)", "test (rest)") | "\(.)=\($j[.] // "missing")"]
+              | if all(endswith("=success")) then "success" else join(", ") end' || echo "not found")
+          # Too soon after the last deploy (schedule runs too): don't deploy now,
+          # and don't wait here either (a waiting job holds its runner, which
+          # on a self-hosted runner also runs main's tests). The next deploy run
+          # after the gap, another merge's or the :07/:37 schedule, ships main.
+          soon=
+          if [ "$test" = "success" ] && [ -n "$GAP" ] && last=$(since_last) && [ -n "$last" ] && [ "$last" -lt "$GAP" ]; then
+            soon="the last deploy was $last min ago (DEPLOY_MIN_GAP_MINUTES=$GAP); the next deploy run after the gap ships main"
+          fi
+          # The branch explicitly: a tag named `main` must never count.
+          head=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$test" != "success" ]; then
+            echo "Not deploying $SHA: the test job is '$test'."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$soon" ]; then
+            echo "Not deploying $SHA now: $soon."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          elif [ "$head" != "$SHA" ]; then
+            echo "Not deploying $SHA: main has moved on to $head, whose own deploy run ships it."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          elif ! ships "$( [ -z "$SITE" ] || curl -fsS --max-time 10 "$SITE" | awk '$1 == "ok" {print $2}')"; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The new version starts with no traffic (tag `next`): Cloud Run only
+      # makes it once its startup check (/readyz) passes, the smoke check
+      # below tries it on its own address, and only then does it get the
+      # traffic. A failure at any step leaves the previous version serving.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.go.outputs.deploy == 'true'
+        with:
+          ref: ${{ env.SHA }}
+          path: src
+          persist-credentials: false
+
+      # On a self-hosted runner, a burst of merges can fill the disk before the
+      # hourly prune runs (docs/self-hosted-runners.md, step 5). Over 60% full,
+      # clear build cache and images no job used in the last hour. A fresh
+      # hosted runner is never that full, so this does nothing there.
+      - name: Free build space
+        if: steps.go.outputs.deploy == 'true'
+        run: |
+          used=$(df --output=pcent / | tail -1 | tr -dc 0-9)
+          echo "Disk ${used}% full."
+          if [ "${used:-0}" -gt 60 ]; then
+            docker builder prune -af --filter until=1h || true
+            docker image prune -af --filter until=1h || true
+            df -h /
+          fi
+
+      - name: Build and push the image
+        id: image
+        if: steps.go.outputs.deploy == 'true'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          project=$(gcloud config get-value project 2>/dev/null)
+          image="$REGION-docker.pkg.dev/$project/mergepace/mergepace:$SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          # Cloud Run runs amd64 only; an ARM runner (the Mac mini) cross-compiles.
+          docker build --platform linux/amd64 --build-arg "VERSION=$SHA" -t "$image" src
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Cloud Run
+        id: cloudrun
+        if: steps.go.outputs.deploy == 'true'
+        timeout-minutes: 15
+        # What the server needs to run is set here, on every deploy (docs/hosting.md,
+        # "Hosting on Google Cloud Run"). Secrets, the database connection and the
+        # service account were set once on the service and are kept.
+        run: |
+          # The version serving now, to move back to (empty: a new service).
+          prev=$(gcloud run services describe "$SERVICE" --region "$REGION" --format json 2>/dev/null \
+            | python3 -c 'import json,sys; t=json.load(sys.stdin)["status"].get("traffic",[]); print(max(t, key=lambda x: x.get("percent",0)).get("revisionName","") if t else "")' 2>/dev/null || true)
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          # A new service can't start without traffic; every later deploy does.
+          traffic=()
+          [ -z "$prev" ] || traffic=(--no-traffic --tag next)
+          echo "Serving now: ${prev:-nothing (new service)}."
+          # GOMEMLIMIT at about 75% of --memory: Go's garbage collector works
+          # harder as the heap nears it, instead of the copy running out of
+          # memory, and leaves room for what Go doesn't count (stacks, the
+          # runtime). Change it with --memory.
+          gcloud run deploy "$SERVICE" --region "$REGION" --quiet "${traffic[@]}" \
+            --image "$IMAGE" \
+            --cpu 1 --memory 512Mi --no-cpu-throttling \
+            --min-instances 1 --max-instances "$MAX" \
+            --concurrency 1000 --timeout 300 \
+            --update-env-vars MERGEPACE_WAIT_SECONDS=290,GOMEMLIMIT=384MiB \
+            --startup-probe httpGet.path=/readyz,periodSeconds=5,timeoutSeconds=3,failureThreshold=24 \
+            --liveness-probe httpGet.path=/healthz,periodSeconds=30,timeoutSeconds=5,failureThreshold=3
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          MAX: ${{ vars.CLOUD_RUN_MAX_INSTANCES || '3' }}
+
+      # Try the new version on its own address before it gets any traffic.
+      - name: Smoke check the new version
+        id: smoke
+        if: steps.go.outputs.deploy == 'true' && steps.cloudrun.outputs.prev != ''
+        timeout-minutes: 5
+        run: |
+          read -r rev url < <(gcloud run services describe "$SERVICE" --region "$REGION" --format json \
+            | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["status"].get("traffic",[]) if x.get("tag")=="next"]; print(t[0]["revisionName"], t[0]["url"]) if t else print("", "")')
+          [ -n "$rev" ] && [ -n "$url" ] || { echo "::error::No revision tagged next after the deploy."; exit 1; }
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          echo "Trying $rev at $url."
+          # Its own address reaches only this version, so these answers are its own.
+          ok=
+          for i in $(seq 1 24); do
+            if curl -fsS --max-time 10 "$url/ready" | grep -qx "ready $SHA"; then ok=1; break; fi
+            sleep 5
+          done
+          [ -n "$ok" ] || { echo "::error::$rev never answered 'ready $SHA' on /ready."; exit 1; }
+          curl -fsS --max-time 10 "$url/health" | grep -qx "ok $SHA" || { echo "::error::$rev: /health doesn't say ok $SHA."; exit 1; }
+          # The database, GitHub and the error count, as an outside checker sees them.
+          deep=$(curl -sS --max-time 30 -o /tmp/deep -w '%{http_code}' "$url/healthz/deep") || true
+          [ "$deep" = 200 ] || { echo "::error::$rev: /healthz/deep answered $deep: $(head -c 300 /tmp/deep)"; exit 1; }
+          echo "Smoke check passed."
+
+      - name: Move the traffic to the new version
+        id: promote
+        if: steps.go.outputs.deploy == 'true' && steps.cloudrun.outputs.prev != ''
+        env:
+          REV: ${{ steps.smoke.outputs.rev }}
+        run: gcloud run services update-traffic "$SERVICE" --region "$REGION" --quiet --to-revisions "$REV=100"
+
+      # For 5 minutes, the public address must keep answering /healthz/deep.
+      # Three failures in a row move the traffic back to the version before.
+      - name: Watch, and move back if it fails
+        id: watch
+        if: steps.go.outputs.deploy == 'true' && steps.promote.outcome == 'success'
+        timeout-minutes: 8
+        env:
+          PREV: ${{ steps.cloudrun.outputs.prev }}
+          REV: ${{ steps.smoke.outputs.rev }}
+        run: |
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')
+          bad=0
+          for i in $(seq 1 10); do
+            sleep 30
+            if curl -fsS --max-time 30 "$url/healthz/deep" > /tmp/deep 2>&1; then bad=0; else bad=$((bad + 1)); echo "Check $i failed ($bad in a row): $(head -c 300 /tmp/deep)"; fi
+            if [ "$bad" -ge 3 ]; then
+              echo "::error::$REV failed /healthz/deep 3 times in a row: moving the traffic back to $PREV."
+              gcloud run services update-traffic "$SERVICE" --region "$REGION" --quiet --to-revisions "$PREV=100"
+              echo "rolled_back=true" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          done
+          echo "$REV stayed healthy for 5 minutes."
+
+      - name: Say so on the merged pull request
+        if: always() && steps.go.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOYED: ${{ steps.cloudrun.outcome }}
+          PREV: ${{ steps.cloudrun.outputs.prev }}
+          SMOKE: ${{ steps.smoke.outcome }}
+          PROMOTE: ${{ steps.promote.outcome }}
+          WATCH: ${{ steps.watch.outcome }}
+          ROLLED_BACK: ${{ steps.watch.outputs.rolled_back }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty')
+          if [ -z "$pr" ]; then echo "No merged pull request for $SHA."; exit 0; fi
+          # One word for what happened (a new service has no smoke check or watch).
+          OUTCOME=$DEPLOYED
+          if [ "$DEPLOYED" = success ] && [ -n "$PREV" ]; then
+            if [ "$ROLLED_BACK" = true ]; then OUTCOME=rolled_back
+            elif [ "$SMOKE" != success ]; then OUTCOME=smoke_failed
+            elif [ "$PROMOTE" != success ]; then OUTCOME=promote_failed
+            else OUTCOME=$WATCH
+            fi
+          fi
+          if [ "$OUTCOME" = "success" ]; then
+            msg="Deployed ${SHA} to production."
+          elif [ "$OUTCOME" = "rolled_back" ]; then
+            msg="Deployed ${SHA}, but it failed its health check within 5 minutes, so the traffic went back to the version before. Check the deploy log."
+          elif [ "$OUTCOME" = "smoke_failed" ] || [ "$OUTCOME" = "promote_failed" ]; then
+            msg="Deploy of ${SHA} stopped before it got traffic (${OUTCOME}). The previous version is still running."
+          elif [ "$OUTCOME" = "skipped" ]; then
+            msg="Didn't deploy ${SHA}: a step before the deploy failed. The previous version is still running."
+          else
+            msg="Deploy of ${SHA} failed (${OUTCOME}). Cloud Run only switches to a version that started and passed its checks, so the previous version is still running."
+          fi
+          gh api "repos/$REPO/issues/$pr/comments" -f body="${msg} Log: ${RUN_URL}" > /dev/null

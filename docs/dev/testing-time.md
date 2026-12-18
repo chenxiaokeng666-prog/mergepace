@@ -1,0 +1,72 @@
+# Testing timeouts, retries and background work
+
+A test that waits on the real clock passes on a quiet laptop and fails on a
+busy CI runner under `-race` (#6035, #6430). Run it on fake time instead.
+The guard in `internal/testclockcheck` enforces this: it fails a test that
+calls `time.Sleep`, `time.After`, `time.NewTimer`, `time.NewTicker` or
+`time.Tick`, sets a context timeout or a `…Wait`, `…Timeout`, `…Limit`,
+`…Deadline` or `…Every` field under 5 seconds, or compares elapsed time to a
+limit, unless the call is inside a `synctest.Test` bubble.
+
+## The pattern: `synctest.Test`
+
+```go
+import "testing/synctest"
+
+func TestRetryWaitsItsTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		go work(ctx)    // started inside the bubble, so it shares the fake clock
+		synctest.Wait() // every goroutine in the bubble is now blocked
+		// check what work did
+	})
+}
+```
+
+Inside the bubble:
+
+- `time.Sleep`, timers, tickers and `context.WithTimeout` use a fake clock.
+  It moves only when every goroutine in the bubble is blocked, so a 2-second
+  timeout fires exactly when nothing else can run, however slow the runner.
+- `synctest.Wait()` returns once every other goroutine in the bubble is
+  blocked. Use it instead of polling (`for !done() { runtime.Gosched() }`) or
+  a sleep to let background work finish.
+- Make the channels, contexts and fakes the test waits on inside the bubble:
+  a goroutine blocked on a channel made outside it doesn't count as blocked.
+- The bubble ends only when every goroutine started in it has returned:
+  cancel what you started (`defer stop()`).
+
+Worked examples: `TestTrainAllowedReadsTheRuleItself`
+(`internal/web/setuptrain_test.go`: `synctest.Wait` instead of polling) and
+`TestSlowInstallationDoesNotBlockOthers` (`internal/ghapp/ghapp_test.go`:
+deadlines on fake time, and an HTTP fake that answers in-process),
+and `internal/route/needsperson_test.go`.
+
+## What can't go in a bubble
+
+A goroutine waiting on the network or the operating system is never
+"blocked" to the bubble, so the fake clock can't move past it. Keep these
+outside a bubble:
+
+- **Real network listeners**: an `httptest.Server` (and `githubtest.NewServer`).
+  When the code takes an `http.Client`, give it a `RoundTripper` that calls
+  the fake handler in-process instead (`handlerTransport` in
+  `internal/ghapp/ghapp_test.go`), and the test can go in a bubble.
+- **The test database** (`internal/testdb`), and so most of `internal/web`'s
+  page and API tests.
+- Subprocesses and files watched for changes.
+
+There, use instead:
+
+- `settleBackground` (`Server.WaitBackground`) to wait for work the server
+  does in the background;
+- an injected clock (`Now func() time.Time`, a fake clock) for anything that
+  reads the time;
+- `pageWait` for a page's wait for a slow read;
+- a wait on the event itself (a channel the fake closes when the request
+  arrives), with a safety-net timeout far longer than the test needs.
+
+If none of these fits, add a line to `internal/testclockcheck/allow.txt`
+with the reason or the issue that removes it.

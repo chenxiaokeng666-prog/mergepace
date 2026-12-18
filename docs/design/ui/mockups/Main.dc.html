@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: repository overview</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">mergepace/mergepace</h1>
+      <a href="https://github.com/mergepace/mergepace" style="font-size: 14px">Open on GitHub ↗</a>
+    </div>
+    <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+      <a href="Main.dc.html" aria-current="page" style="padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C">Overview</a>
+      <a href="Rules.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Rules</a>
+      <a href="Connect.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Agents</a>
+      <a href="Setup.dc.html" style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Setup <span style="font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #FDF3E1; color: #8A5A00">1 to do</span></a>
+    </nav>
+
+    <sc-if value="{{isNormal}}" hint-placeholder-val="{{ true }}">
+    <!-- Amended 2026-11-01 (UX review): the status comes from the worst item; "All good" only when nothing waits for a person. -->
+    <section aria-label="Status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 24px; padding: 20px; border-radius: 12px; background: {{top.bg}}; border: 1px solid {{top.border}}">
+      <sc-if value="{{top.ok}}" hint-placeholder-val="{{ true }}"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#1F6F5C" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M7.5 12.5l3 3 6-6"></path></svg></sc-if>
+      <div style="flex: 1 1 300px">
+        <h2 style="margin: 0; font-size: 18px; font-weight: 600; color: {{top.fg}}">{{top.title}}</h2>
+        <p style="margin: 2px 0 0; font-size: 14px; color: #33413B">{{top.text}}</p>
+      </div>
+      <sc-if value="{{top.hasLink}}" hint-placeholder-val="{{ false }}"><a href="{{top.href}}" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">{{top.link}}</a></sc-if>
+    </section>
+    </sc-if>
+    <sc-if value="{{isRed}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="Status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 24px; padding: 20px; border-radius: 12px; background: #FCEBEA; border: 1px solid #E8B4B0">
+        <div style="flex: 1 1 300px">
+          <h2 style="margin: 0; font-size: 18px; color: #8C1D18">Tests are failing on main</h2>
+          <p style="margin: 4px 0 0; font-size: 15px; color: #3D3C39">Since 14:10, after #33 merged. New tasks are on hold so agents don't build on broken code. When tests pass again, this turns green and tasks start again by themselves.</p>
+        </div>
+        <a href="https://github.com/mergepace/mergepace/actions" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">See the failing run ↗</a>
+      </section>
+    </sc-if>
+    <sc-if value="{{isRemoved}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="Status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FCEBEA; border: 1px solid #E8B4B0">
+        <h2 style="margin: 0; font-size: 18px; color: #8C1D18">Mergepace was removed from this repository</h2>
+        <p style="margin: 4px 0 0; font-size: 15px; color: #3D3C39">Someone uninstalled it on GitHub, or took this repository out of its list. Agents can't get tasks here until it's added back. Your rules and history are kept for 30 days.</p>
+        <a href="https://github.com/apps/mergepace/installations/new" class="tap" style="margin-top: 12px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Add it back on GitHub ↗</a>
+      </section>
+    </sc-if>
+    <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="Status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E4E2DC">
+        <h2 style="margin: 0; font-size: 18px">No tasks yet</h2>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">Agents get work from open issues labelled agent-ready. Add the label to an issue on GitHub, and it shows up here within a minute.</p>
+        <a href="https://github.com/mergepace/mergepace/issues" class="tap" style="margin-top: 12px; font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Open issues on GitHub ↗</a>
+      </section>
+    </sc-if>
+    <sc-if value="{{isNoDb}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="Status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FCEBEA; border: 1px solid #E8B4B0">
+        <h2 style="margin: 0; font-size: 18px; color: #8C1D18">Mergepace can't reach its database</h2>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">It keeps working from memory and tries again every minute. Until it's back, changes to settings are lost on restart, and approvals through Mergepace don't count. Whoever runs this server can check its logs.</p>
+      </section>
+    </sc-if>
+    <sc-if value="{{isOff}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="Status" style="margin-top: 24px; padding: 20px; border-radius: 12px; background: #FDF3E1; border: 1px solid #E8C98A">
+        <h2 style="margin: 0; font-size: 18px; color: #6B4600">Agents can't get tasks from this server yet</h2>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">Whoever runs it needs to turn on agent access (the MERGEPACE_TOKEN_KEY setting). <a href="https://github.com/mergepace/mergepace/blob/main/docs/hosting.md">How ↗</a></p>
+      </section>
+    </sc-if>
+
+    <section aria-labelledby="needs" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <h2 id="needs" style="margin: 0; font-size: 18px">Waiting for you <span style="font-size: 13px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #FDF3E1; color: #8A5A00">2</span></h2>
+      <div style="display: flex; flex-direction: column; margin-top: 8px">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid #EFEDE8">
+          <div style="flex: 1 1 320px">
+            <div style="font-size: 15px; font-weight: 600">#31 "Limit how often agents can call Mergepace" needs 2 people</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">It changes the test setup. Tests pass and the reviewer agent approved.</div>
+            <sc-if value="{{soloOwner}}" hint-placeholder-val="{{ true }}">
+              <div style="margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #3D3C39">Your agents open pull requests under your GitHub account, so GitHub doesn't let you approve this one, and only 1 other person can. Add a reviewer with its own account, or change the rule.</div>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px">
+                <a href="Rules.dc.html#reviewers" class="tap" style="font-size: 14px; font-weight: 600; min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Add a reviewer account</a>
+                <a href="Rules.dc.html" class="tap" style="font-size: 14px; font-weight: 600; min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; color: #1D1D1B; text-decoration: none">Change the rule</a>
+              </div>
+            </sc-if>
+            <sc-if value="{{teamOwner}}" hint-placeholder-val="{{ false }}">
+              <div style="font-size: 14px; color: #5F5E5A; margin-top: 4px">After 2 people approve, the agent merges it on its next run, or you can merge it on GitHub.</div>
+            </sc-if>
+          </div>
+          <sc-if value="{{teamOwner}}" hint-placeholder-val="{{ false }}"><a href="https://github.com/mergepace/mergepace/pull/31" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Approve on GitHub ↗</a></sc-if>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid #EFEDE8">
+          <div style="flex: 1 1 320px">
+            <div style="font-size: 15px; font-weight: 600">Finish setup: 1 step left</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">GitHub doesn't require Mergepace's check yet.</div>
+          </div>
+          <a href="Setup.dc.html" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; color: #1F6F5C; text-decoration: none">Open setup</a>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Numbers" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 24px">
+      <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="font-size: 14px; color: #5F5E5A">Agents working</div>
+        <div style="font-size: 28px; font-weight: 700; margin-top: 6px">{{agentsNow}}</div>
+        <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">Up to 2 agents at once on new tasks.</div>
+        <a href="Rules.dc.html#pace" style="font-size: 14px">Change</a>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="font-size: 14px; color: #5F5E5A">Tests on main</div>
+        <div style="font-size: 28px; font-weight: 700; margin-top: 6px; color: {{mainColor}}">{{mainState}}</div>
+        <div style="font-size: 14px; color: #5F5E5A">{{mainWhen}}</div>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="font-size: 14px; color: #5F5E5A">Time to merge</div>
+        <div style="font-size: 28px; font-weight: 700; margin-top: 6px">12 min</div>
+        <div style="font-size: 14px; color: #5F5E5A">Goal: under 2 hours</div>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <div style="font-size: 14px; color: #5F5E5A">Tasks waiting</div>
+        <div style="font-size: 28px; font-weight: 700; margin-top: 6px">{{tasksNow}}</div>
+        <a href="https://github.com/mergepace/mergepace/labels/agent-ready" style="font-size: 14px">See them on GitHub ↗</a>
+      </div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 16px; margin-top: 24px">
+      <section aria-labelledby="now" style="flex: 1 1 400px; min-width: 0; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="now" style="margin: 0; font-size: 18px">Working now</h2>
+        <div style="display: flex; flex-direction: column; margin-top: 8px">
+          <sc-if value="{{noWork}}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px; color: #5F5E5A">No agent is working right now. <a href="Connect.dc.html">Add an agent</a></p></sc-if>
+          <sc-if value="{{isNormal}}" hint-placeholder-val="{{ true }}">
+          <div style="display: flex; align-items: flex-start; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+            <span style="flex: 0 0 10px; height: 10px; margin-top: 6px; border-radius: 99px; background: #1F6F5C"></span>
+            <div style="flex: 1; min-width: 0">
+              <div style="font-size: 15px; font-weight: 500">Builder · #12 Cancel one access key</div>
+              <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">Started 20 min ago · gives it back in 1 h 40 if it goes quiet</div>
+              <details style="margin-top: 4px; font-size: 13px; color: #5F5E5A"><summary style="cursor: pointer">Details</summary><div style="margin-top: 4px; font-family: 'JetBrains Mono', monospace">builder-2026-10-31-20 · internal/agenttoken/**, internal/web/connect.go</div></details>
+            </div>
+          </div>
+          </sc-if>
+        </div>
+      </section>
+      <section aria-labelledby="next" style="flex: 1 1 400px; min-width: 0; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="next" style="margin: 0; font-size: 18px">Up next</h2>
+        <sc-if value="{{noTasks}}" hint-placeholder-val="{{ false }}"><p style="margin: 8px 0 0; padding-top: 12px; border-top: 1px solid #EFEDE8; font-size: 15px; color: #5F5E5A">No tasks waiting. Label an issue agent-ready on GitHub to add one.</p></sc-if>
+        <sc-if value="{{hasTasks}}" hint-placeholder-val="{{ true }}">
+        <div style="display: flex; flex-direction: column; margin-top: 8px">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+            <a href="https://github.com/mergepace/mergepace/issues/15" style="font-size: 15px; flex: 1 1 200px">#15 Connector: small follow-ups</a>
+            <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #E6F2EE; color: #1F6F5C">Ready</span>
+            <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">Light task · about 60k tokens (usually 40k to 90k, from 11 similar tasks)</span>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+            <a href="https://github.com/mergepace/mergepace/issues/5" style="font-size: 15px; flex: 1 1 200px">#5 Paths: rare phrasings</a>
+            <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #FDF3E1; color: #8A5A00">After #19 merges</span>
+            <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">Standard task · about 200k tokens (a guess: no history yet for this kind of task)</span>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+            <a href="https://github.com/mergepace/mergepace/issues/29" style="font-size: 15px; flex: 1 1 200px">#29 Fewer warnings when the database is down</a>
+            <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #FDF3E1; color: #8A5A00">Big task</span>
+            <span style="flex: 1 1 100%; font-size: 14px; font-weight: 600; color: #6B4600">Big task: about 900k tokens. Split it.</span>
+            <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">Standard task · usually 600k to 1.3M, from 6 similar tasks. This repository's biggest task is 500k.</span>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+            <a href="https://github.com/mergepace/mergepace/issues/24" style="font-size: 15px; flex: 1 1 200px">#24 Import old settings</a>
+            <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #FCEBEA; color: #8C1D18">Needs a person or a split</span>
+            <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">Set aside after 3 review rounds on #61. Mergepace doesn't hand it out again until a person does.</span>
+            <button type="button" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Hand it out again</button>
+          </div>
+        </div>
+      </sc-if>
+      </section>
+    </div>
+
+    <section aria-labelledby="prs" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <h2 id="prs" style="margin: 0; font-size: 18px">Pull requests on their way</h2>
+      <div style="display: flex; flex-direction: column; margin-top: 8px">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+          <a href="https://github.com/mergepace/mergepace/pull/30" style="font-size: 15px; flex: 1 1 260px">#30 Docs: 180 days of history</a>
+          <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #E6F2EE; color: #1F6F5C">Ready to merge</span>
+          <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">The agent merges it on its next run, or merge it on GitHub now.</span>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+          <a href="https://github.com/mergepace/mergepace/pull/19" style="font-size: 15px; flex: 1 1 260px">#19 Fair queue for tasks</a>
+          <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #FDF3E1; color: #8A5A00">Waiting for the reviewer</span>
+          <span style="flex: 1 1 100%; font-size: 14px; color: #5F5E5A">A reviewer starts when tests pass.</span>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8">
+          <a href="https://github.com/mergepace/mergepace/pull/32" style="font-size: 15px; flex: 1 1 260px">#32 Pause an agent</a>
+          <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F2F1ED; color: #5F5E5A">Tests running</span>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="act" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <h2 id="act" style="margin: 0; font-size: 18px; flex: 1">What happened</h2>
+        <div role="group" aria-label="Show" style="display: flex; flex-wrap: wrap; gap: 6px">
+          <button type="button" aria-pressed="true" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #1F6F5C; background: #E6F2EE; color: #1F6F5C">✓ Everything</button>
+          <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Merged</button>
+          <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Problems</button>
+          <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Reviews</button>
+          <button type="button" aria-pressed="false" style="font: inherit; font-size: 14px; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Tasks taken</button>
+        </div>
+      </div>
+      <ol style="list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column">
+        <li style="display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 52px; color: #5F5E5A">16:50</span><span style="flex: 1"><span style="font-weight: 600; color: #1F6F5C">Tests pass on main again.</span> Tasks are handed out again.</span></li>
+        <li style="display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 52px; color: #5F5E5A">16:41</span><span style="flex: 1">The builder took <a href="https://github.com/mergepace/mergepace/issues/12">#12</a></span></li>
+        <li style="display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 52px; color: #5F5E5A">15:39</span><span style="flex: 1"><a href="https://github.com/mergepace/mergepace/pull/27">#27</a> merged after the reviewer approved it</span></li>
+        <li style="display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid #EFEDE8; font-size: 15px"><span style="flex: 0 0 52px; color: #5F5E5A">15:02</span><span style="flex: 1"><span style="font-weight: 600; color: #B3261E">Tests failed</span> on <a href="https://github.com/mergepace/mergepace/pull/27">#27</a></span></li>
+      </ol>
+      <a href="Report.dc.html" style="display: inline-block; margin-top: 8px; font-size: 15px">Everything that happened ›</a>
+    </section>
+
+    <section aria-labelledby="week" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <h2 id="week" style="margin: 0; font-size: 18px; flex: 1">This week</h2>
+        <a href="Report.dc.html" style="font-size: 15px; font-weight: 600">Full report ›</a>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px; margin-top: 16px">
+        <div><div style="font-size: 24px; font-weight: 700">[N]</div><div style="font-size: 14px; color: #5F5E5A">merged</div></div>
+        <div><div style="font-size: 24px; font-weight: 700">[N]</div><div style="font-size: 14px; color: #5F5E5A">times tests failed</div></div>
+        <div><div style="font-size: 24px; font-weight: 700">[N]</div><div style="font-size: 14px; color: #5F5E5A">times two pull requests changed the same file</div></div>
+        <div><div style="font-size: 24px; font-weight: 700">[N]</div><div style="font-size: 14px; color: #5F5E5A">tasks dropped without a pull request</div></div>
+        <div><div style="font-size: 24px; font-weight: 700">0</div><div style="font-size: 14px; color: #5F5E5A">security alerts open</div></div>
+      </div>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"state":{"editor":"enum","options":["normal","tests_failing_on_main","no_tasks","no_database","agents_off","app_removed","budget_held","host_slow"],"default":"normal","section":"Example state"},"oneOwner":{"editor":"boolean","default":true,"section":"Example state"},"$preview":{"width":1280,"height":1980}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const st0 = this.props.state ?? 'normal';
+    // budget_held and host_slow draw the normal page with a different status (amended 2026-11-01).
+    const st = ['budget_held', 'host_slow'].includes(st0) ? 'normal' : st0;
+    const solo = this.props.oneOwner ?? true;
+    const T = (tone, title, text, link, href) => Object.assign({ title, text, ok: tone === 'ok', hasLink: !!link, link: link || '', href: href || '' },
+      tone === 'ok' ? { bg: '#E6F2EE', border: '#C9E2D9', fg: '#1D1D1B' } : { bg: '#FDF3E1', border: '#E8C98A', fg: '#6B4600' });
+    const top = st0 === 'budget_held' ? T('warn', 'Starts are on hold until about 14:20', 'The 5-hour budget for organization mergepace is used up. Runs already going finish their task. 3 tasks are waiting.', 'See the budget', 'Connect.dc.html#budget')
+      : st0 === 'host_slow' ? T('warn', 'GitHub isn’t answering', 'Numbers are from 14:02 (12 min ago). Mergepace tries again every minute; agents keep the tasks they hold.')
+      : solo ? T('warn', '1 pull request is stuck', '#31 needs 2 people to approve, but only you can approve here: agents open pull requests under your account.', 'See #31', '#prs')
+      : T('ok', 'All good', 'Tests pass on main, work merges in about 12 minutes, and 3 tasks are waiting. There’s room for one more agent.');
+    return { top, mainState: st === 'tests_failing_on_main' ? 'Failing' : 'Passing', mainColor: st === 'tests_failing_on_main' ? '#8C1D18' : '#1F6F5C',
+      mainWhen: st === 'tests_failing_on_main' ? 'Since 14:10, after #33' : 'Checked 3 min ago', soloOwner: this.props.oneOwner ?? true, teamOwner: !(this.props.oneOwner ?? true), isRed: st === 'tests_failing_on_main', isRemoved: st === 'app_removed', isNormal: st === 'normal', isEmpty: st === 'no_tasks', isNoDb: st === 'no_database', isOff: st === 'agents_off', noWork: st !== 'normal', agentsNow: st === 'normal' ? 1 : 0, tasksNow: st === 'no_tasks' ? 0 : 3, noTasks: st === 'no_tasks', hasTasks: st !== 'no_tasks' };
+  }
+}
+</script>
+</body>
+</html>

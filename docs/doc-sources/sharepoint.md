@@ -1,0 +1,52 @@
+# SharePoint and OneDrive doc source
+
+The `sharepoint` source reads Word files, pages and text files in Microsoft 365
+as text, so an agent can be given them as a reference. The address is the one
+in your browser for a document, a page or a folder, like
+`https://contoso.sharepoint.com/sites/handbook/Shared%20Documents/Rules.docx`.
+Addresses on `*.sharepoint.com`, `1drv.ms` and `onedrive.live.com` are accepted.
+Addresses with `..`, backslashes or encoded slashes are refused: copy the
+address from your browser.
+
+## Connect it
+
+You need a Microsoft Entra app that can read only what you choose:
+
+1. In Microsoft Entra, register an app and make a client secret for it.
+2. Give it the narrowest read permission: **Sites.Selected** (then grant it
+   read access to the sites you want), or **Files.Read** for chosen items.
+3. In Mergepace, add the connection with the directory (tenant) ID, the
+   application (client) ID and the client secret, and list the sites it may
+   read, one per line, like `contoso.sharepoint.com/sites/handbook`.
+
+The client secret is sealed when it is saved and never shown again.
+
+## What Mergepace reads
+
+- Only the documents a level names, and only on the sites the connection lists.
+  A call to any other site is refused before it is sent. What is read is
+  never given to a repository the connection may not serve, so private
+  documents are not served for a public repository.
+- **Word files (.docx)** become Markdown: headings, lists and tables are kept;
+  images, text boxes, comments and deleted text are dropped.
+- **Pages (.aspx)** become Markdown from their text parts.
+- **Text files (.md, .txt)** are used as they are.
+- **A folder** is read as one document, a heading for each readable file, the
+  first 50 files only (the text says when files were left out).
+- A document is cut at 200 KB (the text ends with "cut at 200 KB").
+- The text is data for the agent to read. It never changes a rule or a
+  permission.
+- The version is the item's eTag (for a folder, a hash of its files' eTags).
+
+Calls go through Mergepace's shared client for outside services (time limits,
+retries that follow Microsoft's rate limits, no private addresses). Nothing is
+written to SharePoint or OneDrive.
+
+## How changes are found
+
+When Microsoft Graph change notifications are set up for the connection,
+Microsoft tells Mergepace, and a notification is accepted only with the
+connection's client state. Otherwise Mergepace reads the document once a day.
+
+See [Integrations](../integrations.md#doc-sources) for how doc sources are
+built.

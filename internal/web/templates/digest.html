@@ -1,0 +1,61 @@
+{{define "content"}}
+{{with .Digest}}
+<div class="page-head"><h1>{{if .Repo}}Digest for {{.Repo}}{{else}}Your digest{{end}}</h1>{{if .Repo}}<p><a href="/r/{{.Repo}}">Back to {{.Repo}} Today</a></p>{{end}}</div>
+<p class="lede">What happened since the last daily digest time, from what Mergepace already knows.{{if .Repo}} The repository's admins can have it sent once a day on the <a href="/r/{{.Repo}}/rules#digest">Rules tab</a>.{{end}}</p>
+{{template "digest-part" .}}
+{{with .Part}}<noscript><p><a href="{{.}}">Show the newest digest</a></p></noscript>{{end}}
+{{end}}
+{{end}}
+
+{{define "digest-part"}}
+<div id="digest-part"{{with .Part}} hx-get="{{.}}" hx-trigger="load" hx-swap="outerHTML" hx-request='{"timeout":60000}' data-load-part{{end}}>
+{{if and .Part (lt (len .Loading) (len .Repos))}}<p class="error" role="alert" data-load-failed hidden>Couldn't load the newest digest, so this is the last one kept. Reload in a minute.</p>{{end}}
+{{if not .Repos}}<p class="card muted">No repositories to show yet.</p>{{end}}
+{{range $d := .Repos}}
+{{if index $.Loading .Repo}}
+<section class="card" aria-labelledby="digest-{{.Repo}}" aria-busy="true">
+  <h2 id="digest-{{.Repo}}">{{if not $.Repo}}<a href="/r/{{.Repo}}">{{.Repo}}</a>{{else}}Since the last digest time{{end}}</h2>
+  <p class="muted" role="status" data-loading>Loading…</p>
+  <p class="error" role="status" data-load-failed hidden>Couldn't load the newest digest. Reload in a minute.</p>
+</section>
+{{else}}
+<section class="card" aria-labelledby="digest-{{.Repo}}">
+  <h2 id="digest-{{.Repo}}">{{if not $.Repo}}<a href="/r/{{.Repo}}">{{.Repo}}</a>{{else}}Since {{when .Since}}{{end}}</h2>
+  {{if not $.Repo}}<p class="hint">Since {{when .Since}}</p>{{end}}
+  {{if $.Kept}}<p class="hint">Updated {{when .Until}}</p>{{end}}
+  {{with .Unread}}<p class="error" role="alert">Couldn't read {{unreadWords .}} just now. Reload in a minute.</p>{{end}}
+  <h3>Merged: {{.Merged.Count}}</h3>
+  {{if .Merged.Pulls}}<ul class="rows">{{range .Merged.Pulls}}<li><span class="what"><a href="{{pullURL $d.Repo .Number}}" rel="noopener noreferrer">#{{.Number}}</a> {{.Title}}</span><span class="muted when">{{when .MergedAt}}</span></li>{{end}}</ul>{{end}}
+  <h3>Stuck now: {{.StuckCount}}</h3>
+  {{if .Stuck}}<ul class="rows">{{range .Stuck}}<li>{{if .Link}}<a href="{{.Link}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}
+  <h3>Needs you: {{.NeedsYouCount}}</h3>
+  {{if .NeedsYou}}<ul class="rows">{{range .NeedsYou}}<li>{{if .Link}}<a href="{{.Link}}"{{if hasPrefix .Link "https://"}} rel="noopener noreferrer"{{end}}>{{.Text}}</a>{{else}}{{.Text}}{{end}}</li>{{end}}</ul>{{end}}
+  {{if .Applied}}<h3>Mergepace did: {{len .Applied}}</h3>
+  <ul class="rows">{{range .Applied}}<li>{{.Text}}{{if .Link}} <a href="{{.Link}}"{{if hasPrefix .Link "https://"}} rel="noopener noreferrer"{{end}}>Undo</a>{{end}}</li>{{end}}</ul>{{end}}
+  <ul class="rows">
+    <li>Tasks ready: {{.TasksReady}}</li>
+    {{with .NewAgents}}<li>New agents: {{.Words}}{{if .Link}} <a href="{{.Link}}">Accept them on the Team tab</a>{{end}}</li>{{end}}
+    <li>Agents seen: {{.Agents.Count}}{{if .Agents.Names}} <span class="muted">({{join .Agents.Names ", "}})</span>{{end}}</li>
+    <li>Main: {{if .Main.TestsFailing}}tests failing{{else}}tests passing{{end}}</li>
+    <li>Mergepace version: <code>{{.Version}}</code></li>
+    <li>Questions waiting: {{.QuestionsWaiting}}</li>
+    {{with .Deploy}}<li>Deploy: {{.Words}}</li>{{end}}
+    {{with .Improvements}}<li>Improvements: {{.Ideas}} ideas, {{.Accepted}} accepted, {{.NotTaken}} not taken{{if .Best}} <span class="muted">(best: {{range $i, $b := .Best}}{{if $i}}, {{end}}<a href="{{$.IssueURL $d.Repo $b.Number}}" rel="noopener noreferrer">#{{$b.Number}}</a> {{$b.Title}}{{end}})</span>{{end}}</li>{{end}}
+    {{with .NewFindings}}<li>New security findings: {{.}}</li>{{end}}
+    {{with .UsageGuard}}<li>Usage guard: {{.}}</li>{{end}}
+  </ul>
+  {{with .Week}}
+  <h3>This week vs last week</h3>
+  {{if .Numbers}}<div class="ui-table-wrap"><table class="ui-table">
+    <thead><tr><th scope="col">Number</th><th scope="col" class="num">This week</th><th scope="col" class="num">Last week</th><th scope="col" class="num">Change</th></tr></thead>
+    <tbody>{{range .Numbers}}<tr><th scope="row">{{.Label}}</th><td class="num">{{.This}}</td><td class="num">{{.Last}}</td><td class="num">{{.Change}}</td></tr>{{end}}</tbody>
+  </table></div>{{end}}
+  {{if .Suggestions}}<ol class="rows">{{range .Suggestions}}<li><strong>{{.Sentence}}</strong>{{with .Numbers}} <span class="muted">{{.}}</span>{{end}}{{if .Link}} <a href="{{.Link}}"{{if hasPrefix .Link "https://"}} rel="noopener noreferrer"{{end}}>{{.Action}}</a>{{else if .Action}} <span class="muted">{{.Action}}</span>{{end}}</li>{{end}}</ol>{{end}}
+  {{with .Note}}<p>{{.}}</p>{{end}}
+  {{end}}
+</section>
+{{end}}
+{{end}}
+{{if .Skipped}}<p class="hint">{{.Skipped}} more repositories aren't shown: the digest covers at most 20. Open a repository's own digest for the others.</p>{{end}}
+</div>
+{{end}}

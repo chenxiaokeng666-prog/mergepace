@@ -1,0 +1,899 @@
+# Settings file (.mergepace.yml)
+
+**Most people never need this file**: the **Rules** and **Team** pages set
+the same things. If you do, start from
+[the small-team example](#example-a-small-team) and change only what you
+need. The rest of this page is for looking things up.
+
+A repository's settings live in one file at its root: `.mergepace.yml`.
+Every setting has a default, so the file can be empty or missing. Write
+only the settings you want to change.
+
+Mergepace refuses a key it doesn't know, and it tells you the line. This
+catches typos: a misspelled rule would otherwise match more than you meant.
+
+This page lists every key. For the reasons behind the merge rules, see
+[How to set merge rules for a solo owner](../how-to/set-merge-rules-solo.md)
+and the [merge rules design](../../merge-rules.md).
+
+## How to read this page
+
+- **Key**: the name, with dots for nesting. `pace.min_agents` means the
+  `min_agents` line under `pace:`.
+- **Type**: what the value looks like. A *list* is written with dashes
+  under the key, or in square brackets: `[docs/**, README*]`.
+- **Default**: what Mergepace uses when the key is left out.
+
+```yaml
+pace:
+  max_agents: 4
+tasks:
+  label: ready-for-agent
+```
+
+## Where agents work
+
+### agents
+
+Tells Mergepace which pull requests came from agents, so that the merge
+rules can treat them differently from people's.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `agents.branch_prefixes` | list | `claude/`, `codex/`, `copilot/`, `cursor/`, `agent/` | A pull request whose branch starts with one of these is an agent's. |
+| `agents.authors` | list | none | GitHub accounts whose pull requests count as agents'. Use it for a bot that opens pull requests from other branch names. |
+| `agents.branch_name` | text | `{type}/{issue}-{slug}` | How the branch Mergepace suggests for a task is named. `{type}` is the kind of change (`feat`, `fix`, …), `{issue}` the issue number, `{slug}` the title in lower case letters, digits and dashes, and `{task}` the task's number. It needs `{issue}` or `{task}`, so each task gets its own branch, and every name it makes must be one git accepts (no `..`, `~`, `^`, `:`, spaces, no leading `-` or `/`, no `.lock` at the end). A pattern that can't be used is refused when you save it, with the reason; one that still gets read is replaced by the default, so a task always has a branch. |
+| `agents.labels` | list | none | Labels that start another agent on GitHub (one you start by labelling an issue). An issue carrying one counts as taken: Mergepace doesn't hand it out. An issue assigned to anyone always counts as taken, whatever this list says. Up to 20 labels of 1 to 50 characters, without commas, and not the task label. |
+| `agents.branch_types` | map | none | Sets the type for a label or a title start, over Mergepace's own rules. Each entry is `agents.branch_types.<source>`, where `<source>` is the label or title start and the value is the type. A key that ends in a colon (`"Polish:"`) is a title start; any other key is a label. A type is 1 to 20 characters from `a-z`, `0-9` and `-`. A title start is tried first, then labels in alphabetical order. |
+
+```yaml
+agents:
+  branch_prefixes: [claude/, agent/]
+  authors: [my-release-bot]
+  branch_name: "users/bot/{type}-{issue}"
+  branch_types:
+    enhancement: feat
+    "Polish:": style
+    security: fix
+  labels: [jules]
+```
+
+The branch name is only a suggestion. Which pull requests count as agents' is
+still decided by `branch_prefixes` and `authors`, which this setting doesn't
+change. To keep them in step, start your pattern with one of your prefixes, for
+example `agent/{type}-{issue}`. Naming applies to tasks that are issues; any other task
+keeps its own name.
+
+### hot_files
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `hot_files` | list | none | Shared files that many tasks touch, such as a changelog or a routes file. The report marks them. To hand out the tasks that change them one at a time, list them under `routing.one_at_a_time`. |
+
+```yaml
+hot_files: [src/routes.ts, package-lock.json]
+```
+
+### routing
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `routing.one_at_a_time` | list | none | Up to 50 files or patterns that only one open agent pull request at a time changes. While one changes a file listed here, Mergepace doesn't hand out tasks whose `Paths:` line names it. A pattern counts as one file. Tasks without a `Paths:` line aren't held. In the server's file, this is the list every repository starts from; a repository changes its own on its Rules page, and an organization or project with the settings API ([how tasks wait](../../tasks.md#files-only-one-pull-request-at-a-time-changes)). |
+| `routing.folders_first` | on or off | `true` | Hand out tasks in folders with no open agent pull request first, so work goes where nothing queues for merging. Off keeps tasks in their plain order. Turning it off is looser, so Mergepace lists a "Looser:" line first. In the server's file, this is what every repository starts from; a repository changes its own on its Rules page, and an organization or project with the settings API ([how tasks wait](../../tasks.md#folders-with-nothing-open-first)). |
+
+Tasks handed out first aren't a file setting: up to 10 tasks go out before the rest, each for 7 days or until it is done, set on the repository's Rules page only, by admins ([tasks handed out first](../../tasks.md#tasks-handed-out-first)).
+
+```yaml
+routing:
+  one_at_a_time: [api/openapi.yaml, "src/routes/*.ts"]
+  folders_first: true
+```
+
+### suggestions
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `suggestions.apply` | text | `auto` | What Mergepace does with a suggestion that is never looser and costs nothing: `auto` (Mergepace makes the change itself, with a notice and Undo) or `ask` (every suggestion waits for a person). Only two suggestions can be made for you: adding a file many pull requests changed at once to `routing.one_at_a_time`, and handing out first, for 7 days, a task 3 or more tasks waited on. Neither value is looser. With `auto`, Mergepace makes the two changes itself, with a notice and Undo; with `ask`, every suggestion waits for a person. In the server's file, this is what every repository starts from; admins of an organization, project or repository can set their own with the settings API, and `lock:` can lock it. Any other value is refused, and a saved value Mergepace can't read counts as `ask`. See [suggestions Mergepace makes for you](../../stats.md#suggestions-mergepace-makes-for-you). |
+
+```yaml
+suggestions:
+  apply: ask
+```
+
+### generated
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `generated` | list | `**/*.gen.*`, `**/*_gen.go`, `**/*.pb.go`, `**/generated/**`, `**/dist/**`, `**/*.min.js`, `**/*_pb2.py`, `**/*_pb2_grpc.py`, `**/__generated__/**`, `**/*.generated.*` | Files that tools produce. Committing them by hand causes conflicts, so agents are told to leave them alone. |
+
+## How many agents run
+
+### pace
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `pace.target_merge_hours` | number | `2` | How long Mergepace aims for a pull request to take from task to merge. Time while everything was paused isn't counted. More than 0. |
+| `pace.min_agents` | whole number | `1` | Agents to keep running for the repository when there is work. At least 1. |
+| `pace.max_agents` | whole number | `8` | Most agents running at once for the repository. At least `pace.min_agents`. |
+| `pace.daily_starts` | whole number | `24` | Most agents Mergepace may start for the repository in 24 hours. From 1 to 100,000. |
+| `pace.max_open_per_folder` | whole number | `2` | Most open agent pull requests plus claims one folder may have before `next_task` hands out no more tasks that change it. Mergepace merges one pull request per folder per CI run, so more only queue. Tasks in folders with nothing open go first. From 1 to 100; lower is stricter, and a value Mergepace can't read counts as `1`. On the Rules page it is **Most open pull requests per folder**, under More limits. |
+
+```yaml
+pace:
+  min_agents: 2
+  max_agents: 4
+  daily_starts: 50
+```
+
+The Team and Setup tabs have one choice, "How much agents may do", that
+sets `pace.max_agents`, `pace.daily_starts` and `review.parallel` together:
+Low is 2, 10 and 1; Normal is 8, 24 and 2; High is 20, 200 and 3. A new
+repository starts on Low. It
+saves the values on the repository, not in `.mergepace.yml`.
+
+### Limits per repository
+
+Two limits are not keys in `.mergepace.yml`: they are settings saved on the server, an organization, a project or a repository, like "Reviewers at once". A level below can only lower them, never raise them above the level above. Leave them alone unless one repository is sending far more than the rest. Change them on the repository's Team › How much › More limits (**Most open tasks**, **Most waiting workers**); raising one asks **Looser:** first.
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| Most open tasks | whole number | `1000` | Most open tasks in Mergepace's own task list for the repository. At the number, the next task is refused with "already has N open tasks": finish or remove some, then send it again. From 1 to 10,000. |
+| Most waiting workers | whole number | `100` | Most worker slots that may wait for work from the repository at once. Over it, a worker's wait is answered with `429` and `Retry-After: 60`, and it asks again a minute later. From 1 to 10,000. |
+
+A number outside the limits, or one Mergepace can't read, is refused when you save it. One saved before these settings existed, or not set, uses the default. If Mergepace can't read a repository's settings yet, it keeps the defaults until it can.
+
+### ci
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `ci.settle_seconds` | whole number | `120` | Seconds the CI step waits before it checks whether a newer push has replaced this one. Zero or more. |
+| `ci.batch_main` | yes or no | `true` | Not used yet: Mergepace reads it, but nothing acts on it yet. |
+| `ci.runners` | whole number | `0` | How many CI runners take jobs at once. `0` means unknown: the CI queue is then left out of the agent count. Zero or more. |
+| `ci.rerun_failed_on_main` | yes or no | `false` | When a run on your default branch's newest commit fails, Mergepace runs its failed jobs once more before it calls main broken. If they pass, main stays green and no fixer starts. If they fail again, GitHub refuses, or they haven't finished after 30 minutes, main is broken as usual and a fixer starts. While they run, main counts as broken: merges wait, and agents keep working without the number of agents growing. Each run is re-run at most once. It writes to the repository's CI, so it is off by default and needs the GitHub App's **Actions: read and write**. Set it in the repository's own file on its default branch, or in the server's file for every repository. Any value but `true` counts as `false`. See [Flaky tests on main](../../ci.md#flaky-tests-on-main). |
+| `ci.rerun_stopped_on_pulls` | yes or no | `false` | When the newest commit of an open pull request has a CI run that was cancelled or never started, or whose jobs all failed before any test ran (for example a service container that wouldn't start), Mergepace runs it again once. A run where a test failed is never run again. A run that is already on its second attempt is never run again. If it stops again, or GitHub refuses, Stuck now says so and **Run again** stays a button. It writes to the repository's CI, so it is off by default and needs the GitHub App's **Actions: read and write**. Set it in the repository's own file on its default branch, or in the server's file for every repository. Any value but `true` counts as `false`. See [Stopped runs on pull requests](../../ci.md#stopped-runs-on-pull-requests). |
+| `ci.rerun_reported_flaky_on_pulls` | yes or no | `false` | When a builder reports that the only failure on its pull request is a flaky test outside its change, Mergepace runs the failed jobs of the pull request's newest commit once more, and starts no other builder for that commit until they finish. If they pass, the test is noted as flaky. If they fail again, or no result comes within an hour, a builder starts as usual and is told the jobs already ran again. Each commit is run again at most once. It writes to the repository's CI, so it is off by default and needs the GitHub App's **Actions: read and write**. Set it in the repository's own file on its default branch, or in the server's file for every repository. Any value but `true` counts as `false`. See [Flaky tests a builder reports](../../ci.md#flaky-tests-a-builder-reports). |
+| `ci.not_mine_other_prs` | whole number | `3` | How many other open pull requests must fail the same tests (in the last 24 hours) before a pull request's failure counts as shared: Mergepace then waits for the shared fix and starts no agent to fix that pull request. A lower number blames the shared cause on less evidence. From 2 to 20; any other value, or one Mergepace can't read, counts as `3`. Set it in the repository's own file on its default branch, or in the server's file for every repository; the repository's value wins. See [A failure shared with other pull requests](../../ci.md#a-failure-shared-with-other-pull-requests). |
+| `ci.trusted_statuses` | list of `name` and `by` pairs | none | Commit statuses that count as passed even when the account that posts them also made commits in the pull request. Normally Mergepace ignores a green status from anyone who wrote or committed in the pull request, the agents' accounts too, so an agent can't mark its own work as passed. If your CI posts its status with the same account your agents use (for example a self-hosted CI that posts with your token), list that status here. `ci.trusted_statuses.name` is the status name your CI posts, such as `ci`, exactly as written. `ci.trusted_statuses.by` is the account that posts it. `ci.trusted_statuses.by_id` is optional: that account's numeric ID, so a renamed account's login taken by someone else doesn't count. Only the listed name and account count: every other status from a commit author is still ignored, and a failing or pending status still counts as usual. This loosens a rule, since an agent using that account could post the status itself, so it is off unless set. At most 20 pairs. A list Mergepace can't read trusts no status. In the server's file, this is what every repository starts from; admins of an organization or project can set their own list with the settings API, and a level below can only keep fewer of its pairs when it is set to only stricter. `lock:` can keep repositories to the server's pairs. |
+
+## Where agents get their work
+
+### tasks
+
+Tasks are open issues that someone marks for agents.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `tasks.label` | text | `agent-ready` | The label that marks an issue as ready for an agent. It can't be empty or hold invisible characters. |
+| `tasks.urgent_label` | text | `agent-urgent` | An issue with this label and the task label is handed out first. Leave it empty to turn this off. No invisible characters. |
+| `tasks.strong_label` | text | `agent-strong` | Marks big or risky work, for a strong agent. No invisible characters. |
+| `tasks.light_label` | text | `agent-light` | Marks small, low-risk work, for a light agent. No invisible characters. |
+| `tasks.question_label` | text | `needs-answer` | Marks an issue whose agent asked a question nobody has answered. Such an issue is not handed out. On a pull request, it stops Mergepace starting builders or another reviewer for that pull request until someone removes it. While an issue carries it, Mergepace doesn't merge, and `can_merge` doesn't allow, a pull request that closes that issue ("Closes #7"; not one that is only "Part of #7"). 1 to 50 characters, no commas, no invisible characters, and different from the other task labels. |
+| `tasks.plan_label` | text | `plan` | Add it to an issue and the planner turns the issue into tasks for builders (with `planner` set to `questions_and_plans` or `all`). Same rules as the question label, and different from it. |
+| `tasks.focus` | list | none | Up to 10 labels, in order. Tasks with the first label go first, then the second, and so on. Each is 1 to 50 characters, with no commas and no invisible characters. |
+| `tasks.create_label` | yes or no | `false` | Lets Mergepace create the task label when the repository doesn't have it. It writes to the repository, so it is off by default. |
+
+"Invisible characters" in a label are characters that draw nothing or hide what you see, such as zero-width spaces, line separators or direction marks. Emoji made of joined emoji, such as 👩‍💻, are fine in every label.
+
+```yaml
+tasks:
+  label: ready-for-agent
+  focus: [bug, security]
+```
+
+### planner
+
+The planner is an agent Mergepace starts to help your builders. With
+`planner` on and a launcher that serves the planner role, Mergepace starts a
+planner to answer builders' questions and, from `questions_and_plans`, to turn
+issues with the plan label into tasks. It starts at most one at a time and at
+most `planner_daily` a day that wrote no task (a run during which a new task
+appeared isn't counted). Filing follow-ups from reviews (`all`) and
+`planner_follow_up_tasks` aren't used yet: Mergepace saves them but starts
+nothing for them.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `planner` | text | `off` | What the planner may do: `off`, `questions` (answer builders' questions), `questions_and_plans` (also turn issues with the plan label into tasks) or `all` (also file the follow-ups from reviews as issues, not started yet). Any value Mergepace can't read counts as `off`. |
+| `planner_daily` | whole number | `20` | Most planner runs for the repository in a day that wrote no task: a run during which a new task first appeared in the ready list isn't counted. Every start still counts inside `pace.daily_starts`. From 1 to 50. A value outside counts as `20`. |
+| `planner_skip_limit` | whole number | `5` | How many times in 24 hours a task may be skipped for files or `After:` before the planner takes the task label off it and comments which pull request holds the files (it puts the label back once that pull request has merged). `0` turns this off. From 0 to 50. A value outside counts as `5`. It is also a level setting ("Planner skip limit"): a level below can only lower it, and can't turn it off while a level above has it on. The default works with no change. |
+| `planner_follow_up_tasks` | yes or no | `false` | Gives the planner's follow-up issues the task label, so builders take them without a person. Off, a person adds the label. |
+| `ideas` | text | `ask` | Who accepts `idea` issues: `ask` (they wait for a person) or `decide` (with `planner: all`, agents may accept ideas that make the team faster, cheaper or more reliable, and turn them into tasks). With `decide`, Mergepace holds a task whose `Paths:` line is missing or could reach agent rules, `.mergepace.yml` or CI until a person allows it on Today, and one whose `Paths:` line can't be read until the line is corrected (see "Tasks held for a person" in [the planner agent](../../tasks.md#the-planner-agent)). Any value Mergepace can't read counts as `ask`. |
+| `design.paths` | list | the `design` folder inside `docs` | Where your designs are. When the planner turns an idea into tasks and the idea changes a design document under these paths, one task is that design change. List up to 10 paths, each up to 200 characters, relative to the repository's root (like `specs/**`); entries that aren't valid paths are left out, and a list that is empty or unreadable counts as that default. It never changes a rule: the planner still never writes files, and which tasks wait for a person doesn't read it. |
+
+```yaml
+planner: all
+planner_daily: 10
+planner_skip_limit: 5
+planner_follow_up_tasks: true
+ideas: ask
+```
+
+`design.paths` is written under `design:`:
+
+```yaml
+design:
+  paths: [specs/**]
+```
+
+On the Rules page (under **More**, in the **Planner agent** fold), only admins change them. Raising `planner`, turning on
+`planner_follow_up_tasks`, setting `ideas` to `decide` ("Looser: agents decide
+which improvements get built"), or renaming the plan label while the planner
+makes plans lists what agents may then do ("Looser:") before anything is
+saved; lowering or turning off doesn't ask. A saved plan label Mergepace can't
+read counts as `plan`, a saved follow-up value it can't read counts as off,
+and a saved `ideas` value it can't read counts as `ask`.
+
+### improver
+
+The improver is an agent Mergepace can start to look at how your agents work
+together and open bug and idea issues about it. It never changes code.
+Mergepace starts one, through a launcher that serves the improver role, once
+its time has passed since the last one, and only if a pull request merged or
+something got stuck since then: one at a time, and none while main is broken.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `improver` | text | `off` | How often the improver may start: `off`, `daily` (at most once a day) or `every_6h` (at most every 6 hours), each only when a pull request merged or something got stuck since its last start. Any value Mergepace can't read counts as `off`. |
+| `improver_daily` | whole number | `4` | Most improver starts for the repository in a day, counted inside `pace.daily_starts`. From 1 to 50. A value outside counts as `4`. |
+
+```yaml
+improver: daily
+improver_daily: 2
+```
+
+On the Rules page (under **More**, in the **More roles** fold), only admins change them. Turning `improver` on shows
+"Looser: An agent may open bug and idea issues about how the team works"
+before anything is saved; changing how often, or turning it off, doesn't ask.
+
+### qa and security
+
+Two more agents Mergepace can start. Both are off by default.
+
+- The **QA tester** uses your app like a person, in its own browser, and
+  opens bug issues with the steps it took, what it expected and what it saw.
+  Mergepace never opens the app's address itself and never keeps a login for
+  your app: a test account, if it needs one, is the agent's own setting.
+- The **security reviewer** looks for security problems and sends what it
+  finds to Mergepace only, never to GitHub, so a finding is never public.
+  See [Security findings](../../security-reviewer.md).
+
+You can also turn the QA tester on and give its address on Rules › More roles, without editing this file. Settings saved there are the repository's own and win over this file.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `qa` | text | `off` | When the QA tester may start: `off`, `after_deploy` (after a successful deploy of the default branch) or `daily` (once a day). Any value Mergepace can't read counts as `off`. |
+| `qa_url` | text | empty | The address of the app the QA tester opens. It must start with `https://` and can't hold a user name or password; an address on your own network is fine, since only the agent opens it. Leave it out to use the address of your deploys, when Mergepace knows one. |
+| `security` | text | `off` | When the security reviewer may start: `off`, `weekly` (once a week, if anything merged) or `risky_merges` (after a merge that changed the merge rules' risky files; a burst of merges makes one start). Any value Mergepace can't read counts as `off`. |
+
+```yaml
+qa: after_deploy
+qa_url: https://staging.example.com/
+security: risky_merges
+```
+
+The server's file sets them for every repository; an organization, project
+or repository changes them through the levels API
+(`/api/v1/levels/settings/qa`, `qa_url` and `security`), where a level above
+can lock them, or, for `qa` and `security`, allow only values closer to
+`off`. A server file with any other value, or a `qa_url` that doesn't start
+with `https://`, stops the server at start and says what to change; the API
+refuses the same with what to do next.
+
+### triage and triage_daily
+
+One more agent Mergepace can start: the **triage agent**. When someone
+without write access opens an issue, Mergepace starts it to read the issue
+and send Mergepace a short summary, a guess at what kind of issue it is and
+the files it may touch. It writes nothing on GitHub. It is off by default,
+and starts only through an agent whose only role is `triage`. See
+[Triage agent](../../triage.md).
+
+Turning it on means **people without write access can start your agent; it
+reads their text with that agent's access.** Every issue an outsider opens
+uses up one of its starts, and those starts count inside your agent starts a
+day (`pace.daily_starts`).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `triage` | text | `off` | Whether the triage agent may start: `off` or `on`. Any value Mergepace can't read counts as `off`. |
+| `triage_daily` | number | `4` | The most triage starts a day for each repository, from 1 to 50, counted from the starts of the last day. A number outside that counts as 4. |
+
+```yaml
+triage: on
+triage_daily: 10
+```
+
+The server's file sets them for every repository. An organization, project
+or repository changes `triage` through the levels API
+(`/api/v1/levels/settings/triage`), where a level above can lock it, or allow
+only `off` below it. A server file with any other value stops the server at
+start and says what to change; the API refuses the same with what to do
+next.
+
+### repo_files
+
+Files agents and people rely on (an `AGENTS.md`, `CONTRIBUTING.md`, a pull
+request template, `SECURITY.md` and so on). `repo_files` says, for each kind,
+how much Mergepace cares that a repository has it. Nothing reads it yet except
+the previews that list what a change makes looser; the Setup page will show
+it.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `repo_files.<source>` | `required`, `recommended` or `off` | `recommended` | `<source>` is a kind of file. How much a repository should have it: `agents`, `contributing`, `pr_template`, `issue_templates`, `security`, `codeowners`, `gitignore_secrets`, `readme`, `license`, `editorconfig` or `ci_tests`. A kind you leave out is `recommended`; none is `required` unless someone sets it. `gitignore_secrets` is present when the root `.gitignore` covers `.env*` and private keys; Mergepace reads that file once per check and asks for it again only when it may have changed. `ci_tests` counts only a CI run started by a push to the default branch. A file Mergepace can't read shows as "Can't check", never as missing. |
+
+```yaml
+repo_files:
+  agents: required
+  license: off
+```
+
+You can set it in the server's `.mergepace.yml`, and an organization, a
+project or a repository can set its own for each kind. The nearest level wins
+for each kind, so one repository can turn off one kind and keep the rest. A
+level above can lock it (`locked`) or let levels below only tighten it
+(`stricter`): the order is `off`, then `recommended`, then `required`, and
+moving back along it is looser. A preview lists each such change first, for
+example "Looser: CONTRIBUTING.md was required, now recommended."
+
+A kind Mergepace doesn't know, or a value that isn't one of the three, is
+refused when you save it, with the list to pick from. One that is found saved
+anyway counts as `required`, never as `off`.
+
+### leases
+
+A claim is an agent's hold on the files for its task.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `leases.ttl_minutes` | whole number | `120` | How long a claim lasts before it must be renewed. At least 1. |
+
+## What may merge
+
+### mode
+
+`mode:` is read only from the server's own `.mergepace.yml`, never from a
+repository's file. It is the [mode](../../modes.md) of every repository that
+hasn't picked its own on its Rules page. Leave it out and repositories are in
+Full, as before.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `mode` | `watch_only`, `hand_out_work` or `full` | `full` | What Mergepace does: `watch_only` acts on nothing, `hand_out_work` hands out work and starts agents but people merge, `full` also merges what the merge rules allow. Any other value stops the server, with a message listing the three. |
+
+With `lock: {mode: {mode: stricter}}`, a repository can only pick this mode or
+a stricter one (towards `watch_only`), and one that saved a looser mode runs in
+the server's. With `locked`, every repository runs in the server's mode.
+
+```yaml
+mode: hand_out_work
+lock:
+  mode: {mode: stricter}
+```
+
+### merging
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `merging.enabled` | yes or no | `true` | Lets Mergepace merge the agents' pull requests that the merge rules allow, once CI passes. Each repository's Settings page can turn this off too. |
+
+### merge
+
+The merge rules say who may merge a pull request, and when. Read
+[the merge rules design](../../merge-rules.md) for how they are applied.
+
+If you leave out `merge`, the rules are the `only_docs` preset: agents
+merge changes to documentation, and everything else needs a reviewer agent.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `merge.preset` | text | `only_docs` | A ready-made set of rules: `people_approve`, `small_changes`, `tests_pass` or `only_docs`. Leave out `rules` and `default` to use it. |
+| `merge.rules` | list | from the preset | The rules, checked in order. The first rule whose conditions all hold decides. At most 30. |
+| `merge.rules.name` | text | none | A name for the rule, up to 80 characters. Shown on pages. |
+| `merge.rules.when.touches` | list | none | Some changed file matches one of these patterns. `"@risky"` stands for the risky-files list (the default rules write `["@risky"]`); see [`@risky`](../../merge-rules.md) in the merge rules. A pull request that moves a submodule counts as changing `.gitmodules`. A pattern Mergepace can't read (an unclosed `[`, a trailing `\`) is refused. |
+| `merge.rules.when.only_in` | list | none | Every changed file matches one of these patterns. A pull request that moves a submodule never only touches these. `"@risky"` isn't allowed here, only in `touches`, and neither is any other pattern that starts with `@`: Mergepace refuses it. See [`@risky`](../../merge-rules.md) in the merge rules. A pattern Mergepace can't read (an unclosed `[`, a trailing `\`) is refused. |
+| `merge.rules.when.max_lines` | whole number | none | Lines added and removed, at most this many. |
+| `merge.rules.when.max_files` | whole number | none | Files changed, at most this many. |
+| `merge.rules.when.labels` | list | none | The pull request has one of these labels. At most 20. |
+| `merge.rules.when.ci` | `passing` or `not_passing` | none | Whether every check on the commit passed. |
+| `merge.rules.when.alerts` | `none` or `some` | none | Whether the repository has open security alerts. |
+| `merge.rules.when.opened_by` | `agent` or `person` | none | Who opened the pull request. It's an agent's when its branch has an agent prefix, its author is in `agents.authors`, or an agent claimed its task; anything else, and any fork's, is a person's. Anyone can open one that looks like a person's, so use `person` only to ask for more. |
+| `merge.rules.when.outside_paths` | `true` or `false` | `false` | The pull request changes files outside its task's `Paths:` line (plus the files its agents added to their claims). Its task is the issue it closes, or for an agent's pull request the task it fixes or is part of. It never holds for a pull request that names no task, and it always holds when Mergepace can't read the task's Paths just then, or when GitHub couldn't list every changed file. The merge rules check lists the files outside. |
+| `merge.rules.then.kind` | text | none | What the rule requires: `agent_merges` (an agent may merge), `reviewer_agent` (a reviewer agent must approve this commit first), `people` (people must approve it) or `never` (nobody merges it through Mergepace). |
+| `merge.rules.then.people` | whole number | none | With `people`: how many people must approve. From 1 to 10. |
+| `merge.rules.then.reviewers` | whole number | `1` | With `reviewer_agent`: how many different reviewer agents must approve. From 1 to 5. |
+| `merge.default` | outcome | from the preset | What applies when no rule matches. Its keys are the same as `then`'s. |
+| `merge.default.kind` | text | from the preset | The requirement, as for `merge.rules.then.kind`. |
+| `merge.default.people` | whole number | none | With `people`: how many people must approve. From 1 to 10. |
+| `merge.default.reviewers` | whole number | `1` | With `reviewer_agent`: how many reviewer agents must approve. From 1 to 5. |
+| `merge.reviewers` | list | none | GitHub accounts, often review bots such as `coderabbitai[bot]`, whose approval counts as a reviewer agent's. An account that isn't a bot counts only while it has write access to the repository. At most 20. |
+| `merge.review.other_person` | yes or no | `false` | When on, an approval made through Mergepace counts only if it comes from someone other than the person who built the pull request. Mergepace finds the builders from the files their claims covered, not only from the branch and description. Their own GitHub reviews and `Review on` comments don't count. An agent's pull request that no claim leads to (by files, or by the task it names when that task's claim covers one of its files) needs a person's approval on GitHub. For a pull request with too many claims, Mergepace decides nothing and says so. Off means a solo owner's reviewer key counts. See [merge rules](../../merge-rules.md#the-custom-way-rules). |
+| `merge.agent_checks` | yes or no | `false` | When on, a pull request merges only after an agent reported the checks it ran on its latest commit (`report_checks`) and every one passed (a check reported as not run here, `skipped`, counts once CI passes on that commit). It's added to what each rule asks, never instead of CI or approvals. No report, a failed check, or a server without a database means no merge. See [merge rules](../../merge-rules.md#agent-checks). |
+| `merge.needs_no_tests` | list | none | Folders whose changes may merge with no tests, such as `docs/**` or `assets/**`. When no check at all ran on a pull request in the 15 minutes since its last push and every file it changes is in one of these folders, the rules count its tests as passing (before then it waits for tests, as checks may not have started yet); everything else the rules ask (a review, a person's approval) still applies. A pull request with any check (still running or failed), one that changes a risky file (even inside these folders, such as `docs/AGENTS.md`), or one GitHub couldn't list every file of, still needs tests. Each pattern must start with a folder name, not a wildcard, and stay out of folders that hold risky files, so `**`, `*.md` and `.github/**` are refused. At most 150. The server's minimum must list the same folders (`floor` under `lock`), and the default minimum lists none: until the server's file adds them, this changes nothing. Mergepace's own merging still waits for checks to pass. Admins can also pick the folders on the Rules tab, under **More › Needs no tests**: adding one asks "Looser:" first, removing one saves at once with Undo. |
+| `merge.queue` | text | `off` | Add the pull requests the rules allow to your code host's own merge queue instead of Mergepace merging each one: `github_merge_queue`, or `off`. It never changes what may merge, only how an allowed pull request merges. A name Mergepace has no queue for counts as `off`, and Setup says so. A repository's own value wins over the server's. Your CI and Mergepace's check must also run on the queue's events. See [merge queue](../../merge-queue.md). |
+| `merge.train` | `auto` or `off` | `auto` | Mergepace's own merge train, for when your code host's queue isn't on: several ready pull requests are merged into one `mergepace/train/<n>` branch so CI tests them together. It never changes what may merge. Any other value is refused; a saved value Mergepace can't read counts as `off`. Change it in `.mergepace.yml`, or on the Rules page (the repository's **Merge train** fold, and the Rules tab of an organization or project). `lock:` can lock it, or with `stricter` let repositories only turn it `off`. See [merge queue](../../merge-queue.md#when-your-code-host-has-no-queue-mergepaces-merge-train). |
+| `merge.train_size` | whole number | `6` | The most pull requests in one merge train. From 2 to 20; a number outside that is refused, and leaving it out means 6. `lock:` can lock it. |
+| `merge.max_per_hour` | whole number | `30` | Most agent pull requests that merge in an hour. From 0 to 1000; `0` means the default. The fix for main isn't held ([merge rules](../../merge-rules.md#how-many-pull-requests-mergepace-merges-an-hour)). |
+| `merge.stop_after_break` | text | `until_green` | What happens after a merge breaks the default branch: `until_green` (merging stops until main is green again), `until_person` (until someone presses Resume merging) or `off` (a bad merge doesn't stop merging). The fix for main isn't held ([merge rules](../../merge-rules.md#when-mergepace-stops-merging-after-a-bad-merge)). |
+| `merge.fresh_base` | yes or no | `yes` | When on, a pull request the rules allow waits before it merges while main has commits since its tests ran that change the same folders, until tests ran on the updated branch. `false` turns the wait off for every repository that doesn't set its own on its Rules tab. A value that isn't yes or no is refused, never read as off. The fix for main isn't held ([merge rules](../../merge-rules.md#only-on-a-fresh-base)). |
+| `merge.approval_carries_over` | yes or no | `false` | When on, a reviewer's approval through Mergepace of an earlier commit still counts for a new commit that only merges the base branch in, when the pull request's own changes are the same, so no reviewer is started again. Tests must still pass on the new commit. A resolved conflict, any other new commit, or anything Mergepace can't tell means no carry-over. A repository's own value (its Rules tab) wins over the server's; an organization or project that locks it or keeps it off "only stricter" keeps it off. A value that isn't yes or no is refused, never read as on ([merge rules](../../merge-rules.md#the-custom-way-rules)). |
+| `merge.auto_revert` | yes or no | `false` | When on, Mergepace opens a pull request that reverts a merge of its own within a minute of main's tests failing on it, when they passed before it, it is the newest merge and nobody merged anything after it; it notifies the repository's writers and never opens two for one merge ([How to undo a merge](../how-to/undo-a-merge.md#undo-by-itself)). It writes to the repository, so it's off unless you turn it on. A repository's own value (its Rules tab, "When a merge breaks main") wins over the server's; an organization or project that locks it or keeps it off "only stricter" keeps it off. A value that isn't yes or no is refused, never read as on ([merge rules](../../merge-rules.md#undo-the-merge-by-itself)). |
+
+```yaml
+merge:
+  rules:
+    - name: Docs and tests
+      when:
+        only_in: [docs/**, "**/*_test.go"]
+        ci: passing
+      then:
+        kind: agent_merges
+    - name: Everything else
+      then:
+        kind: reviewer_agent
+        reviewers: 1
+  default:
+    kind: people
+    people: 1
+```
+
+### pr_checklist
+
+The pull request checklist on the merge rules check. From the files a pull
+request changes, it says when it changes code but no test file, no docs file,
+or (once you name your change-note files) no change note, with the next step.
+It is only a reminder: it never holds a merge or changes what the merge rules
+decide, and Mergepace reads nothing more from GitHub for it. The defaults fit
+most repositories in any language, so most people set nothing. See
+[the pull request checklist](merge-rules-in-detail.md#pull-request-checklist).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `pr_checklist.enabled` | yes or no | `true` | `false` turns the whole checklist off. |
+| `pr_checklist.tests` | yes or no | `true` | The line for code changed with no test file. |
+| `pr_checklist.docs` | yes or no | `true` | The line for code changed with no docs file. |
+| `pr_checklist.change_note` | yes or no | `true` | The line for code changed with no change note. It shows only once `change_note_files` lists a pattern. |
+| `pr_checklist.code_files` | list | the source files of common languages (`**/*.go`, `**/*.py`, `**/*.js`, `**/*.ts`, `**/*.rb`, `**/*.java`, and more) | Which changed files count as code. |
+| `pr_checklist.test_files` | list | `**/*_test.*`, `**/*.test.*`, `**/*.spec.*`, `**/*_spec.*`, `**/test_*`, `**/tests/**`, `**/test/**`, `**/spec/**`, `**/__tests__/**` | Which changed files count as tests. |
+| `pr_checklist.docs_files` | list | `docs/**`, `**/*.md`, `**/*.mdx`, `**/*.rst` | Which changed files count as docs. |
+| `pr_checklist.change_note_files` | list | none | Which changed files count as a change note, such as `CHANGELOG*`. With none, there is no change-note line. |
+
+A file counts first as a change note, then as a test, then as docs, and only
+then as code. Patterns use `**` for any number of folders, as elsewhere in
+this file. An empty list (`[]`) matches nothing. Each list holds at most 100
+patterns of at most 300 characters; Mergepace refuses a list it can't use and
+tells you the key, and a saved one it can't read counts as the default.
+
+It is also a level setting ("Pull request checklist"): each key left out
+follows the level above, and an organization or project can lock it so the
+levels below can't change it.
+
+```yaml
+pr_checklist:
+  docs: false
+  change_note_files: [CHANGELOG.md]
+```
+
+### lock
+
+`lock:` is set only in the server's own `.mergepace.yml`, never in a
+repository's file. It stops repositories from changing a server setting, or
+lets them change it only to be stricter. Leave it out to get the defaults:
+merge rules only stricter than the server's minimum, every other setting
+open. Read [the merge rules](../../merge-rules.md) for what stricter means.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `lock.merge.mode` | `open`, `locked` or `stricter` | `stricter` | Under `lock:`, the merge rules. `stricter` keeps the server's minimum: repositories' rules may only be stricter than it. `open` turns the minimum off. `locked` makes every repository use the server's own rules. |
+| `lock.merge.floor` | rules, `default`, `agent_checks` and `needs_no_tests` (not `queue`) | the minimum | Only with `stricter`: the server's minimum, the same rules as `merge.rules`. Leave it out to keep the default minimum: failing tests block every merge. Its `needs_no_tests` caps every repository's: a repository can use only those folders, or fewer. |
+| `lock.<setting>.mode` | `open` or `locked` | `open` | Under each setting's name, such as `label`, `sources`, `aim_hours`, `claim_minutes`, `instructions`, `launchers`, `agent_rules`, `references`, `suggestions.apply` and `merge.train_size`: `locked` stops repositories from changing it. |
+| `lock.<setting>.mode` (stricter allowed) | `open`, `locked` or `stricter` | `open` | The same for `agents`, `risky_files`, `reviewers`, `agent_detection`, `start_budget`, `starts_paused`, `mode`, `routing.one_at_a_time`, `routing.folders_first`, `ci.trusted_statuses` and `merge.train`, which can also be `stricter`: repositories may change them only in the stricter direction (for `routing.one_at_a_time`, only add files; for `routing.folders_first`, only turn it on; for `ci.trusted_statuses`, only keep fewer of the server's pairs; for `merge.train`, only turn it `off`). |
+
+A setting name that Mergepace doesn't know is refused, and it lists the names
+it does know.
+
+## Starting agents and running checks
+
+### launch
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `launch.start_event` | yes or no | `false` | Lets Mergepace start a CI workflow in the repository, for launchers that start agents that way. It writes to the repository's CI, so it is off by default. |
+
+### revert
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `revert.enabled` | yes or no | `false` | Not used yet: Mergepace reads it, but it doesn't revert anything yet. Revert by hand, as [How to undo a merge](../how-to/undo-a-merge.md) describes. |
+| `revert.max_age_minutes` | whole number | `60` | Not used yet: Mergepace reads it, but nothing acts on it yet. |
+
+### handoff
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `handoff.open_pull_request` | yes or no | `false` | When a builder pushed its work but couldn't open the pull request, Mergepace opens it itself: from the branch it saved for the task to the default branch, titled with the task and closing it. It tries at once, then again after the repository's next events (at most once a minute), or at most every 10 minutes with no event, 5 times in all. It writes to the repository, so it's off unless you turn it on; the GitHub App needs pull requests set to read and write. A file Mergepace can't read counts as off. When off, the next builder opens it ([A pushed branch with no pull request](../troubleshooting.md#handoff-pending)). |
+
+## Branch updates
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `branch_updates` | `on` or `off` | `off` | When `on`, Mergepace merges the default branch into an agent's pull request itself when only that branch moved under it, or when its tests failed while main was failing and main passes again (at most three pull requests each time), once per commit. It pushes the merge commit with the Mergepace GitHub App, which needs write access to contents and pull requests. If GitHub refuses (a conflict, or a new push), a builder is started as usual. When `off`, a builder does it. Any other value counts as `off`. It is also a switch on the repository's Settings page. |
+
+## Docs and release notes
+
+### docs_tasks
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `docs_tasks` | `on` or `off` | `off` | When `on`, a merge that changes a path in `docs.watch` but none of `docs.paths` gets a docs task. It also needs `docs.watch` set. Any other value counts as `off`. |
+
+### docs
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `docs.paths` | list | `docs/**`, `README*` | The docs. Up to 20 patterns. |
+| `docs.watch` | list | none | The paths whose changes need docs. Up to 20 patterns. Docs tasks wait until this is set. |
+
+### release_notes
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `release_notes` | text | `off` | When to write release notes: `off`, `weekly`, or `every_N_merges` with N from 5 to 200 (for example `every_20_merges`). Any value Mergepace can't read counts as `off`. |
+| `release_notes_path` | text | `CHANGELOG.md` | The one file the release notes go in. |
+
+## Usage numbers
+
+### usage.weights
+
+Usage weights turn each kind of token into the one usage number. You need
+this only if you compare tools that count tokens differently. Leave it out
+to use the defaults.
+
+Each row is named after the source a tool reports. Use `default` for the
+row that applies to sources without a row of their own.
+
+| Key | Type | What it does |
+|---|---|---|
+| `usage.weights.<source>.read` | number, 0 to 100 | What one token read counts for. |
+| `usage.weights.<source>.cache_write` | number, 0 to 100 | What one token written to the cache counts for. |
+| `usage.weights.<source>.cache_read` | number, 0 to 100 | What one token read from the cache counts for. |
+| `usage.weights.<source>.written` | number, 0 to 100 | What one token written counts for. |
+| `usage.weights.<source>.reasoning` | number, 0 to 100 | What one reasoning token counts for. |
+
+A source name is 1 to 40 characters: lower-case letters, digits, `.`, `_`
+or `-`. A weight you leave out comes from the `default` row, then from the
+defaults.
+
+```yaml
+usage:
+  weights:
+    default:
+      cache_read: 0.1
+    my-tool:
+      written: 2
+```
+
+## Privacy and terms pages
+
+### privacy_file and terms_file
+
+Only for whoever runs a server, and only in the server's own file. Each is
+the path of a text file (Markdown works) that the server shows at `/privacy`
+or `/terms`, with links to it from sign-in and every page's footer. Leave it
+out for no page and no link: most servers set neither. See
+[Hosting](../../hosting.md).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `privacy_file` | file path | none | The text of `/privacy`. The page also links to [What Mergepace keeps](../what-mergepace-keeps.md). |
+| `terms_file` | file path | none | The text of `/terms`. |
+
+A file that is missing, empty, bigger than 256 KB or can't be read stops the
+server at start, saying which one. Files are read once at start.
+
+## Retention
+
+### retention
+
+Only for whoever runs a server, and only in the server's own file. How long
+Mergepace keeps raw history: events, agent starts, and usage reports,
+reservations and assumed rows. Old rows are deleted once a day, in small
+batches, on one server copy at a time, and the log says how many went.
+Statistics keep their own limits. Leave it out for the default: most servers
+never set it.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `retention.raw_days` | whole number, 90 to 730 | 400 | Days raw history is kept. A value outside the range stops the server at start, saying what to fix. Once the events table is over 5 GB, the server logs a line once a day that names this setting. |
+
+```yaml
+retention:
+  raw_days: 400
+```
+
+## Rules for agents
+
+### agent_rules
+
+Only the server's own file counts. Short rules, each with a title, that
+Mergepace sends to every agent with each task and with `can_merge` and
+`approve_pr`, before each repository's own rules. Leave it out for the five
+starter rules; `agent_rules: []` sends none. See
+[Rules for agents](../../agent-rules.md).
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `agent_rules.title` | text, one line, up to 120 characters | the starter rules | The rule's title. |
+| `agent_rules.roles` | list of `builder`, `reviewer`, `planner`, `improver` | every role | Who the rule is for. Leave it out for every role. A rule for `planner` or `improver` goes only into that role's start instructions (`start_info`); a rule for `builder` or `reviewer` also goes with each task and merge answer. A name that isn't one of the four stops the server at start. |
+| `agent_rules.text` | text, up to 2,000 characters with its title | the starter rules | The rule itself. At most 10 rules and 4,000 characters in all; a file over a limit stops the server at start, saying what to shorten. |
+| `agent_rules.id` | `p` and a number, like `p1` | none | Makes the rule a principle, one that is checked, and names it. Write it by hand: Mergepace doesn't write this file, so it can't number it. Each principle needs its own; a missing, repeated or unreadable one stops the server at start, saying which rule and what to write. Repositories see it as `server:p1`, read only. |
+| `agent_rules.checked_by` | `reviewer`, `rule` or `both` | none | How the principle is checked. Needed when any other principle key is set. |
+| `agent_rules.when_fails` | `advise`, `warn`, `block_merge` or `send_back` | `warn` | What happens when it fails. Repositories can only make it stricter. |
+| `agent_rules.applies_to` | list of file patterns | every file | The files the principle looks at. |
+| `agent_rules.except_in` | list of file patterns | none | The files it skips. |
+| `agent_rules.references` | list of references, like `git:acme/app:handbook.md` | none | Documents from this file's `agent_references` the principle points to, at most 5. Agents read one only when their task touches `applies_to`. One not listed in `agent_references` stops the server at start. |
+| `agent_rules.check.kind` | `max_lines`, `max_files`, `touches`, `only_in`, `outside_paths`, `code_without_tests`, `code_without_docs` or `adds_pattern` | none | The rule check, for `checked_by: rule` or `both`. |
+| `agent_rules.check.max` | whole number | none | The limit for `max_lines` and `max_files`. |
+| `agent_rules.check.paths` | list of file patterns | none | The files for `touches`, `only_in` and `code_without_docs`. |
+| `agent_rules.check.pattern` | text | none | The text `adds_pattern` looks for in added lines. |
+| `agent_rules.check.regexp` | yes or no | `false` | Reads `pattern` as a regular expression, not plain text. |
+| `agent_rules.check.pairs` | list | none | Pairs of file patterns for `code_without_tests`. |
+| `agent_rules.check.pairs.code` | file pattern | none | The code files of a pair, like `**/*.go`. |
+| `agent_rules.check.pairs.test` | file pattern | none | The test files of that pair, like `**/*_test.go`. |
+| `agent_rules.check.applies_to`, `agent_rules.check.except_in` | list of file patterns | none | Not allowed: a principle's own `applies_to` and `except_in` are used, and setting these stops the server at start. |
+
+```yaml
+agent_rules:
+  - title: No vendor names outside adapters
+    text: Vendor names appear only inside their adapter's package.
+  - title: Open follow-up issues
+    text: List what you left alone as follow-ups in the pull request.
+    roles: [builder]
+  - title: Keep pull requests small
+    text: Split a change that grows past 400 lines.
+    id: p1
+    checked_by: rule
+    when_fails: block_merge
+    check: {kind: max_lines, max: 400}
+```
+
+### agent_references
+
+Only the server's own file counts. Documents the server's rules point to,
+read and pinned by Mergepace and kept in its database. None by default. See
+[Rules for agents › References](../../agent-rules.md#references-documents-your-rules-point-to).
+
+| Key | Type | Default | What it does |
+|-----|------|---------|--------------|
+| `agent_references.source` | the name of a doc source, like [`web`](../../doc-sources/web.md) or [`git`](../../doc-sources/git.md) | none | Where the document is. A name this server doesn't read from stops the server at start, listing the ones it does. |
+| `agent_references.address` | text, one line, up to 1,000 characters | none | The document's address in its source, as the doc source's page shows. One the source can't use stops the server at start, saying what a good one looks like. |
+| `agent_references.title` | text, one line, up to 120 characters | none | The name agents see. Mergepace never reads it from the document. |
+
+At most 10 references, each document once; more stops the server at start.
+
+```yaml
+agent_references:
+  - source: web
+    address: https://docs.example.com/handbook
+    title: Engineering handbook
+```
+
+## Private networks
+
+### outbound
+
+Only for whoever runs a server on a private network, and only in the
+server's own file: a repository's file may carry it, but the server never
+reads it from there. By default Mergepace calls only public `https://`
+addresses for the addresses people type in (launcher URLs, trackers,
+notifiers), and uses no proxy. `outbound` lets it call some private
+addresses, or send those calls through a proxy. Leave it out to keep the
+default: most servers never set it. It doesn't change how Mergepace reaches
+the code host or `MERGEPACE_URL`.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `outbound.allow` | list of ranges (`10.0.0.0/8`), addresses (`10.1.2.3`) or host names | none | Private addresses Mergepace may call. A host name allows the private addresses it points to, except link-local (`169.254.0.0/16`, `fe80::/10`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`): to call one of those, list its address or range. At most 100 entries; no `*`, and no range that covers every address. |
+| `outbound.proxy` | `http://` or `https://` address | none | A proxy every such call goes through. Mergepace still checks each address first and asks the proxy for that address, never the name. A user name and password in it are sent to the proxy and never shown. |
+
+Calls still need `https://`, never follow redirects and still refuse every
+other private address. When either key is set, the server's Setup shows it
+as a "Looser:" row. A value Mergepace can't read stops the server at start,
+saying what to fix. A launcher URL or digest address on an allowed address
+is accepted when it's saved, as its calls are. A launcher URL at `localhost`
+is accepted only when `localhost` itself is listed.
+
+```yaml
+outbound:
+  allow: [10.20.0.0/16, tracker.corp.example]
+  proxy: http://proxy.corp.example:3128
+```
+
+## Limits per organization
+
+### org_limits
+
+Only for whoever runs a server many organizations share, and only in the
+server's own file: a repository's file may carry it, but the server never
+reads it from there. Each organization (the repository owner) can add at
+most this many. Leave it out to use the defaults; most servers never set
+it. A cap only refuses adding more: lowering one keeps what an
+organization already has. See [Hosting](../../hosting.md) for what counts.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `org_limits.repositories` | whole number, 1 to 1,000,000 | `500` | Repositories with Mergepace on, over all the GitHub organizations and accounts linked to the organization. See [Hosting](../../hosting.md). |
+| `org_limits.keys` | whole number, 1 to 1,000,000 | `300` | Worker and agent access keys not cancelled. |
+| `org_limits.launchers` | whole number, 1 to 1,000,000 | `50` | Launchers across the organization's repositories. |
+| `org_limits.waiting_slots` | whole number, 1 to 1,000,000 | `1000` | Worker slots waiting at once across the organization's repositories. Each repository's own 100 still applies on top. See [Hosting](../../hosting.md). |
+| `org_limits.calls_per_minute` | whole number, 1 to 1,000,000 | `1500` | API and connector calls a minute across the organization's keys and people. Each key's and person's own 120 still applies on top. See [Hosting](../../hosting.md). |
+| `org_limits.new_orgs_per_day` | whole number, 1 to 1,000,000 | `10` on the hosted server, no cap otherwise | Organizations that may start using the server in one UTC day. Past it, a new organization is told "The beta is full today, try tomorrow." Organizations already in are never refused by it. For the whole server: not allowed under `orgs`. See [Hosting](../../hosting.md). |
+| `org_limits.orgs_per_account` | whole number, 1 to 1,000,000 | `5` on the hosted server, no cap otherwise | Organizations one person may make. Past it, their next one is refused with "You have made 5 organizations, the most this server allows each person. Delete one you no longer use, or ask whoever runs this server for more." For the whole server: not allowed under `orgs`. See [Hosting](../../hosting.md). |
+| `org_limits.orgs.<source>.repositories` | whole number, 1 to 1,000,000 | the one above | One organization's own cap, higher or lower. `<source>` is its name. |
+| `org_limits.orgs.<source>.keys` | whole number, 1 to 1,000,000 | the one above | As above, for keys. |
+| `org_limits.orgs.<source>.launchers` | whole number, 1 to 1,000,000 | the one above | As above, for launchers. |
+| `org_limits.orgs.<source>.waiting_slots` | whole number, 1 to 1,000,000 | the one above | As above, for waiting worker slots. |
+| `org_limits.orgs.<source>.calls_per_minute` | whole number, 1 to 1,000,000 | the one above | As above, for calls a minute. |
+
+A misspelt name, a 0 or a value outside 1 to 1,000,000 stops the server at
+start, saying what to fix.
+
+```yaml
+org_limits:
+  keys: 300
+  orgs:
+    fabrikam: {repositories: 2000}
+```
+
+## Alerts
+
+### alerts
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `alerts.issue` | yes or no | `false` | Turns on the status issue in the repository. Only the repository's own file on its default branch turns it on. |
+
+```yaml
+alerts:
+  issue: true
+```
+
+## Flaky tests
+
+### flaky
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `flaky.issues` | yes or no | `false` | Opens one task issue, "Flaky test: [name]", for each test that fails and then passes on the same commit. Later times add at most one comment a day. It writes to the repository, so it is off by default and needs the GitHub App's **Issues: read and write**. Only the repository's own file on its default branch turns it on. |
+
+```yaml
+flaky:
+  issues: true
+```
+
+## Deploys
+
+### deploy
+
+Mergepace tells whether the newest commit on your default branch is
+deployed, and tells people with write access when it still isn't an hour
+after its tests passed (only where a deploy has followed in the last 7
+days). It needs one of two things:
+
+- the Mergepace GitHub App's **Deployments: read** permission, when GitHub
+  lists your deploys under **Deployments** (for example a workflow job with
+  an `environment:`): Mergepace reads those, with the environment's
+  address. If your app doesn't have it yet, the owner adds it on the app's
+  settings page and accepts it on the installation. Without it, Mergepace
+  sees no deploys and never alerts;
+- or `deploy.workflow` below, for deploys GitHub doesn't list there.
+
+The job that deploys doesn't count as your tests, so a deploy that fails
+or waits for an approval still starts the hour. It only reads; it never deploys.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `deploy.workflow` | workflow file name | none | The workflow in `.github/workflows/` that deploys your default branch (a file name such as deploy.yml), for deploys GitHub doesn't list under **Deployments**. Its runs then count as the deploys (runs that were skipped don't), and they don't count as your tests. Only the repository's own file on its default branch counts. If the file isn't there (a mistyped name, say), Setup shows "deploy.workflow names a file this repository doesn't have" and deploy alerts stay off until it names a workflow file in `.github/workflows/`. |
+
+```yaml
+deploy:
+  workflow: deploy.yml
+```
+
+## Code hosts
+
+Only in a server's file, not a repository's. Not set, Mergepace uses
+github.com only: change nothing. A host that isn't listed can't be used. Each
+entry is one host; nothing uses a second host yet. See
+[Listing hosts](../../hosting.md#listing-hosts) for an example.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `hosts.kind` | `github` or `gitlab` | none (needed) | The kind of host. `github` with no `hosts.url` is github.com. |
+| `hosts.url` | address starting with `https://` | github.com for `github` | The host's address. List each address once. |
+| `hosts.app_id` | text | none | The ID of the host's OAuth app, for kinds that sign in with one (`gitlab`). |
+| `hosts.secret_env` | environment variable name | none | The *name* of the variable that holds the OAuth app's secret, never the secret itself. Mergepace refuses to start if a secret is written in the file. |
+
+```yaml
+hosts:
+  - kind: github
+  - kind: gitlab
+    url: https://gitlab.com
+    app_id: 4f1c0e
+    secret_env: GITLAB_OAUTH_SECRET
+```
+
+## Organizations
+
+### orgs
+
+Only in a server's file, not a repository's. Most servers leave it out and
+make organizations and projects on the pages. List them here when you want
+the file to say how they're set up; for what it lists, the file wins over the
+pages.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `orgs.name` | text, 1 to 60 characters | none (needed) | The organization's name, unique on the server whatever the letter case. |
+| `orgs.slug` | lower case letters, digits and single dashes | made from the name | Its address, `/o/<slug>`. Give the address of an organization that already exists to take it over: it is renamed, and keeps its settings and projects. |
+| `orgs.accounts.owner` | login | none (needed) | A code account linked to the organization: a GitHub organization or personal account, or a GitLab group. Never its ID: Mergepace learns that from the host. |
+| `orgs.accounts.host` | a host from `hosts:` (`github.com`) | the one host listed | Where the account is. Needed only when `hosts:` lists more than one. |
+| `orgs.projects.name` | text, 1 to 60 characters | none (needed) | A project in the organization. |
+| `orgs.projects.repos` | list of `owner/name` | none | The project's repositories. Each must belong to one of the organization's accounts, and all of a project's repositories to the same account: list each account's repositories in its own project. |
+
+```yaml
+orgs:
+  - name: FABRIKAM
+    accounts:
+      - owner: mergepace
+      - owner: octo-owner
+    projects:
+      - name: Mergepace
+        repos: [mergepace/mergepace, mergepace/site]
+```
+
+What happens at each start:
+
+- **Accounts.** An account Mergepace already knows is linked at once. One it
+  hasn't seen yet waits until the app is installed there (or Mergepace reads
+  one of its repositories), then it is linked; until then nothing is served
+  or inherited through it. Waiting accounts are kept in the database, so a
+  restart doesn't lose them. Mergepace never asks the host about them at
+  start.
+- **Organizations.** One with the same address, or else the same name, is
+  used; else the organization Mergepace made for one of the listed accounts
+  is renamed (its settings and projects stay); else a new one is made.
+- **Projects.** A project in the file replaces the project of the same name
+  in that organization: its repositories become exactly the file's list. A
+  repository listed here leaves any other project. Projects made on the pages
+  that the file doesn't list are kept. A project you take out of the file
+  stays as it is, as a normal project. A repository Mergepace doesn't know
+  yet joins once it does.
+
+The server refuses to start, with a sentence that names what to change, when
+an account is listed under two organizations, when a project lists a
+repository whose account isn't listed under its organization, when a
+project lists repositories from two accounts, or when a repository is in
+two projects. If the database can't follow the file (an account is linked
+to an organization that has its own settings, another organization has the
+name, or the organization's project of that name holds another account's
+repositories), the server starts but changes nothing, and its
+log says what to change.
+
+## Example: a small team
+
+```yaml
+agents:
+  branch_prefixes: [claude/]
+tasks:
+  label: agent-ready
+pace:
+  max_agents: 3
+merge:
+  preset: small_changes
+  review:
+    other_person: true
+```
+
+Next: [Command line](command-line.md) and
+[Agent tools and API](agent-tools-and-api.md).

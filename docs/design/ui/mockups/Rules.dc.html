@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.55;cursor:not-allowed}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">mergepace/mergepace</h1>
+      <a href="https://github.com/mergepace/mergepace" style="font-size: 14px">Open on GitHub ↗</a>
+    </div>
+    <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+      <a href="Main.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Overview</a>
+      <a href="Rules.dc.html" aria-current="page" style="padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C">Rules</a>
+      <a href="Connect.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Agents</a>
+      <a href="Setup.dc.html" style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Setup <span style="font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #FDF3E1; color: #8A5A00">1 to do</span></a>
+    </nav>
+
+    <sc-if value="{{ro}}" hint-placeholder-val="{{ false }}">
+      <div role="note" style="margin-top: 16px; padding: 14px 16px; border-radius: 10px; background: #F2F1ED; font-size: 15px">You can see these rules but not change them. People with admin access to the repository can.</div>
+    </sc-if>
+    <sc-if value="{{unsaved}}" hint-placeholder-val="{{ false }}">
+      <div style="position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 16px; border-radius: 10px; background: #1D1D1B; color: #FFFFFF">
+        <span role="status" style="flex: 1 1 240px; font-size: 15px; font-weight: 600">{{barText}}</span>
+        <button type="button" onClick="{{discard}}" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #FFFFFF; background: #1D1D1B; color: #FFFFFF">Discard</button>
+        <button type="button" style="font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 18px; border-radius: 8px; border: 0; background: #5CC4A6; color: #0D2A22">Save</button>
+      </div>
+    </sc-if>
+    <sc-if value="{{savedLine}}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; font-size: 14px; color: #5F5E5A">
+        <span role="status">{{savedText}}</span>
+        <sc-if value="{{canRestore}}" hint-placeholder-val="{{ true }}">
+          <button type="button" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">{{restoreLabel}}</button>
+        </sc-if>
+      </div>
+    </sc-if>
+
+    <div style="display: flex; flex-direction: column; gap: 20px; margin-top: 16px">
+      <section aria-labelledby="who" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="who" style="margin: 0; font-size: 18px">Who may merge</h2>
+
+        <sc-if value="{{showQuestions}}" hint-placeholder-val="{{ true }}">
+          <p style="margin: 6px 0 0; font-size: 15px; color: #5F5E5A">Answer three questions. Mergepace checks every pull request against your answers.</p>
+          <div role="group" aria-label="Quick answers" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px">
+            <span style="font-size: 14px; color: #5F5E5A">Quick answers:</span>
+            <sc-for list="{{presets}}" as="k" hint-placeholder-count="3">
+              <button type="button" aria-pressed="{{k.on}}" onClick="{{k.pick}}" disabled="{{ro}}" style="{{k.style}}"><span aria-hidden="true">{{k.check}}</span>{{k.label}}</button>
+            </sc-for>
+          </div>
+
+          <fieldset style="border: 0; margin: 20px 0 0; padding: 0">
+            <legend id="q1-l" tabindex="-1" style="font-size: 16px; font-weight: 600; padding: 0">1. What may agents merge on their own, once tests pass?</legend>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 10px">
+              <sc-for list="{{q1}}" as="o" hint-placeholder-count="4">
+                <label style="{{o.box}}">
+                  <input type="radio" name="q1" checked="{{o.checked}}" onChange="{{o.pick}}" disabled="{{ro}}" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1F6F5C">
+                  <span style="display: flex; flex-direction: column; gap: 3px">
+                    <span style="font-size: 16px; font-weight: 600">{{o.name}}</span>
+                    <span style="font-size: 14px; color: #5F5E5A">{{o.hint}}</span>
+                  </span>
+                </label>
+              </sc-for>
+            </div>
+          </fieldset>
+
+          <sc-if value="{{q2Asked}}" hint-placeholder-val="{{ true }}">
+            <fieldset style="border: 0; margin: 20px 0 0; padding: 0">
+              <legend style="font-size: 16px; font-weight: 600; padding: 0">2. Who approves everything else?</legend>
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px">
+                <sc-for list="{{q2}}" as="o" hint-placeholder-count="2">
+                  <label style="{{o.box}}">
+                    <input type="radio" name="q2" checked="{{o.checked}}" onChange="{{o.pick}}" disabled="{{ro}}" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1F6F5C">
+                    <span style="display: flex; flex-direction: column; gap: 3px">
+                      <span style="font-size: 16px; font-weight: 600">{{o.name}}</span>
+                      <span style="font-size: 14px; color: #5F5E5A">{{o.hint}}</span>
+                    </span>
+                  </label>
+                </sc-for>
+              </div>
+              <sc-if value="{{q2People}}" hint-placeholder-val="{{ false }}">
+                <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 15px">How many?
+                  <input value="{{q2n}}" inputmode="numeric" onChange="{{setQ2n}}" aria-label="Question 2: how many people approve" aria-invalid="{{q2Bad}}" aria-describedby="{{q2Desc}}" disabled="{{ro}}" style="{{q2Style}}"> {{q2Word}}</label>
+              </sc-if>
+              <sc-if value="{{q2Bad}}" hint-placeholder-val="{{ false }}">
+                <div id="q2-err" style="margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #FCEBEA; border-left: 4px solid #B3261E; font-size: 14px; color: #8C1D18">Choose a number from 1 to 10.</div>
+              </sc-if>
+              <sc-if value="{{q2TooMany}}" hint-placeholder-val="{{ false }}">
+                <div role="note" style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #3D3C39">{{q2TooManyText}}</div>
+              </sc-if>
+            </fieldset>
+          </sc-if>
+          <sc-if value="{{q2Skipped}}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top: 20px">
+              <div style="font-size: 16px; font-weight: 600">2. Who approves everything else?</div>
+              <p style="margin: 6px 0 0; font-size: 15px; color: #5F5E5A">Nobody needs to: agents merge everything else once tests pass. To ask for approvals, change your answer to question 1.</p>
+            </div>
+          </sc-if>
+
+          <fieldset style="border: 0; margin: 20px 0 0; padding: 0">
+            <legend style="font-size: 16px; font-weight: 600; padding: 0">3. Changes to risky files need:</legend>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px">
+              <sc-for list="{{q3}}" as="o" hint-placeholder-count="2">
+                <label style="{{o.box}}">
+                  <input type="radio" name="q3" checked="{{o.checked}}" onChange="{{o.pick}}" disabled="{{ro}}" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1F6F5C">
+                  <span style="display: flex; flex-direction: column; gap: 3px">
+                    <span style="font-size: 16px; font-weight: 600">{{o.name}}</span>
+                    <span style="font-size: 14px; color: #5F5E5A">{{o.hint}}</span>
+                  </span>
+                </label>
+              </sc-for>
+            </div>
+            <sc-if value="{{q3People}}" hint-placeholder-val="{{ false }}">
+              <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 15px">How many?
+                <input value="{{q3n}}" inputmode="numeric" onChange="{{setQ3n}}" aria-label="Question 3: how many people approve" aria-invalid="{{q3Bad}}" aria-describedby="{{q3Desc}}" disabled="{{ro}}" style="{{q3Style}}"> {{q3Word}}</label>
+            </sc-if>
+            <sc-if value="{{q3Bad}}" hint-placeholder-val="{{ false }}">
+              <div id="q3-err" style="margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #FCEBEA; border-left: 4px solid #B3261E; font-size: 14px; color: #8C1D18">Choose a number from 1 to 10.</div>
+            </sc-if>
+            <sc-if value="{{q3TooMany}}" hint-placeholder-val="{{ false }}">
+              <div role="note" style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #3D3C39">{{q3TooManyText}}</div>
+            </sc-if>
+            <details open="{{filesOpen}}" style="margin-top: 10px; font-size: 15px">
+              <summary style="cursor: pointer; color: #1F6F5C; font-weight: 600; min-height: 40px; display: inline-flex; align-items: center">Which files?</summary>
+              <p id="files-help" style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">Sign-in, payments, billing, security, database changes, secrets, servers and cloud setup, test and build settings, the files that tell agents what to do, and Mergepace's own settings. Separate patterns with spaces or new lines; ** means any folders. Capital letters don't matter.</p>
+              <label style="display: block; margin-top: 8px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Risky files: file patterns, separated by spaces or new lines</span>
+                <textarea rows="8" onChange="{{setRisky}}" aria-invalid="{{riskyBad}}" aria-describedby="{{filesDesc}}" disabled="{{ro}}" style="{{riskyStyle}}">{{riskyList}}</textarea></label>
+              <sc-if value="{{riskyBad}}" hint-placeholder-val="{{ false }}">
+                <div id="files-err" style="margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #FCEBEA; border-left: 4px solid #B3261E; font-size: 14px; color: #8C1D18">{{riskyErr}}</div>
+              </sc-if>
+              <button type="button" onClick="{{resetRisky}}" disabled="{{ro}}" style="margin-top: 6px; font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Back to the default list</button>
+            </details>
+          </fieldset>
+
+          <p role="note" style="margin: 18px 0 0; padding-top: 14px; border-top: 1px solid #EFEDE8; font-size: 15px; color: #3D3C39"><strong>Always on:</strong> while tests are failing, haven't finished, or none have run, nobody merges. While a security alert is open (or alerts can't be read), the pull request is treated like a change to risky files. <a href="Setup.dc.html">No tests run here yet? See Setup.</a></p>
+        </sc-if>
+
+        <sc-if value="{{custom}}" hint-placeholder-val="{{ false }}">
+          <div style="margin-top: 14px; padding: 16px; border-radius: 10px; background: #F2F1ED">
+            <h3 style="margin: 0; font-size: 16px">You've written your own rules</h3>
+            <p style="margin: 6px 0 0; font-size: 15px; color: #3D3C39">{{customIntro}}</p>
+            <ul style="margin: 8px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 4px">
+              <sc-for list="{{summary}}" as="s" hint-placeholder-count="6"><li>{{s.text}}</li></sc-for>
+            </ul>
+            <sc-if value="{{testsWarn}}" hint-placeholder-val="{{ false }}">
+              <div role="note" style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #3D3C39">{{testsWarnText}}</div>
+            </sc-if>
+            <sc-if value="{{canStart}}" hint-placeholder-val="{{ true }}">
+              <button type="button" id="start-again" onClick="{{askStart}}" style="margin-top: 12px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #FFFFFF; color: #1F6F5C">Start again from the 3 questions</button>
+            </sc-if>
+          </div>
+          <sc-if value="{{confirmStart}}" hint-placeholder-val="{{ false }}">
+            <div id="start-confirm" role="alert" tabindex="-1" style="margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: #FDF3E1; font-size: 15px; color: #3D3C39">
+              <p style="margin: 0; font-weight: 600">Start again from the 3 questions?</p>
+              <ul style="margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px">
+                <sc-for list="{{startChanges}}" as="s" hint-placeholder-count="4"><li>{{s.text}}</li></sc-for>
+              </ul>
+              <p style="margin: 6px 0 0">Nothing changes until you save.</p>
+              <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px">
+                <button type="button" onClick="{{useStart}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 0; background: #1F6F5C; color: #FFFFFF">Use the 3 questions</button>
+                <button type="button" onClick="{{keepMine}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Keep mine</button>
+              </div>
+            </div>
+          </sc-if>
+        </sc-if>
+      </section>
+
+      <section aria-labelledby="try" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="try" style="margin: 0; font-size: 18px">Try it</h2>
+        <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">Open pull requests, checked against the rules on this page, saved or not.</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center">
+          <label style="display: flex; gap: 8px; font-size: 14px; align-items: center">Pull request #
+            <input value="{{tryNumber}}" inputmode="numeric" aria-describedby="try-msg" style="width: 80px; font: inherit; min-height: 40px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+          <button type="button" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Check</button>
+        </div>
+        <sc-if value="{{tryMissing}}" hint-placeholder-val="{{ false }}">
+          <div id="try-msg" role="status" style="margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px">There's no open pull request #212 here: it may be closed or merged, or the number is wrong. Check the number, or pick one below.</div>
+        </sc-if>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 20px; margin-top: 8px">
+          <sc-for list="{{prs}}" as="p" hint-placeholder-count="5">
+            <div style="padding: 12px 0; border-top: 1px solid #EFEDE8">
+              <div style="font-size: 15px; font-weight: 500">{{p.title}}</div>
+              <div style="font-size: 14px; margin-top: 3px"><span style="color: #5F5E5A">{{p.by}}:</span> <span style="font-weight: 600; color: {{p.color}}">{{p.out}}</span></div>
+              <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">{{p.status}}</div>
+            </div>
+          </sc-for>
+        </div>
+      </section>
+
+      <details open="{{advOpen}}" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 16px 20px">
+        <summary style="font-size: 17px; font-weight: 600; cursor: pointer">{{advTitle}}</summary>
+        <p style="margin: 10px 0 0; font-size: 15px; color: #5F5E5A">Mergepace reads these lines from the top. The first line that fits a pull request decides. If you change a line here, the three questions may no longer fit, and a short summary of your rules takes their place.</p>
+        <ol style="list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px">
+          <sc-for list="{{rules}}" as="r" hint-placeholder-count="5">
+            <li style="border: 1px solid #D6D4CE; border-radius: 10px; padding: 14px; background: #FFFFFF">
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+                <span style="font-size: 14px; font-weight: 700; color: #5F5E5A">{{r.n}}</span>
+                <label style="flex: 1 1 220px; display: flex; align-items: center; gap: 8px">
+                  <span style="font-size: 14px; color: #5F5E5A">Name</span>
+                  <input value="{{r.name}}" aria-label="{{r.nameLabel}}" disabled="{{ro}}" style="flex: 1; min-width: 0; font: inherit; font-size: 15px; font-weight: 600; min-height: 40px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px">
+                </label>
+                <button type="button" aria-label="{{r.upLabel}}" disabled="{{r.upOff}}" style="width: 40px; height: 40px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6"></path></svg></button>
+                <button type="button" aria-label="{{r.downLabel}}" disabled="{{r.downOff}}" style="width: 40px; height: 40px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+                <button type="button" aria-label="{{r.delLabel}}" disabled="{{ro}}" style="width: 40px; height: 40px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"></path></svg></button>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px">
+                <span style="font-size: 15px; color: #5F5E5A">When it</span>
+                <sc-for list="{{r.conds}}" as="c" hint-placeholder-count="1">
+                  <span style="display: inline-flex; align-items: center; gap: 2px; border-radius: 8px; background: #F2F1ED; border: 1px solid #8A8883">
+                    <button type="button" aria-label="{{c.editLabel}}" disabled="{{ro}}" style="font: inherit; font-size: 15px; min-height: 36px; padding: 0 4px 0 10px; border: 0; background: none; color: #1D1D1B">{{c.text}}</button>
+                    <button type="button" aria-label="{{c.removeLabel}}" disabled="{{ro}}" style="font: inherit; width: 32px; height: 36px; border: 0; background: none; color: #5F5E5A">×</button>
+                  </span>
+                  <sc-if value="{{c.and}}" hint-placeholder-val="{{ false }}"><span style="font-size: 14px; color: #5F5E5A">and</span></sc-if>
+                </sc-for>
+                <sc-if value="{{r.more}}" hint-placeholder-val="{{ false }}">
+                  <details style="font-size: 15px">
+                    <summary style="cursor: pointer; color: #1F6F5C; font-weight: 600; min-height: 36px; display: inline-flex; align-items: center">{{riskyMore}}</summary>
+                    <div style="margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-family: 'JetBrains Mono', monospace; font-size: 13px">{{riskyInline}}</div>
+                  </details>
+                </sc-if>
+                <sc-if value="{{canEdit}}" hint-placeholder-val="{{ true }}">
+                <details>
+                  <summary style="list-style: none; cursor: pointer; font-size: 14px; font-weight: 600; min-height: 36px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: 8px; border: 1px dashed #1F6F5C; color: #1F6F5C">+ and…</summary>
+                  <div role="menu" style="margin-top: 6px; display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 10px; border: 1px solid #8A8883; background: #FFFFFF; min-width: 260px">
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">changes these files…</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">only changes these files…</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">is at most … lines / … files</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">has the label…</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">has tests passing / not passing</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">has a security alert open / none</button>
+                    <button type="button" role="menuitem" style="font: inherit; font-size: 15px; text-align: left; min-height: 40px; padding: 0 10px; border: 0; background: none; color: #1D1D1B">was opened by an agent / a person</button>
+                  </div>
+                </details>
+                </sc-if>
+              </div>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px">
+                <span style="font-size: 15px; color: #5F5E5A">then</span>
+                <select aria-label="{{r.outLabel}}" disabled="{{ro}}" style="{{r.outStyle}}">
+                  <sc-for list="{{r.options}}" as="o" hint-placeholder-count="4"><option selected="{{o.sel}}">{{o.text}}</option></sc-for>
+                </select>
+                <sc-if value="{{r.people}}" hint-placeholder-val="{{ false }}">
+                  <label style="display: flex; align-items: center; gap: 6px; font-size: 15px"><input value="{{r.people}}" inputmode="numeric" aria-label="{{r.peopleLabel}}" disabled="{{ro}}" style="width: 52px; font: inherit; min-height: 40px; padding: 0 8px; border: 1px solid #8A8883; border-radius: 8px"> {{r.peopleWord}}</label>
+                </sc-if>
+                <sc-if value="{{r.tooMany}}" hint-placeholder-val="{{ false }}">
+                  <div role="note" style="flex: 1 1 100%; margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #3D3C39">{{lineTooManyText}}</div>
+                </sc-if>
+                <sc-if value="{{r.same}}" hint-placeholder-val="{{ false }}">
+                  <div role="note" style="flex: 1 1 100%; margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px; color: #3D3C39">This line changes nothing: "Anything else" below gives the same answer. Saving answers to the 3 questions removes it.</div>
+                </sc-if>
+              </div>
+            </li>
+          </sc-for>
+        </ol>
+        <button type="button" disabled="{{ro}}" style="margin-top: 12px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px dashed #1F6F5C; background: #FFFFFF; color: #1F6F5C">+ Add a line</button>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #EFEDE8">
+          <span style="font-size: 15px; font-weight: 600">Anything else:</span>
+          <select aria-label="Anything else: outcome" disabled="{{ro}}" style="{{dflt.outStyle}}">
+            <sc-for list="{{dflt.options}}" as="o" hint-placeholder-count="4"><option selected="{{o.sel}}">{{o.text}}</option></sc-for>
+          </select>
+          <sc-if value="{{dflt.people}}" hint-placeholder-val="{{ false }}">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 15px"><input value="{{dflt.people}}" inputmode="numeric" aria-label="Anything else: how many people" disabled="{{ro}}" style="width: 52px; font: inherit; min-height: 40px; padding: 0 8px; border: 1px solid #8A8883; border-radius: 8px"> {{dflt.peopleWord}}</label>
+          </sc-if>
+        </div>
+      </details>
+
+      <section id="pace" aria-labelledby="paceh" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="paceh" style="margin: 0; font-size: 18px">How work is handed out</h2>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; margin-top: 16px">
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <span id="agents-l" style="font-size: 15px; font-weight: 600">Agents at the same time</span>
+            <div role="group" aria-labelledby="agents-l" style="display: flex; align-items: center; gap: 8px; font-size: 15px">Between
+              <input value="1" inputmode="numeric" aria-label="Fewest agents at the same time" disabled="{{ro}}" style="width: 56px; font: inherit; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px">and
+              <input value="2" inputmode="numeric" aria-label="Most agents at the same time" disabled="{{ro}}" style="width: 56px; font: inherit; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></div>
+            <span style="font-size: 14px; color: #5F5E5A">Fewer get tasks when work waits too long or tests fail on main.</span>
+          </div>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">Aim to merge within
+            <span style="display: flex; align-items: center; gap: 8px; font-weight: 400"><input value="2" inputmode="decimal" disabled="{{ro}}" style="width: 72px; font: inherit; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"> hours</span></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">Tasks are issues with the label
+            <input value="agent-ready" disabled="{{ro}}" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">Take a task back after
+            <span style="display: flex; align-items: center; gap: 8px; font-weight: 400"><input value="120" inputmode="numeric" disabled="{{ro}}" style="width: 72px; font: inherit; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"> minutes without news</span></label>
+        </div>
+        <details style="margin-top: 18px">
+          <summary style="font-size: 15px; font-weight: 600; cursor: pointer">What agents are told with each task</summary>
+          <textarea aria-label="What agents are told with each task" rows="4" disabled="{{ro}}" style="margin-top: 10px; width: 100%; box-sizing: border-box; font: inherit; font-size: 15px; padding: 10px 12px; border: 1px solid #8A8883; border-radius: 8px">Work on {task} in {repo} on a new branch, touching only the files you were given. Open a pull request that says "Fixes {task}". When tests finish, ask Mergepace whether it may be merged, and merge only if it says yes.</textarea>
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; font-size: 14px; color: #5F5E5A">{task} becomes the issue, {repo} the repository. <button type="button" disabled="{{ro}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Back to the default</button></div>
+        </details>
+      </section>
+
+      <section id="reviewers" aria-labelledby="trust" style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+        <h2 id="trust" style="margin: 0; font-size: 18px">Reviewers</h2>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #5F5E5A">"A reviewer agent" is met by any one of these:</p>
+        <ul style="margin: 10px 0 0; padding-left: 20px; font-size: 15px; display: flex; flex-direction: column; gap: 6px">
+          <li>A reviewer agent that never takes tasks here approves through Mergepace.</li>
+          <li>A person with write access approves on GitHub.</li>
+          <li>One of these GitHub accounts approves on GitHub:</li>
+        </ul>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding-left: 20px">
+          <span style="font-size: 15px; color: #5F5E5A">None yet.</span>
+          <label style="display: flex; align-items: center; gap: 8px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">GitHub account to trust</span>
+            <input placeholder="e.g. coderabbitai[bot]" disabled="{{ro}}" style="font: inherit; min-height: 40px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+          <button type="button" disabled="{{ro}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #1F6F5C; background: #FFFFFF; color: #1F6F5C">Add</button>
+        </div>
+      </section>
+
+      <details style="background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 16px 20px">
+        <summary style="font-size: 17px; font-weight: 600; cursor: pointer">More settings</summary>
+        <h3 style="margin: 14px 0 0; font-size: 16px">Which pull requests come from agents</h3>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; margin-top: 10px">
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">Branch starts with
+            <input value="claude/ codex/ copilot/" disabled="{{ro}}" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+          <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">…or opened by the GitHub account
+            <input placeholder="e.g. my-bot" disabled="{{ro}}" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+        </div>
+        <h3 style="margin: 20px 0 0; font-size: 16px">Server defaults</h3>
+        <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">Set by whoever runs this server, in its .mergepace.yml file. They apply to every repository.</p>
+        <dl style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px 16px; margin: 10px 0 0; font-size: 14px">
+          <dt style="color: #5F5E5A">Generated files (not counted)</dt><dd style="margin: 0; font-family: 'JetBrains Mono', monospace">[from .mergepace.yml]</dd>
+          <dt style="color: #5F5E5A">Test runs wait before starting</dt><dd style="margin: 0">[N] seconds</dd>
+          <dt style="color: #5F5E5A">Undo a merge that breaks main</dt><dd style="margin: 0">[on / off]</dd>
+        </dl>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #EFEDE8; font-size: 14px; color: #5F5E5A">
+          <sc-if value="{{ownRules}}" hint-placeholder-val="{{ true }}">
+            <span style="flex: 1 1 300px">This repository has its own rules and settings. Going back to the server's removes them.</span>
+            <button type="button" disabled="{{ro}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Use the server's rules here</button>
+          </sc-if>
+          <sc-if value="{{serverDefault}}" hint-placeholder-val="{{ false }}">
+            <span style="flex: 1 1 300px">This repository uses the server's rules. Saving any change on this page gives it its own.</span>
+          </sc-if>
+        </div>
+      </details>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"readOnly":{"editor":"boolean","default":false,"section":"Example state"},"edit":{"editor":"enum","options":["saved","unsaved","too_many_people","invalid","server_default","redundant","everything","people_saved","custom","older_set","start_again","start_again_looser","just_restored"],"default":"saved","section":"Example state"},"tryIt":{"editor":"enum","options":["list","not_found"],"default":"list","section":"Example state"},"approvers":{"editor":"enum","options":[1,0,2],"default":1,"section":"Example state"},"$preview":{"width":1280,"height":2900}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { a: null, started: false, asking: null }; }
+  renderVals() {
+    const ro = this.props.readOnly ?? false;
+    const edit = this.props.edit ?? 'saved';
+    const risky = ['**/migrations/**', '**/auth/**', '**/payments/**', '**/billing/**', '**/security/**', '.github/**', '**/*.sql', '**/secrets/**', '**/infra/**', '**/terraform/**',
+      '.mergepace.yml', '**/CODEOWNERS', '**/CLAUDE.md', '**/AGENTS.md', '**/GEMINI.md', '**/.claude/**', '**/.cursor/**', '**/.codex/**', '**/.cursorrules', '**/.windsurfrules',
+      '**/.github/copilot-instructions.md', '.circleci/**', '**/.gitlab-ci.yml', '.gitlab/**', '**/Jenkinsfile', '.buildkite/**', '**/azure-pipelines.yml', '**/bitbucket-pipelines.yml', '.travis.yml', '.drone.yml',
+      '.woodpecker/**', '**/.clinerules', '**/.roo/**', '**/.aider*', '**/.continue/**', '**/.amazonq/**', '**/.junie/**', '**/.clinerules/**', '**/.windsurf/**', '**/AGENT.md',
+      '**/.kiro/**', '**/.gemini/**', '**/CONVENTIONS.md', '**/go.mod', '**/go.sum', '**/package.json', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '**/bun.lock*',
+      '**/Cargo.toml', '**/Cargo.lock', '**/pyproject.toml', '**/requirements*.txt', '**/poetry.lock', '**/uv.lock', '**/Pipfile*', '**/Gemfile*', '**/pom.xml', '**/build.gradle*',
+      '**/settings.gradle*', '**/gradle/**', '**/*.csproj', '**/packages.lock.json', '**/composer.json', '**/composer.lock', '**/mix.exs', '**/mix.lock', '**/go.work*', '**/flake.nix',
+      '**/flake.lock', '**/Package.swift', '**/Package.resolved', '**/Podfile*', '**/pubspec.*', '**/deno.*', '**/.gitmodules', '**/.npmrc', '**/.yarnrc*', '**/.cargo/config*',
+      '**/nuget.config', '**/pip.conf', '**/.devcontainer/**', '**/.devcontainer.json', '**/.vscode/tasks.json', '**/.pre-commit-config.yaml', '**/.husky/**', '**/Makefile', '**/docs/conf.py', '**/Dockerfile*',
+      '**/docker-compose*.yml', '**/compose*.yml', '**/helm/**', '**/charts/**', '**/k8s/**', '**/kubernetes/**', '**/.env*', '**/docs/**/*.py', '**/docs/**/*.js', '**/docs/**/*.mjs',
+      '**/docs/**/*.cjs', '**/docs/**/*.ts', '**/docs/**/*.mts', '**/docs/**/*.cts', '**/docs/**/*.jsx', '**/docs/**/*.tsx', '**/docs/**/*.vue', '**/docs/**/*.svelte', '**/docs/**/*.astro', '**/docs/**/*.mdx',
+      '**/docs/**/*.html', '**/docs/**/*.htm', '**/docs/**/*.sh', '**/docs/**/*.rb', '**/docs/**/*.php', '**/docs/**/*.wasm', '**/docs/**/_config.yml', '**/docs/**/.*', '**/docs/**/.*/**', '**/docs/**/mkdocs.yml'];
+    const riskyDefault = risky.join('\n');
+
+    // Answers per example state. "saved" is this repository after "Start again" and Save (see the README's example).
+    const base = { q1: 'docs', q2: 'reviewer', q2n: '1', q3: 'reviewer', q3n: '1', risky: riskyDefault };
+    const per = {
+      server_default: { q3: 'people' },
+      everything: { q1: 'everything', q3: 'people' },
+      people_saved: { q1: 'nothing', q2: 'people', q3: 'people' }
+    };
+    const saved = Object.assign({}, base, per[edit] || {});
+    const draft = {
+      unsaved: { q1: 'small' },
+      too_many_people: { q3: 'people', q3n: '2' },
+      invalid: { q2: 'people', q2n: '0', risky: '' }
+    };
+    const example = ro ? saved : Object.assign({}, saved, draft[edit] || {});
+    const a = this.state.a || example;
+    const customKind = { custom: 'repo', start_again: 'repo', older_set: 'older', start_again_looser: 'label' }[edit];
+    const custom = !!customKind && !this.state.started;
+    const changed = !ro && (this.state.a !== null || this.state.started || !!draft[edit]);
+    const asking = this.state.asking ?? (edit === 'start_again' || edit === 'start_again_looser');
+
+    // Checks before saving (the README's "Errors").
+    const numOk = (v) => /^\d+$/.test(String(v).trim()) && +v >= 1 && +v <= 10;
+    const pats = String(a.risky).split(/[\s,]+/).filter(Boolean);
+    const long = pats.find((p) => p.length > 200);
+    const bad = pats.find((p) => (p.split('[').length !== p.split(']').length) || /\\$/.test(p)); // stands in for path.Match's ErrBadPattern
+    const riskyErr = pats.length === 0 ? 'Add at least one file pattern, or choose "Back to the default list".'
+      : pats.length > 150 ? 'Keep to 150 patterns or fewer (this list has ' + pats.length + '). Remove some, or choose "Back to the default list".'
+      : long ? 'A pattern can be at most 200 characters. Shorten the one starting "' + long.slice(0, 20) + '…".'
+      : bad ? 'This pattern can’t be read: "' + bad + '". Check its [ ] brackets and \\ characters, or remove it.' : '';
+    const q2Bad = !custom && a.q1 !== 'everything' && a.q2 === 'people' && !numOk(a.q2n);
+    const q3Bad = !custom && a.q3 === 'people' && !numOk(a.q3n);
+    const problems = [q2Bad, q3Bad, !!riskyErr && !custom].filter(Boolean).length;
+
+    const sel = (b, bg, fg) => 'font: inherit; font-size: 15px; font-weight: 600; min-height: 40px; padding: 0 10px; border: 1px solid ' + b + '; border-radius: 8px; background: ' + bg + '; color: ' + fg;
+    const red = sel('#B3261E', '#FCEBEA', '#8C1D18'), amber = sel('#8A5A00', '#FDF3E1', '#8A5A00'), green = sel('#1F6F5C', '#E6F2EE', '#1F6F5C');
+    const box = (on) => 'display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: 10px; cursor: pointer; background: ' + (on ? '#E6F2EE' : '#FFFFFF') + '; border: ' + (on ? '2px solid #1F6F5C' : '1px solid #8A8883');
+    const pill = (on) => 'font: inherit; font-size: 14px; font-weight: ' + (on ? 600 : 400) + '; min-height: 40px; padding: 0 14px; border-radius: 99px; border: 1px solid ' + (on ? '#1F6F5C' : '#8A8883') + '; background: ' + (on ? '#E6F2EE' : '#FFFFFF') + '; color: ' + (on ? '#1F6F5C' : '#1D1D1B');
+    const field = (bad, w) => 'width: ' + w + '; font: inherit; min-height: 44px; padding: 0 10px; border-radius: 8px; border: ' + (bad ? '2px solid #B3261E' : '1px solid #8A8883');
+    const word = (n) => +n === 1 ? 'person' : 'people';
+
+    // Outcomes: agent merges, a reviewer agent, people (n), nobody.
+    const O = (kind, n) => ({ kind, n: n || 0 });
+    const people = (v) => O('people', numOk(v) ? +v : 1);
+    const q2o = a.q1 === 'everything' ? O('agent') : a.q2 === 'people' ? people(a.q2n) : O('reviewer');
+    const q3o = a.q3 === 'people' ? people(a.q3n) : O('reviewer');
+    const outs = ['Agent merges it', 'A reviewer agent approves first', 'People approve', 'Nobody merges it'];
+    const idx = { agent: 0, reviewer: 1, people: 2, never: 3 };
+    const styleOf = (o) => o.kind === 'agent' ? green : o.kind === 'reviewer' ? amber : red;
+    const outText = (o) => o.kind === 'agent' ? 'Agent merges it' : o.kind === 'reviewer' ? 'A reviewer agent approves first' : o.kind === 'people' ? (o.n === 1 ? '1 person approves' : o.n + ' people approve') : 'Nobody merges it';
+    const outShort = (o) => o.kind === 'agent' ? 'the agent merges it' : o.kind === 'reviewer' ? 'a reviewer agent approves first' : o.kind === 'people' ? (o.n === 1 ? '1 person approves' : o.n + ' people approve') : 'nobody merges it';
+    const C = (...t) => t.map((x, i) => ({ text: x, and: i < t.length - 1, editLabel: 'Change condition: ' + x, removeLabel: 'Remove condition: ' + x }));
+
+    // The lines, in the README's order.
+    const fitsRisky = (p) => p.risky, fitsAlert = (p) => p.alert, fitsTests = (p) => p.ci !== 'pass';
+    const fitsDocs = (p) => p.docs && p.lines <= 300, fitsSmall = (p) => p.lines <= 300 && p.files <= 15;
+    const T = { name: 'Tests not passing', conds: C('has tests not passing'), o: O('never'), fit: fitsTests, by: 'Tests not passing' };
+    const R = (o) => ({ name: 'Risky files', conds: C('changes migrations, sign-in, payments, test settings'), more: true, o, fit: fitsRisky, by: 'Risky files' });
+    const A = (o) => ({ name: 'Security alert open', conds: C('has a security alert open'), o, fit: fitsAlert, by: 'Security alert open' });
+    const D = (o) => ({ name: 'Docs', conds: C('only changes docs/** or **/*.md', 'is at most 300 lines'), o, fit: fitsDocs, by: 'Only docs' });
+    const S = (o) => ({ name: 'Small change', conds: C('is at most 300 lines', 'changes at most 15 files'), o, fit: fitsSmall, by: 'Small changes' });
+    const gen = () => [T, R(q3o), A(q3o)].concat(a.q1 === 'docs' ? [D(O('agent'))] : a.q1 === 'small' ? [S(O('agent'))] : []);
+
+    let lines, dflt = q2o, dfltBy = a.q1 === 'everything' ? 'Everything' : 'Everything else';
+    if (custom && customKind === 'repo') {
+      // This repository's lines before the three questions: tests come third, and line 5 changes nothing.
+      lines = [R(O('reviewer')), A(O('reviewer')), T, D(O('agent')), Object.assign(S(O('reviewer')), { same: true })];
+      dflt = O('reviewer');
+    } else if (custom && customKind === 'label') {
+      // Someone added a "do-not-merge" label line: removing it would loosen, so the confirmation says so.
+      lines = [T, R(O('reviewer')), A(O('reviewer')),
+        { name: 'Do not merge', conds: C('has the label do-not-merge'), o: O('never'), fit: (p) => p.dnm }, D(O('agent'))];
+      dflt = O('reviewer');
+    } else if (custom) {
+      // The ready-made set "Agents merge small, safe changes" as it was before 2026-10-31.
+      lines = [R(O('people', 2)), A(O('people', 1)), T,
+        { name: 'Small docs or tests', conds: C('only changes docs, .md or test files', 'is at most 300 lines'), o: O('agent'), fit: fitsDocs },
+        S(O('reviewer'))];
+      dflt = O('people', 1);
+    } else if (edit === 'redundant' && !changed) {
+      // Read back with a line that changes nothing: the questions ignore it and say so under Advanced.
+      lines = gen().concat([Object.assign(S(O('reviewer')), { same: true, by: dfltBy })]);
+    } else {
+      lines = gen();
+    }
+    if (custom) { lines.forEach((l, i) => { l.by = 'Line ' + (i + 1) + ' (' + l.name + ')'; }); dfltBy = 'Anything else'; }
+    const n = lines.length;
+    const tIdx = lines.findIndex((l) => l.name === 'Tests not passing' && l.o.kind === 'never');
+
+    const prs = [
+      { title: '#19 Fair queue for tasks', lines: 140, files: 6, ci: 'pass' },
+      { title: '#30 Docs: 180 days of history', lines: 60, files: 2, docs: true, ci: 'pass', dnm: true }, // labelled do-not-merge
+      { title: '#31 Limit API calls', lines: 210, files: 7, risky: true, ci: 'pass', reviewed: true },
+      { title: '#35 Retry webhooks that failed', lines: 90, files: 3, ci: 'fail' },
+      { title: '#36 Move sign-in to its own page', lines: 120, files: 4, risky: true, ci: 'running', reviewed: true }
+    ];
+    // Who is needed once tests pass: the same lines, with tests counted as passing.
+    const after = (p) => { const q = Object.assign({}, p, { ci: 'pass' }); const h = lines.find((l) => l.fit(q)); return h ? h.o : dflt; };
+    const why = { fail: 'they failed', running: 'still running', none: 'none have run yet; see Setup' };
+    const prsOut = prs.map((p) => {
+      const hit = lines.find((l) => l.fit(p));
+      const o = hit ? hit.o : dflt;
+      const color = o.kind === 'agent' ? '#1F6F5C' : o.kind === 'reviewer' ? '#8A5A00' : '#8C1D18';
+      const status = o.kind === 'agent' ? 'Ready to merge.' : o.kind === 'reviewer' ? (p.reviewed ? 'Ready to merge: the reviewer agent approved.' : 'Waiting for: the reviewer’s approval.')
+        : o.kind === 'people' ? 'Waiting for: ' + o.n + ' ' + word(o.n) + ' (0 so far).'
+        : hit && hit.name === 'Tests not passing' ? 'Waiting for: tests to pass (' + why[p.ci] + '). Then ' + outShort(after(p)) + '.' : 'These rules don’t allow merging it.';
+      return { title: p.title, by: hit ? hit.by : dfltBy, out: outText(o), color, status };
+    });
+
+    const setA = (patch) => () => this.setState({ a: Object.assign({}, a, patch) });
+    const raw = (k) => (e) => this.setState({ a: Object.assign({}, a, { [k]: e && e.target ? e.target.value : '' }) }); // kept as typed, checked above
+    const same = (x) => x.q1 === a.q1 && x.q3 === a.q3 && (x.q3 !== 'people' || String(x.q3n) === String(a.q3n)) && (a.q1 === 'everything' || (x.q2 === a.q2 && (x.q2 !== 'people' || String(x.q2n) === String(a.q2n))));
+    const presets = [
+      ['Only people merge', { q1: 'nothing', q2: 'people', q2n: '1', q3: 'people', q3n: '1' }],
+      ['Agents merge small, safe changes', { q1: 'small', q2: 'reviewer', q2n: a.q2n, q3: 'people', q3n: '1' }],
+      ['Agents merge when tests pass', { q1: 'everything', q2: a.q2, q2n: a.q2n, q3: 'people', q3n: '1' }]
+    ].map(([label, x]) => { const on = same(x); return { label, check: on ? '✓ ' : '', on: String(on), style: pill(on), pick: setA(x) }; });
+
+    // Amended 2026-11-01: the warning uses the real count of people who can approve besides whoever opens agents' pull requests (0 for a solo owner).
+    const approvers = this.props.approvers ?? 1;
+    const tooMany = (k) => approvers === 0
+      ? 'Nobody but you can approve pull requests here: agents open them under your account. "' + a[k] + (+a[k] === 1 ? ' person' : ' people') + '" can never be met. Choose "A reviewer agent", or add a reviewer account (Agents).'
+      : 'Only ' + approvers + (approvers === 1 ? ' person' : ' people') + ' can approve pull requests here besides whoever opened them, so ' + a[k] + ' people can never approve. Choose ' + approvers + ', or choose "A reviewer agent" (a reviewer account counts for that).';
+    const whoOpts = (q) => [
+      { k: 'reviewer', name: 'A reviewer agent', hint: 'An agent that didn’t write it approves first. A person or a reviewer account also counts. See Reviewers below.' },
+      { k: 'people', name: 'People', hint: 'People who can approve pull requests in this repository.' }
+    ].map((o) => ({ name: o.name, hint: o.hint, checked: a[q] === o.k, box: box(a[q] === o.k), pick: setA({ [q]: o.k }) }));
+
+    const savedTexts = {
+      just_restored: 'Restored the version from Oct 30: question 3 was "2 people", now "A reviewer agent".',
+      server_default: 'This repository uses the server’s rules. Nobody has saved rules for it yet.'
+    };
+    const startChanges = customKind === 'label' ? [
+      'Filled in from your lines: "Only docs", "A reviewer agent", "A reviewer agent".',
+      'Looser: line 4 "Do not merge" (has the label do-not-merge: nobody merges it) goes; those pull requests can now get: the agent merges it.'
+    ] : customKind === 'older' ? [
+      'Filled in from your lines: "Nothing", "1 person", "2 people".',
+      'Nothing gets looser.',
+      'Removed: line 4 "Small docs or tests" (only docs, .md or test files, at most 300 lines: the agent merges it). Those pull requests are decided by the questions instead.',
+      'Removed: line 5 "Small change" (at most 300 lines and 15 files: a reviewer agent approves first). Those pull requests are decided by the questions instead.',
+      'Moved: "Tests not passing" goes to the top, so failing tests block every pull request.',
+      'Stricter: "Security alert open" was 1 person, now 2 people (the same as risky files).'
+    ] : [
+      'Filled in from your lines: "Only docs", "A reviewer agent", "A reviewer agent".',
+      'Nothing gets looser.',
+      'Removed: line 5 "Small change" (at most 300 lines and 15 files: a reviewer agent approves first). It changed nothing: "Anything else" gives the same.',
+      'Moved: "Tests not passing" goes to the top, so failing tests block every pull request.'
+    ];
+
+    return {
+      ro, canEdit: !ro, canStart: !ro,
+      restoreLabel: edit === 'just_restored' ? 'Undo the restore' : 'Restore the previous version',
+      canRestore: edit !== 'server_default',
+      savedText: savedTexts[edit] || 'Saved 1 min ago by octo-owner.',
+      unsaved: changed, savedLine: !ro && !changed,
+      barText: problems ? 'You have changes that aren’t saved, and ' + (problems === 1 ? '1 answer needs' : problems + ' answers need') + ' fixing first (marked below). Save takes you to the first one.'
+        : 'You have changes that aren’t saved. They apply only after you save. If you leave this page, Mergepace asks first.',
+      discard: () => this.setState({ a: null, started: false, asking: null }),
+      showQuestions: !custom, custom, confirmStart: !ro && custom && asking,
+      askStart: () => this.setState({ asking: true }),
+      useStart: () => this.setState({ started: true, asking: false }),
+      keepMine: () => this.setState({ asking: false }),
+      customIntro: customKind === 'older' ? 'These are the older "Agents merge small, safe changes" rules, from before the three questions. In short:' : 'These rules don’t fit the three questions. In short:',
+      summary: custom ? lines.map((l) => ({ text: l.name + ': ' + outShort(l.o) + '.' })).concat([{ text: 'Anything else: ' + outShort(dflt) + '.' }]) : [],
+      testsWarn: custom && tIdx !== 0,
+      testsWarnText: tIdx < 0 ? 'Failing tests don’t block pull requests in your rules: no line says "Tests not passing: nobody merges it".'
+        : 'Failing tests don’t block every pull request in your rules: line 1 (' + lines[0].name + ') comes before "Tests not passing".',
+      startChanges: startChanges.map((text) => ({ text })),
+      presets,
+      q1: [
+        ['nothing', 'Nothing', 'Every pull request is approved first (question 2).'],
+        ['docs', 'Only docs', 'Changes only to docs/ and .md files, up to 300 lines.'],
+        ['small', 'Small changes', 'Up to 300 lines and 15 files.'],
+        ['everything', 'Everything', 'Any change, except risky files or open security alerts (question 3).']
+      ].map(([k, name, hint]) => ({ name, hint, checked: a.q1 === k, box: box(a.q1 === k), pick: setA({ q1: k }) })),
+      q2Asked: a.q1 !== 'everything', q2Skipped: a.q1 === 'everything',
+      q2Desc: q2Bad ? 'q2-err' : null, q3Desc: q3Bad ? 'q3-err' : null, filesDesc: riskyErr ? 'files-err files-help' : 'files-help',
+      q2: whoOpts('q2'), q2People: a.q2 === 'people', q2n: String(a.q2n), q2Word: word(a.q2n), setQ2n: raw('q2n'), q2Bad, q2Style: field(q2Bad, '56px'),
+      lineTooManyText: approvers === 0 ? 'Nobody but you can approve pull requests here (agents open them under your account), so this line can never be met. Choose "A reviewer agent approves first", or add a reviewer account.' : 'Only ' + approvers + (approvers === 1 ? ' person' : ' people') + ' can approve pull requests here besides whoever opened them, so this line can never be met. Lower the number, or choose "A reviewer agent approves first".',
+      q2TooMany: !q2Bad && a.q1 !== 'everything' && a.q2 === 'people' && +a.q2n > approvers, q2TooManyText: tooMany('q2n'),
+      q3: whoOpts('q3'), q3People: a.q3 === 'people', q3n: String(a.q3n), q3Word: word(a.q3n), setQ3n: raw('q3n'), q3Bad, q3Style: field(q3Bad, '56px'),
+      q3TooMany: !q3Bad && a.q3 === 'people' && +a.q3n > approvers, q3TooManyText: tooMany('q3n'),
+      riskyList: a.risky, setRisky: raw('risky'), resetRisky: setA({ risky: riskyDefault }),
+      riskyBad: !!riskyErr, riskyErr, filesOpen: !!riskyErr,
+      riskyStyle: 'width: 100%; box-sizing: border-box; font-family: \'JetBrains Mono\', monospace; font-size: 13px; padding: 10px 12px; border-radius: 8px; border: ' + (riskyErr ? '2px solid #B3261E' : '1px solid #8A8883'),
+      riskyMore: 'and ' + (risky.length - 4) + ' more', riskyInline: risky.join(' '),
+      tryNumber: (this.props.tryIt ?? 'list') === 'not_found' ? '212' : '', tryMissing: (this.props.tryIt ?? 'list') === 'not_found',
+      prs: prsOut,
+      serverDefault: edit === 'server_default', ownRules: edit !== 'server_default',
+      advOpen: custom,
+      advTitle: custom ? 'Advanced: your ' + n + ' lines' : 'Advanced: the ' + n + ' lines behind your answers',
+      rules: lines.map((r, i) => ({
+        n: i + 1, name: r.name, conds: r.conds, more: !!r.more, same: !!r.same,
+        options: outs.map((o, j) => ({ text: o, sel: j === idx[r.o.kind] })), outStyle: styleOf(r.o),
+        people: r.o.kind === 'people' ? String(r.o.n) : '', peopleWord: word(r.o.n), tooMany: r.o.kind === 'people' && r.o.n > approvers,
+        peopleLabel: 'Line ' + (i + 1) + ': how many people',
+        upOff: ro || i === 0, downOff: ro || i === n - 1,
+        nameLabel: 'Line ' + (i + 1) + ' name', upLabel: 'Move line ' + (i + 1) + ' up', downLabel: 'Move line ' + (i + 1) + ' down', delLabel: 'Remove line ' + (i + 1), outLabel: 'Line ' + (i + 1) + ': outcome' })),
+      dflt: { options: outs.map((o, j) => ({ text: o, sel: j === idx[dflt.kind] })), outStyle: styleOf(dflt), people: dflt.kind === 'people' ? String(dflt.n) : '', peopleWord: word(dflt.n) }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+{{/* The fields of any integration, from its Spec (integrationFields in
+integrations.go): its options, its scope ("Can reach") and its secrets. A
+screen puts it inside its own form and adds this file to its page's
+templates. Field names: option:<key>, scope:<key>, secret:<key>. A secret
+is never shown again: only when and by whom it was set. */}}
+{{define "integration-fields"}}
+<fieldset class="integration-fields">
+  <legend>{{.Title}}</legend>
+  {{range .Options}}{{template "integration-field" .}}{{end}}
+  {{with .Scope}}
+  <fieldset>
+    <legend>Can reach</legend>
+    {{range .}}{{template "integration-field" .}}{{end}}
+  </fieldset>
+  {{end}}
+  {{range .Secrets}}
+  <div class="field">
+    {{if .Made}}
+    <p><strong>{{.Label}}</strong>: {{.Status}}.{{if .Set}} Mergepace made it and showed it once.{{else}} Mergepace makes it when you save.{{end}}</p>
+    {{else}}
+    <label for="{{$.ID}}-secret-{{.Key}}">{{.Label}}</label>
+    <input type="password" id="{{$.ID}}-secret-{{.Key}}" name="secret:{{.Key}}" autocomplete="off" spellcheck="false"{{if .Set}} placeholder="Paste a new one to replace it"{{end}} aria-describedby="{{$.ID}}-secret-{{.Key}}-status">
+    <p class="hint" id="{{$.ID}}-secret-{{.Key}}-status">{{.Status}}.{{with .Help}} {{.}}{{end}}</p>
+    {{end}}
+  </div>
+  {{end}}
+  {{with .DocsURL}}<p class="hint"><a href="{{.}}">How to set up {{$.Title}} ↗</a></p>{{end}}
+</fieldset>
+{{end}}
+
+{{define "integration-field"}}
+<div class="field">
+  <label for="{{.ID}}">{{.Label}}</label>
+  {{if .Choices}}
+  <select id="{{.ID}}" name="{{.Name}}"{{with .Help}} aria-describedby="{{$.ID}}-help"{{end}}>
+    {{range .Choices}}<option{{if eq . $.Value}} selected{{end}}>{{.}}</option>{{end}}
+  </select>
+  {{else if .Multi}}
+  <textarea id="{{.ID}}" name="{{.Name}}" rows="3"{{with .Help}} aria-describedby="{{$.ID}}-help"{{end}}>{{.Value}}</textarea>
+  {{else}}
+  <input type="{{.Type}}" id="{{.ID}}" name="{{.Name}}" value="{{.Value}}"{{with .Help}} aria-describedby="{{$.ID}}-help"{{end}}>
+  {{end}}
+  {{with .Help}}<p class="hint" id="{{$.ID}}-help">{{.}}</p>{{end}}
+</div>
+{{end}}

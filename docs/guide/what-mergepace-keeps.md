@@ -1,0 +1,185 @@
+# What Mergepace keeps
+
+Mergepace keeps only what it needs to hand out work, decide merges and show
+you what happened. This page lists each kind of data, why, and for how long.
+The times are the ones Mergepace uses today; a server's owner can't make them
+longer from a setting.
+
+Mergepace never keeps your code. It reads pull requests, checks and reviews
+from your code host as it needs them.
+
+## What happened
+
+| What | Why | How long |
+|---|---|---|
+| Events: a pull request opened or merged, a check passed or failed, an agent started or stopped, with pull request numbers and the logins or agent names involved | Today, the report, and "Undo this merge" | 400 days by default, set by `retention.raw_days` (90 to 730; see the [settings file](reference/settings-file.md)). Changes and actions (merges, settings changed, pauses, agents accepted, access keys, launchers, task list changes) are kept at least 400 days even when `retention.raw_days` is lower |
+| Webhook delivery marks (only that a delivery was already handled) | So a redelivered event isn't counted twice | 7 days |
+| Fingerprints of handled webhook deliveries that changed something (a SHA-256 only, not the delivery) | So the same delivery sent again changes nothing | 4 days |
+| Agent starts: who started which run, and how it ended | Pace, "Agents seen" and stuck work | 400 days by default, set by `retention.raw_days` (90 to 730; see the [settings file](reference/settings-file.md)) |
+| Statistics: the daily numbers, numbers per agent, reviews made on the code host per account, which files change often, what blocked merges | The Stats and Report pages | 90 days (runs of agents: 30 days after they end) |
+| GitHub's answers, as they came (the text of pull requests, issues and files Mergepace read), with their version marks | So Mergepace asks GitHub only for what changed, and stays within its limits | 24 hours unused. With the GitHub App, also deleted when the organization's data is deleted. On a server that signs in with a token, they aren't kept by organization, so they go only after 24 hours unused |
+| Reviewer approvals Mergepace recorded | The merge rules that need a reviewer | 30 days |
+| Follow-ups: each item listed under "Follow-ups (not blocking)" in an agent's pull request description, or in a review verdict comment from someone who can write to the repository (its text as written, up to 300 characters, and the file and line it names) | So small follow-ups can be filed as issues without searching comments. The text is kept as data and never followed as instructions | Until it's filed or skipped, then 90 days. At most 1,000 waiting per repository: past that, the oldest are set aside and counted, and deleted 90 days later |
+| Green CI statuses a merge decision left out, only because the account that posted them made commits in the pull request (or is an agent's account), with the status name, that account, the pull request and since when (names and logins only) | The Setup row that offers `ci.trusted_statuses`, so a restart still knows what was seen | Until a later read trusts the status or no longer leaves it out. At most 50 per repository: the oldest go first. Deleted with the organization's data |
+| Merge trains (Mergepace's own, when the code host has no merge queue): the train's number, branch, base and tested commits, and each pull request with its exact head | Landing or ending a train after a restart or on another server copy, without building it again | Until the train ends (one running at a time per repository). The newest 50 ended trains are kept, for their numbers. Deleted with the organization's data |
+| Pull requests a merge train left out: the number, its exact head, the check that failed when it was tested alone (or a conflict), and Mergepace's reason | So the builder that fixes it still starts after a restart | 7 days. At most the newest 200 per repository. Deleted with the organization's data |
+
+## Usage
+
+| What | Why | How long |
+|---|---|---|
+| Usage reports: token counts, and cost and plan use when an agent sends them (never prompts, code or task text) | The usage numbers and limits | 400 days |
+| Budget buckets | Keeping to a usage budget | 8 days |
+| Where a renamed or moved repository is now: the organization it was in, by its code host and ID (one entry per repository ever renamed or moved) | Keeping its usage when the organization it left has its data deleted | Until that organization's data is deleted |
+
+## People and settings
+
+| What | Why | How long |
+|---|---|---|
+| Notifications for a person | The bell and alerts | 30 days, and the newest 500 for each person |
+| Pull requests a person follows | Telling them when it changes | 7 days, if still open |
+| Deploy fact, per repository: the newest commit on main, whether it's deployed, and the environment's name and address | The "main isn't deployed" alert | Replaced on every read, and deleted when the organization's data is deleted |
+| Earlier versions of a setting, at each level | "What changed" and putting a setting back | The last 20 for each setting |
+| Who changed a setting, and when | The audit list | 400 days, or until the organization's data is deleted (its own entries at the organization included) |
+| The last data read for a repository's pages, one copy per page (today: Today's cards; nothing about who looked) | So after an update, or on another server, the first visit shows the last data at once ("Updated 3 minutes ago · updating") instead of waiting for the code host | Replaced by every newer read, and deleted 30 days after the last one |
+| When each person last opened a repository's Today page (their account on the code host and the time, nothing else) | "Since you were last here" on Today | 90 days after their last visit to that repository |
+| Integration connections for a repository (task sources, notifiers): their options and scope, and their secrets | Working with other tools | Until the connection is removed or the organization's data is deleted. Secrets are always stored sealed (on the hosted app, with a key of the organization's own): never shown again, logged or sent back. Removed with the account that added the connection |
+| Mergepace's own task list: each task's ref, title, address, files, "Done when" and priority, and who or what last changed it | Handing out work for teams that don't track it in GitHub issues. The text is kept as data and never followed as instructions | Open tasks until they're done or removed; done tasks 90 days |
+| Decisions for a repository: who recorded each one, its issue, its text (up to 1,000 characters), and who struck it out and when | Decisions for a repository's agents, and the record of what was replaced | Until struck. A struck decision is kept 400 days after it was struck. At most 5,000 per repository: struck ones go first, then the oldest. All are deleted when the organization's data is deleted |
+| Changes to a repository's own task list in the current minute (only a count) | Keeping to the most changes a minute | One count per repository, started again each minute |
+| Tasks you allowed to start although their files line was missing or reached agent rules, CI or the settings file: the task, and the login of the person who allowed it | So an allowed task stays allowed | Until the task's files line changes, the oldest past 1,000 for a repository, or the organization's data is deleted |
+| Roles given at an organization or a project, to a person or a group of the organization's sign-in provider, and who gave each one and when | Showing who can see and change what at that level | Until the role is removed or replaced. At most 200 per level |
+| Review rounds of a task (each "changes asked" that Mergepace acts on), and the **Hand it out again** marks with the login of who pressed it | Setting a task aside after too many review rounds, until a person hands it out again | Rounds: at most 5,000 per repository, the oldest removed first. Marks: at most 1,000 per repository, the oldest removed first |
+| Files a person kept for a task with **Use these** on Today (for a task with no Paths line) | Handing the task out with those files | Until the task gets a Paths line, which wins: at most 500 per repository |
+| A deleted project | "Undo the delete" | 30 days, then it is removed |
+
+## Sign-in and access
+
+| What | Why | How long |
+|---|---|---|
+| Your sign-in on this server | Showing you your repositories | Until 2 hours without use, at most 12 hours (8 hours when GitHub's token ends first) |
+| The connector's sign-in (refresh) and what you allowed | So an agent app stays connected | 30 days for a refresh, 30 days for what you allowed |
+| Your account: its ID, your GitHub user ID and login, where you're signed in (browser and system, agent app name) | The **Account** page: **Sign out** on another browser's row ends only that one, **Disconnect** on an agent app's row ends only that app's sign-in, and **Sign out everywhere** (under **More**) ends them all | Until you delete your account |
+| Your sign-in methods: for each, the sign-in it is (GitHub, or your organization's own), the stable ID that sign-in gives you (never an email), the name it shows and when it was linked. At most 10 | Finding your account when you sign in, and **Sign-in methods** on the **Account** page | Until it's unlinked, or you delete your account |
+| Each link, unlink and move of a sign-in method: what it was, the name it showed, when, and when its notice was shown | Telling you on your next sign-in, so a link you didn't make doesn't go unnoticed | 400 days, at most the newest 100 per account, or until you delete your account |
+| Invite links: the role and the organization or project they're for, who made each one and when, and the account that accepted it (never the link itself, only a fingerprint of it) | Giving the role to whoever opens the link | A link works for 7 days. Once it's used, withdrawn or expired, it's removed the next time a link is made there after 30 days, and when the organization's data is deleted |
+| Access keys for agents and workers | Letting a program call Mergepace | 90 days, or until cancelled |
+| Task webhook secrets (the signing secret of each repository's task webhook) | Checking the signature of each task the webhook sends | Until it's rotated or the organization's data is deleted. Always stored sealed (on the hosted app, with a key of the organization's own): never shown again or logged, and deleted with the organization's data |
+| Launcher secrets (for example a webhook's signing secret) | Starting agents | Until the launcher is deleted. Those set at an organization or its projects are deleted at once when the App is uninstalled from the organization, and those set at a project when the project is deleted. Always stored sealed (on the hosted app, with a key of the organization's own): never shown again, logged or sent back |
+
+### Delete your account
+
+Signed in with GitHub, open the account menu (your initial, top right) and
+choose **Account**, then open **Delete my account** under **More**. Mergepace lists what goes
+and asks you to type your GitHub login before the last button works. It needs
+a sign-in less than 10 minutes old in this browser: with an older one, the
+button takes you to sign in first. Then:
+
+- the agent connections you added (how your agents start) and their secrets go first (the secrets are
+  deleted, never handed over to anyone). Mergepace finds them by your GitHub
+  account, so changing your login doesn't hide them and whoever takes your old
+  login can't delete them. Connections added before Mergepace kept the account
+  are found by your login, only while GitHub says it's still yours. Any others
+  under your login are named on the confirmation when they're in repositories
+  you can open (the rest are only counted): if they're yours, remove them on
+  the repository's Team page first (the confirmation links to it). A repository in an organization that requires single sign-on
+  counts as one you can't open until you authorize your sign-in for that
+  organization on GitHub; then reload the page to see its connections named. When Mergepace can't check which repositories you can open, it
+  names none: reload the page to check again. Ones added under a login you had before can't be
+  found: remove them on each repository's Team page first too;
+- the integration connections you added go with their secrets (deleted, never
+  handed over). They're found by the account that added them, so a changed
+  login doesn't hide them;
+- the access keys you made, including the ones your connections use, are
+  cancelled: agents using them are refused from their next call, on every
+  server copy, and the tasks they and your own connector sessions held are
+  given back at once, so other agents can take those files (the page after
+  deleting says how many);
+- your sign-ins go: on this server, in the agent apps you connected and on
+  the computers where you signed in from the command line (`mergepace login`;
+  within a minute everywhere);
+- a CI connection you asked Mergepace to add, if it isn't added yet, isn't added;
+- your notifications and the pull requests you follow go;
+- invite links you made that are still open are withdrawn, so nobody can
+  accept them any more (whoever opens one is told it was withdrawn); invite
+  links you accepted no longer name your account (they stay used, so they
+  can't be accepted again), and those you made show "a deleted account" as
+  who made them;
+- the audit list says "a deleted account" wherever it named you: who did
+  something, who was given a role, and who made an invite link;
+- references you added (documents the rules for agents point to) stay, with
+  what Mergepace read of them, but no longer record that you added them.
+
+History keeps what happened (who paused, saved settings, accepted an agent,
+said CI is fixed, added a connection or an integration…), with "a deleted account" in place of your
+login, so who did what still adds up. If your server runs more than one copy,
+the recent history the other copies hold in memory can show your login until it
+ages out (newer events push it out, or the copy restarts). Reviews you left on
+the code host are the code host's: they stay there under your account there.
+Statistics keep your code host account name (the per-account pull request and daily rows, and reviews made on the code host) until they age out after 90 days.
+Your login stays only where the merge rules compare it to tell a reviewer from
+the builder: in agent names that start with it (like `octo/builder-1`, also in
+the list of agents a repository accepted), in tasks held and approvals, and in
+the tasks held by agents that used your keys. It also stays on the agent runs
+that signed in through your connector, because Mergepace compares it there to notice when a
+login passes to someone else. Approvals made with your cancelled keys count
+only as the merge rules say for cancelled keys. You're signed out, and signing
+in again later starts a new account. Deleting needs the server's database; on a
+server without one, nothing about you is kept once you sign out and your keys
+expire.
+
+Signed in only with your company, **Delete my account** asks you to type the
+name your account shows, and needs a company sign-in less than 10 minutes
+old. Your sign-ins and your sign-in methods go, and the roles given to your
+account are removed (each organization's audit list keeps that they were,
+naming your account only by its number). Such an account has no keys,
+approvals or connections: those need a GitHub sign-in. An account that has a
+GitHub sign-in method is deleted signed in with GitHub.
+
+### Deleting everything
+
+When the GitHub App is uninstalled from every repository of an account or
+organization, Mergepace keeps that account's settings, projects, launchers,
+access keys, claims, usage, stats, follow-ups, own task list, improvement proposals and history for 30 days, in case you add
+the App back. Install it again within those 30 days and everything is as you
+left it, except launcher secrets set at the organization and its projects:
+those are deleted as soon as the App is uninstalled, and the launchers come
+back paused. Set each one's secret again, then resume it.
+
+After 30 days, Mergepace deletes all of it. Nothing on GitHub changes.
+
+If an owner is renamed on GitHub, Mergepace keeps the owner's account ID when
+the repository is added back under the new name, but only for 7 days after the
+repository left the App. After that, the add-back starts fresh.
+
+To delete it at once, press **Delete this organization's data** at the bottom
+of any repository's **Stop using Mergepace** page. It asks first and can't be
+undone. It also deletes the copies of the organization's pull requests, issues and files that Mergepace kept to save GitHub calls (kept up to 24 hours unused, see "GitHub's answers" in the table above). On the hosted app, the organization's own key for its secrets goes
+first, so none of its secrets can be opened again; then each repository's
+integration connections and their secrets. The roles given at the organization and its projects go too, and so do their invite links, open, used or withdrawn, and the audit list of who changed what at the organization. The organization's own settings stay. A repository that moves to another organization while its data is being deleted keeps its settings, launchers, connections and its history (claims, usage, stats and events); only the rest of the organization's data goes. A repository that moved to another organization before you pressed the button keeps its history under its old names too, unless another repository now uses that name (then that name's history goes with the organization's, as the two can't be told apart). Moves from before late November 2026 aren't covered: Mergepace didn't note old names then. The button appears only when Mergepace has recorded this repository
+for your account: it has saved settings for the repository, or your account
+deleted this data before. If it doesn't appear, the page says why. If
+Mergepace can't confirm your account owns the data, remove the Mergepace app
+from your account instead, and Mergepace deletes the data 30 days later. On a
+server without the GitHub App (one that signs in with a token), whoever runs
+the server can press **Remove** for the organization at the bottom of the
+**Stop using Mergepace** page, or on the `/admin` page; ask them if you don't. The uninstall steps
+are in [How to uninstall the GitHub App](how-to/uninstall.md).
+
+To delete an organization you made in Mergepace with everything in it, its
+owners press **More: delete this organization** at the bottom of the
+organization's **Rules** tab. It lists what goes and asks you to type the
+organization's name. You need to own every code account linked to it on
+GitHub, since each one's data is deleted as described above; otherwise
+nothing is deleted, and the page says so. The organization, its own
+settings with their history, its audit list, its links to code accounts
+and its old addresses go at once; its repositories' data is deleted in the
+background. Nothing on GitHub changes. See [Set rules for an
+organization](how-to/set-rules-for-an-organization.md#delete-the-organization).
+
+## Settings you keep in your own repository
+
+`.mergepace.yml` and the labels and comments Mergepace writes (only when you
+turn that on) live on your code host, not here. [Stop using
+Mergepace](how-to/stop-using.md) lists what to remove there, and
+[Uninstall](how-to/uninstall.md) says what happens when you remove the app.

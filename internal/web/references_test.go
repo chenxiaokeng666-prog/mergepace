@@ -1,0 +1,647 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/agentrules"
+	"github.com/mergepace/mergepace/internal/agentrules/sources"
+	"github.com/mergepace/mergepace/internal/agenttoken"
+	"github.com/mergepace/mergepace/internal/codehost/githubhost/githubtest"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/settings"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// refsDB is the saved references, in memory, by level: the server's, an
+// organization's or a project's by where they are saved (store.RefAt), and
+// the repository's. saved records SaveReferences.
+type refsDB struct {
+	LauncherStore
+	mu     sync.Mutex
+	server []store.StoredReference
+	repo   []store.StoredReference
+	at     map[string][]store.StoredReference
+	saved  []refsSaved
+	// accept makes AcceptReference move the pin; accepted are the levels
+	// it moved one for.
+	accept   bool
+	accepted []levels.Ref
+}
+
+// refsSaved is one SaveReferences call.
+type refsSaved struct {
+	level, at string
+	refs      []agentrules.Reference
+}
+
+func (f *refsDB) References(_ context.Context, level, at string) ([]store.StoredReference, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch level {
+	case store.RefLevelServer:
+		return append([]store.StoredReference(nil), f.server...), nil
+	case store.RefLevelOrganization, store.RefLevelProject:
+		return append([]store.StoredReference(nil), f.at[level+" "+at]...), nil
+	}
+	return append([]store.StoredReference(nil), f.repo...), nil
+}
+
+func (f *refsDB) SaveReferences(_ context.Context, level, at string, refs []agentrules.Reference, _ time.Time) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saved = append(f.saved, refsSaved{level, at, refs})
+	return true, nil
+}
+
+func (f *refsDB) savedRefs() []refsSaved {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]refsSaved(nil), f.saved...)
+}
+
+func (f *refsDB) ReferencesHeld(context.Context, string, string) (int64, string, error) {
+	return 0, "acme", nil
+}
+
+// AcceptReference moves nothing unless accept is set; it records the level
+// each move's audit would go in.
+func (f *refsDB) AcceptReference(_ context.Context, id int64, pin string, _ store.Who, level levels.Ref) (store.StoredReference, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.accept {
+		return store.StoredReference{}, false, nil
+	}
+	f.accepted = append(f.accepted, level)
+	return store.StoredReference{ID: id, Pinned: agentrules.Pinned{Pin: pin}}, true, nil
+}
+
+var (
+	refHandbook = agentrules.Reference{Source: "web", Address: "https://docs.example.com/handbook", Title: "Handbook"}
+	refGuide    = agentrules.Reference{Source: "git", Address: "acme/handbook:docs", Title: "Guides"}
+)
+
+// refsApp is a connector app (octo with perm on acme/app) whose
+// repository lists the handbook (a public page) and the guides (a private
+// repository folder), both pinned.
+func refsApp(t *testing.T, perm string) (*Server, *refsDB) {
+	t.Helper()
+	_, app := connectorApp(t, perm)
+	if _, _, err := app.Settings.Update("acme/app", func(st *settings.Settings) {
+		st.AgentReferences = []agentrules.Reference{refHandbook, refGuide}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	db := &refsDB{repo: []store.StoredReference{
+		{ID: 7, Level: store.RefLevelRepository, Repo: "acme/app", Org: "acme", Reference: refHandbook,
+			Pinned: agentrules.Pinned{Pin: "aaa111", PinnedText: "# Handbook\n\nShip small.", State: agentrules.StatePinned}},
+		{ID: 8, Level: store.RefLevelRepository, Repo: "acme/app", Org: "acme", Reference: refGuide,
+			Pinned: agentrules.Pinned{Pin: "bbb222", PinnedText: "## docs/a.md\n\nFirst guide.\n\n## docs/b.md\n\nSecond guide.", State: agentrules.StatePinned}},
+	}}
+	app.Launch.Store = db
+	return app, db
+}
+
+func refIDs(refs []referenceOut) []int64 {
+	var out []int64
+	for _, r := range refs {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+func sameIDs(a []int64, b ...int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	refOrgPage   = agentrules.Reference{Source: "web", Address: "https://docs.example.com/org", Title: "Org handbook"}
+	refOrgGuides = agentrules.Reference{Source: "git", Address: "acme/handbook:design", Title: "Design notes"}
+	refProject   = agentrules.Reference{Source: "git", Address: "acme/mobile:docs/arch.md", Title: "Mobile architecture"}
+)
+
+// orgRefsApp is rulesLevelsApp (acme/app in project Mobile app of acme,
+// owner ID 5) with perm for octo, whose organization lists a public page
+// and a private repository folder and whose project lists a repository
+// file, all three pinned; acme/app is private, owned by acme (5), unless a
+// test says otherwise.
+func orgRefsApp(t *testing.T, perm string) (*Server, *fakeLevels, *refsDB) {
+	t.Helper()
+	app, fl, _ := rulesLevelsApp(t, perm)
+	fl.set(&fl.org, levelsOrg, levels.References, levels.Entry{Value: []agentrules.Reference{refOrgPage, refOrgGuides}})
+	fl.set(&fl.project, levelsProject, levels.References, levels.Entry{Value: []agentrules.Reference{refProject}})
+	app.LevelsChanged()
+	orgAt, projectAt := store.RefAt("acme", levelsOrg.ID), store.RefAt("acme", levelsProject.ID)
+	pinned := func(id int64, level, at string, r agentrules.Reference, pin string) store.StoredReference {
+		return store.StoredReference{ID: id, Level: level, Repo: at, Org: "acme", Reference: r,
+			Pinned: agentrules.Pinned{Pin: pin, PinnedText: r.Title + " text.", State: agentrules.StatePinned}}
+	}
+	db := &refsDB{at: map[string][]store.StoredReference{
+		store.RefLevelOrganization + " " + orgAt: {pinned(20, store.RefLevelOrganization, orgAt, refOrgPage, "o1"), pinned(21, store.RefLevelOrganization, orgAt, refOrgGuides, "o2")},
+		store.RefLevelProject + " " + projectAt:  {pinned(30, store.RefLevelProject, projectAt, refProject, "p1")},
+	}}
+	app.Launch.Store = db
+	app.keepRepoFacts("acme/app", true, 5)
+	return app, fl, db
+}
+
+// An organization's and a project's references are in force for their
+// repositories, after the server's and before the repository's own, each
+// with where it comes from, and served to agents with write there; their
+// pins join rules_version. On a public repository only the public page is
+// listed; once the repository belongs to another organization, even with
+// no transfer event, nothing of acme's is listed or served.
+func TestOrgAndProjectReferencesServed(t *testing.T) {
+	t.Parallel()
+	app, _, _ := orgRefsApp(t, "write")
+	ctx := connectorCtx("octo", 1)
+
+	rp := app.rulesFor(ctx, "acme/app")
+	if !sameIDs(refIDs(rp.References), 20, 21, 30) {
+		t.Fatalf("references %v, want the organization's then the project's", refIDs(rp.References))
+	}
+	if f := rp.References[0].From; f.Level != agentrules.LevelOrganization || f.Name != "acme" || f.ID != levelsOrg.ID {
+		t.Errorf("organization's from %+v", f)
+	}
+	if f := rp.References[2].From; f.Level != agentrules.LevelProject || f.Name != "Mobile app" {
+		t.Errorf("project's from %+v", f)
+	}
+	if rp.RulesVersion == agentrules.Version(rp.Rules, nil) {
+		t.Error("rules_version doesn't cover the organization's and project's pins")
+	}
+	got, err := app.serveReference(ctx, "acme/app", 30, "", "builder-1", true)
+	if err != nil || got.Text != "Mobile architecture text." || got.Note != referenceNote || got.From.Level != agentrules.LevelProject {
+		t.Fatalf("get_reference of the project's: %+v, %v", got, err)
+	}
+
+	app.keepRepoFacts("acme/app", false, 5)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 20) {
+		t.Errorf("public repository: %v, want only the organization's public page", refIDs(refs))
+	}
+	if _, err := app.serveReference(ctx, "acme/app", 21, "", "", true); err == nil {
+		t.Error("a private reference was served for a public repository")
+	}
+
+	app.keepRepoFacts("acme/app", true, 6)
+	if refs := app.rulesFor(ctx, "acme/app").References; len(refs) != 0 {
+		t.Errorf("moved to another organization: %v listed, want none of acme's", refIDs(refs))
+	}
+	if _, err := app.serveReference(ctx, "acme/app", 20, "", "", true); err == nil {
+		t.Error("served after the repository moved to another organization")
+	}
+}
+
+// A caller without write gets none of the organization's or project's
+// references, in answers or from get_reference; a read-level answer on a
+// public repository carries none and its rules_version hashes only what
+// it got.
+func TestOrgReferencesNotForReaders(t *testing.T) {
+	t.Parallel()
+	app, _, _ := orgRefsApp(t, "read")
+	ctx := connectorCtx("octo", 1)
+	if rp := app.rulesFor(ctx, "acme/app"); len(rp.References) != 0 {
+		t.Fatalf("a reader got %v", refIDs(rp.References))
+	}
+	var re *refError
+	if _, err := app.serveReference(ctx, "acme/app", 20, "", "", true); !errors.As(err, &re) || re.code != http.StatusForbidden {
+		t.Fatalf("a reader's get_reference: %v", err)
+	}
+	app.keepRepoFacts("acme/app", false, 5)
+	rp := app.rulesFor(ctx, "acme/app")
+	if len(rp.References) != 0 || rp.RulesVersion != agentrules.Version(rp.Rules, nil) {
+		t.Fatalf("public repository's read-level answer: %v, version %s", refIDs(rp.References), rp.RulesVersion)
+	}
+}
+
+// Answers that carry rules list the references a writer may read, with
+// no text, and their pins join rules_version. A private one is listed only
+// while the repository is private.
+func TestRulesListReferencesForWriters(t *testing.T) {
+	t.Parallel()
+	app, db := refsApp(t, "write")
+	ctx := connectorCtx("octo", 1)
+
+	rp := app.rulesFor(ctx, "acme/app")
+	if !sameIDs(refIDs(rp.References), 7) {
+		t.Fatalf("public repository: references %v, want only the public page", refIDs(rp.References))
+	}
+	got := rp.References[0]
+	if got.Title != "Handbook" || got.Ref != "web:https://docs.example.com/handbook" || got.Pin != "aaa111" ||
+		got.From.Level != agentrules.LevelRepository || got.From.Label == "" {
+		t.Fatalf("listed as %+v", got)
+	}
+	if b, _ := json.Marshal(rp); strings.Contains(string(b), "Ship small") {
+		t.Fatalf("an answer carries a reference's text: %s", b)
+	}
+	if rp.RulesVersion == agentrules.Version(rp.Rules, nil) {
+		t.Fatal("rules_version doesn't cover the pins")
+	}
+
+	app.keepVisibility("acme/app", true)
+	private := app.rulesFor(ctx, "acme/app")
+	if !sameIDs(refIDs(private.References), 7, 8) {
+		t.Fatalf("private repository: references %v, want both", refIDs(private.References))
+	}
+	if private.RulesVersion == rp.RulesVersion {
+		t.Fatal("rules_version didn't change with the references listed")
+	}
+
+	// Not read yet: nothing to serve, so not listed.
+	db.mu.Lock()
+	db.repo[0].Pin, db.repo[0].PinnedText = "", ""
+	db.mu.Unlock()
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 8) {
+		t.Fatalf("unread reference listed: %v", refIDs(refs))
+	}
+}
+
+// A reference its last read stopped (its repository moved to another
+// organization, or its owner couldn't be told) isn't listed, served or
+// counted in rules_version, even on a private repository of its own
+// organization; the Rules screen shows why, with nothing under Show
+// changes. A repository file public at its read still isn't sent to a
+// public repository: only its owner is checked on every read.
+func TestStoppedReferenceNotServed(t *testing.T) {
+	t.Parallel()
+	app, db := refsApp(t, "write")
+	ctx := connectorCtx("octo", 1)
+	app.keepVisibility("acme/app", true)
+	before := app.rulesFor(ctx, "acme/app")
+	if !sameIDs(refIDs(before.References), 7, 8) {
+		t.Fatalf("before: references %v, want both", refIDs(before.References))
+	}
+	why := "Can't send git:acme/handbook:docs: it moved to another organization. Copy the document into a repository of acme, then point this reference there."
+	db.mu.Lock()
+	db.repo[1].State, db.repo[1].Problem = agentrules.StateStopped, why
+	stopped := db.repo[1]
+	db.mu.Unlock()
+	after := app.rulesFor(ctx, "acme/app")
+	if !sameIDs(refIDs(after.References), 7) {
+		t.Fatalf("stopped: references %v, want only the page", refIDs(after.References))
+	}
+	if after.RulesVersion == before.RulesVersion {
+		t.Error("rules_version didn't change when a reference stopped")
+	}
+	var re *refError
+	if _, err := app.serveReference(ctx, "acme/app", 8, "", "", true); !errors.As(err, &re) || re.code != http.StatusNotFound {
+		t.Fatalf("stopped reference served: %v", err)
+	}
+	rows := refRows([]agentrules.Reference{refGuide}, []store.StoredReference{stopped}, stopped.ID)
+	if len(rows) != 1 || rows[0].Problem != why || rows[0].Held || rows[0].ShowChanges {
+		t.Fatalf("Rules screen row: %+v; want why, and nothing to show changes of", rows)
+	}
+
+	// Read again and public at that read: still never sent to a public
+	// repository.
+	db.mu.Lock()
+	db.repo[1].State, db.repo[1].Problem = agentrules.StatePinned, ""
+	db.repo[1].Target = store.ReferenceTarget{Host: app.GitHub.Host(), RepoID: "42", OwnerID: "7", Public: true}
+	db.mu.Unlock()
+	app.keepVisibility("acme/app", false)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 7) {
+		t.Fatalf("public repository: references %v, want only the page", refIDs(refs))
+	}
+}
+
+// A reader (no write) gets no references in answers and can't read one; a
+// key for one repository can't read another's.
+func TestReferencesRefusedWithoutWrite(t *testing.T) {
+	t.Parallel()
+	app, _ := refsApp(t, "read")
+	ctx := connectorCtx("octo", 1)
+	if refs := app.rulesFor(ctx, "acme/app").References; refs != nil {
+		t.Fatalf("a reader's answer lists references: %v", refs)
+	}
+	_, err := app.serveReference(ctx, "acme/app", 7, "", "", true)
+	var re *refError
+	if !errors.As(err, &re) || re.code != http.StatusForbidden || !strings.Contains(err.Error(), "write access") {
+		t.Fatalf("a reader read a reference: %v", err)
+	}
+	if _, err := app.mcpGetReference(ctx, json.RawMessage(`{"repo":"acme/app","id":7}`)); err == nil {
+		t.Fatal("get_reference served a reader")
+	}
+
+	// A key for other/x: refused for acme/app, as its maker's write there
+	// doesn't count.
+	key := context.WithValue(context.WithValue(context.Background(), scopeKey{}, "other/x"),
+		keyClaimsKey{}, agenttoken.Claims{Repo: "other/x", By: "octo", ID: 1})
+	if _, err := app.serveReference(key, "acme/app", 7, "", "", true); !errors.As(err, &re) || re.code != http.StatusForbidden {
+		t.Fatalf("another repository's key read a reference: %v", err)
+	}
+	if refs := app.rulesFor(key, "acme/app").References; refs != nil {
+		t.Fatalf("another repository's key got references listed: %v", refs)
+	}
+}
+
+// The server-wide access key (MERGEPACE_API_TOKEN) is refused, over the API
+// too, and gets none listed; an access key for the repository reads it, and
+// one for another repository is refused before anything is read.
+func TestReferencesThroughTheAPI(t *testing.T) {
+	t.Parallel()
+	app, _ := refsApp(t, "write")
+	app.APIToken = "shared-secret"
+	srv := httptest.NewServer(app.Handler())
+	t.Cleanup(srv.Close)
+
+	code, body := call(t, "GET", srv.URL+"/api/v1/references/7?repo=acme/app", "shared-secret", "")
+	if code != http.StatusForbidden || !strings.Contains(body, "MERGEPACE_API_TOKEN") {
+		t.Fatalf("server-wide key: %d %s", code, body)
+	}
+	if refs := app.rulesFor(context.Background(), "acme/app").References; refs != nil {
+		t.Fatalf("no caller: references listed %v", refs)
+	}
+
+	tok, _, _ := listed(t, app)(app.Tokens.MakeBy("acme/app", "octo", 1, time.Now()))
+	code, body = call(t, "GET", srv.URL+"/api/v1/references/7?repo=acme/app&agent=b1", tok, "")
+	if code != http.StatusOK {
+		t.Fatalf("own key: %d %s", code, body)
+	}
+	var out referenceAnswer
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != "# Handbook\n\nShip small." || out.Note != referenceNote || out.Pin != "aaa111" {
+		t.Fatalf("answer %+v", out)
+	}
+	if code, body := call(t, "GET", srv.URL+"/api/v1/references/7?repo=other/x", tok, ""); code != http.StatusForbidden || !strings.Contains(body, "works only on") {
+		t.Fatalf("another repository: %d %s", code, body)
+	}
+	if code, _ := call(t, "GET", srv.URL+"/api/v1/references/7?repo=acme/app", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("no key: %d, want 401", code)
+	}
+}
+
+// A private reference isn't served for a public repository, nor for one
+// whose visibility can't be read (it counts as public); a kept answer
+// older than 5 minutes is read again.
+func TestPrivateReferenceNotServedForPublicRepo(t *testing.T) {
+	t.Parallel()
+	app, _ := refsApp(t, "write")
+	ctx := connectorCtx("octo", 1)
+	var re *refError
+	if _, err := app.serveReference(ctx, "acme/app", 8, "", "", true); !errors.As(err, &re) || re.code != http.StatusNotFound {
+		t.Fatalf("private reference for a public repository: %v", err)
+	}
+
+	// A kept "private" from 6 minutes ago isn't used: the code host says
+	// public now.
+	q := app.queue()
+	q.mu.Lock()
+	if q.visible == nil {
+		q.visible = map[string]repoVisibility{}
+	}
+	q.visible["acme/app"] = repoVisibility{private: true, at: time.Now().Add(-6 * time.Minute)}
+	q.mu.Unlock()
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 7) {
+		t.Fatalf("a stale answer was used: %v", refIDs(refs))
+	}
+
+	// The code host can't answer: public (fail closed).
+	down := &Server{GitHub: &github.Client{BaseURL: "http://127.0.0.1:1", HTTP: &http.Client{Timeout: time.Minute}}, Now: time.Now}
+	if private, known := down.repoPrivate(context.Background(), "acme/app"); private || known {
+		t.Fatalf("unreadable visibility: private %v, known %v", private, known)
+	}
+}
+
+// One answer carries one document, always with the note: a folder lists
+// its documents and doc picks one; a long document is cut at 200 KB. Each
+// read is recorded once.
+func TestServeReferenceOneDocument(t *testing.T) {
+	t.Parallel()
+	app, db := refsApp(t, "write")
+	app.keepVisibility("acme/app", true)
+	ctx := connectorCtx("octo", 1)
+
+	out, err := app.serveReference(ctx, "acme/app", 8, "", "b1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Note != referenceNote || out.Text != "" || strings.Join(out.Docs, ",") != "docs/a.md,docs/b.md" {
+		t.Fatalf("folder: %+v", out)
+	}
+	out, err = app.serveReference(ctx, "acme/app", 8, "docs/b.md", "b1", true)
+	if err != nil || out.Note != referenceNote || out.Doc != "docs/b.md" || out.Text != "Second guide." || out.Docs != nil {
+		t.Fatalf("doc=docs/b.md: %+v %v", out, err)
+	}
+	var re *refError
+	if _, err := app.serveReference(ctx, "acme/app", 8, "docs/c.md", "", true); !errors.As(err, &re) || re.code != http.StatusNotFound {
+		t.Fatalf("missing document: %v", err)
+	}
+	if _, err := app.serveReference(ctx, "acme/app", 7, "x.md", "", true); !errors.As(err, &re) || re.code != http.StatusUnprocessableEntity {
+		t.Fatalf("doc for one document: %v", err)
+	}
+	if _, err := app.serveReference(ctx, "acme/app", 99, "", "", true); !errors.As(err, &re) || re.code != http.StatusNotFound {
+		t.Fatalf("unknown id: %v", err)
+	}
+
+	db.mu.Lock()
+	db.repo[0].PinnedText = strings.Repeat("x", sources.MaxDocBytes+500)
+	db.mu.Unlock()
+	out, err = app.serveReference(ctx, "acme/app", 7, "", "", true)
+	if err != nil || len(out.Text) > sources.MaxDocBytes+100 || !strings.Contains(out.Text, sources.CutNote) || out.Note != referenceNote {
+		t.Fatalf("long document: %d bytes, %v", len(out.Text), err)
+	}
+
+	// Read twice as b1 above (docs/b.md): counted once (an event written
+	// for the stats), and never among the recent events.
+	for _, e := range app.Events.Recent("acme/app", 100) {
+		if e.Kind == events.ReferenceServed {
+			t.Fatalf("a served read is among the recent events: %+v", e)
+		}
+	}
+	pending, _ := app.Events.Pending()
+	n := 0
+	for _, e := range pending {
+		if e.Kind == events.ReferenceServed && e.Detail == "git:acme/handbook:docs@bbb222 · docs/b.md" {
+			n++
+			if e.Agent != "octo/b1" || e.Holder != "account:1" {
+				t.Fatalf("recorded as %q through %q", e.Agent, e.Holder)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d events for one document's reads, want 1", n)
+	}
+}
+
+// get_reference through the connector answers as serveReference does.
+func TestGetReferenceTool(t *testing.T) {
+	t.Parallel()
+	app, _ := refsApp(t, "write")
+	ctx := connectorCtx("octo", 1)
+	res, err := app.mcpGetReference(ctx, json.RawMessage(`{"repo":"acme/app","id":7}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := res.(referenceAnswer)
+	if out.ID != 7 || out.Text == "" || out.Note != referenceNote {
+		t.Fatalf("get_reference: %+v", res)
+	}
+	if _, err := app.mcpGetReference(ctx, json.RawMessage(`{"repo":"acme/app"}`)); err == nil {
+		t.Fatal("no id: answered")
+	}
+}
+
+// A server-level reference that isn't public (a git one, by the
+// organization its first read saved by ID) reaches only the private
+// repositories of that organization: not another organization's, not a
+// public one of its own. The name in its address never counts: one whose
+// organization was renamed is still sent, and one naming an organization
+// whose old name another took (saved owner ID not acme/app's) isn't. One
+// never read (no saved repository) or read through a connection isn't
+// sent at all, nor is one saved for another code host.
+func TestServerPrivateReferenceOnlyWithinItsOrganization(t *testing.T) {
+	t.Parallel()
+	app, db := refsApp(t, "write")
+	host := app.GitHub.Host()
+	refOther := agentrules.Reference{Source: "git", Address: "other/handbook:rules.md", Title: "Other rules"}
+	refNotion := agentrules.Reference{Source: "notion", Address: "https://www.notion.so/acme/Handbook-0123456789abcdef0123456789abcdef", Title: "Notion"}
+	refRenamed := agentrules.Reference{Source: "git", Address: "acmecorp/rules:x.md", Title: "Rules"}
+	refTaken := agentrules.Reference{Source: "git", Address: "acme/old:x.md", Title: "Old acme"}
+	refUnread := agentrules.Reference{Source: "git", Address: "acme/new:x.md", Title: "New"}
+	refElsewhere := agentrules.Reference{Source: "git", Address: "acme/ghe:x.md", Title: "Elsewhere"}
+	app.Settings.Base.AgentReferences = []agentrules.Reference{refGuide, refOther, refNotion, refRenamed, refTaken, refUnread, refElsewhere}
+	acme := func(owner string) store.ReferenceTarget {
+		return store.ReferenceTarget{Host: host, RepoID: "4" + owner, OwnerID: owner}
+	}
+	pinned := agentrules.Pinned{Pin: "ccc", PinnedText: "text"}
+	db.mu.Lock()
+	db.server = []store.StoredReference{
+		{ID: 3, Level: store.RefLevelServer, Reference: refGuide, Pinned: pinned, Target: acme("7")},
+		{ID: 4, Level: store.RefLevelServer, Reference: refOther, Pinned: pinned, Target: acme("8")},
+		{ID: 5, Level: store.RefLevelServer, Reference: refNotion, Pinned: pinned},
+		{ID: 6, Level: store.RefLevelServer, Reference: refRenamed, Pinned: pinned, Target: acme("7")},
+		{ID: 9, Level: store.RefLevelServer, Reference: refTaken, Pinned: pinned, Target: acme("9")},
+		{ID: 10, Level: store.RefLevelServer, Reference: refUnread, Pinned: pinned},
+		{ID: 11, Level: store.RefLevelServer, Reference: refElsewhere, Pinned: pinned,
+			Target: store.ReferenceTarget{Host: "ghe.example.com", RepoID: "47", OwnerID: "7"}},
+	}
+	db.mu.Unlock()
+	ctx := connectorCtx("octo", 1)
+
+	app.keepRepoFacts("acme/app", true, 7)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 3, 6, 7, 8) {
+		t.Fatalf("private acme repository: references %v, want acme's server references (by owner ID) and the repository's", refIDs(refs))
+	}
+	if _, err := app.serveReference(ctx, "acme/app", 3, "", "", true); err != nil {
+		t.Fatalf("acme's server reference not served to acme/app: %v", err)
+	}
+	var re *refError
+	for _, id := range []int64{4, 5, 9, 10, 11} {
+		if _, err := app.serveReference(ctx, "acme/app", id, "", "", true); !errors.As(err, &re) || re.code != http.StatusNotFound {
+			t.Fatalf("server reference %d served to acme/app: %v", id, err)
+		}
+	}
+
+	// The organization now named acme isn't the one (ID 7) the references
+	// were read from: none of them is sent.
+	app.keepRepoFacts("acme/app", true, 9)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 9, 7, 8) {
+		t.Fatalf("acme now owner 9: references %v, want only owner 9's and the repository's", refIDs(refs))
+	}
+
+	// A kept answer with no owner, and no way to read one: none is sent.
+	app.keepVisibility("acme/app", true)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 7, 8) {
+		t.Fatalf("owner unknown: references %v, want only the repository's", refIDs(refs))
+	}
+
+	// A public repository of acme gets none of them.
+	app.keepRepoFacts("acme/app", false, 7)
+	if refs := app.rulesFor(ctx, "acme/app").References; !sameIDs(refIDs(refs), 7) {
+		t.Fatalf("public acme repository: references %v, want only the public page", refIDs(refs))
+	}
+}
+
+// The served repository's visibility is read by its ID: a repository
+// renamed away, or replaced under the same name, isn't served (it counts
+// as public), nor is one whose ID or visibility can't be read.
+func TestReferenceVisibilityReadByID(t *testing.T) {
+	t.Parallel()
+	var byName atomic.Int64
+	gh := githubtest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repositories/42":
+			io.WriteString(w, `{"id": 42, "full_name": "Acme/App", "private": true}`)
+		case "/repositories/43":
+			io.WriteString(w, `{"id": 43, "full_name": "acme/renamed", "private": true}`)
+		case "/repositories/45":
+			http.Error(w, "boom", http.StatusBadGateway)
+		case "/repositories/44":
+			http.NotFound(w, r)
+		default:
+			byName.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(gh.Close)
+	ids := map[string]string{"acme/app": "42", "acme/old": "43", "acme/gone": "44", "acme/down": "45"}
+	var mu sync.Mutex
+	fetched := map[string]int{}
+	s := &Server{GitHub: &github.Client{BaseURL: gh.URL, HTTP: githubtest.HTTP(gh)}, Now: time.Now,
+		RepoIDs: &github.RepoIDs{Fetch: func(_ context.Context, owner, name string) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			fetched[owner+"/"+name]++
+			if id, ok := ids[owner+"/"+name]; ok {
+				return id, nil
+			}
+			return "", github.ErrNoRepo
+		}}}
+	ctx := context.Background()
+	if private, known := s.repoPrivate(ctx, "acme/app"); !private || !known {
+		t.Fatalf("acme/app: private %v, known %v; want private", private, known)
+	}
+	for _, repo := range []string{"acme/old", "acme/gone", "acme/down", "acme/none"} {
+		if private, known := s.repoPrivate(ctx, repo); private || known {
+			t.Fatalf("%s: private %v, known %v; want unknown (public)", repo, private, known)
+		}
+	}
+	// The ID kept for a name that's another repository's now is read again.
+	s.repoPrivate(ctx, "acme/old")
+	mu.Lock()
+	again := fetched["acme/old"]
+	mu.Unlock()
+	if again != 2 {
+		t.Fatalf("acme/old's ID read %d times, want 2 (forgotten after the rename)", again)
+	}
+	if byName.Load() != 0 {
+		t.Fatalf("visibility read by name %d times", byName.Load())
+	}
+
+	// No way to read IDs: unknown, so private references aren't served.
+	noIDs := &Server{GitHub: s.GitHub, Now: time.Now}
+	if private, known := noIDs.repoPrivate(ctx, "acme/app"); private || known {
+		t.Fatalf("without IDs: private %v, known %v", private, known)
+	}
+}
+
+func TestReferenceDocs(t *testing.T) {
+	t.Parallel()
+	if _, _, ok := referenceDocs("# Title\n\n## Part\n\ntext"); ok {
+		t.Fatal("a document with its own headings read as a folder")
+	}
+	names, bodies, ok := referenceDocs("Read the first 50 of 60 documents in this folder.\n\n## a.md\n\nA\n## b.md\nB\n")
+	if !ok || strings.Join(names, ",") != "a.md,b.md" || strings.Join(bodies, ",") != "A,B" {
+		t.Fatalf("folder: %v %v %v", names, bodies, ok)
+	}
+}

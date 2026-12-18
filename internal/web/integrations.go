@@ -1,0 +1,1140 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/mergepace/mergepace/internal/access"
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/integration"
+	"github.com/mergepace/mergepace/internal/integration/secret"
+	"github.com/mergepace/mergepace/internal/levels"
+	"github.com/mergepace/mergepace/internal/orglimits"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// The integrations API (#346; docs/integrations.md, "Options and
+// credentials"): a repository's admin, signed in on the pages, connects
+// the repository to an integration (a task source, a notifier …) with its
+// options and scope, sets its secrets, tests it and removes it. Every
+// integration is described by its Spec, so nothing here names one.
+//
+// Secrets are sealed with the launchers' Sealer, bound to the connection,
+// and never answered, logged or put in an error or the event log: answers
+// say only when and by whom each was set. A secret Mergepace makes is
+// answered once, when it is made.
+
+// ConnectionStore keeps connections (*store.DB is one, through the
+// launcher store: cmd/mergepace/kinds.go).
+type ConnectionStore interface {
+	LevelConnection(ctx context.Context, level, levelID, integ string) (store.Connection, bool, error)
+	LevelConnections(ctx context.Context, level, levelID string) ([]store.Connection, error)
+	AddConnection(ctx context.Context, c store.Connection) error
+	UpdateConnection(ctx context.Context, c store.Connection) (bool, error)
+	SetConnectionSecret(ctx context.Context, id string, before, sealed []byte, set map[string]store.SecretSet, by string, at time.Time) (bool, error)
+	// DeleteConnection with onlyUnused removes only a connection not in
+	// use, checked with the delete, and gives store.ErrConnectionInUse
+	// when it is there but in use.
+	DeleteConnection(ctx context.Context, level, levelID, integ string, onlyUnused bool) (store.Connection, bool, error)
+}
+
+// ConnectionUseStore keeps what a connection's use needs (#980): its
+// secrets revoked with whether it was in use, secrets set only while it
+// is as in use as decided, calls that worked (so it is in use), and the
+// read and write log. *store.DB is one. Without it (a store that doesn't
+// keep these yet), revoking only removes the secrets, no connection
+// comes into use and nothing is logged; nothing gets looser.
+type ConnectionUseStore interface {
+	SetConnectionSecretWhile(ctx context.Context, id string, before, sealed []byte, set map[string]store.SecretSet, by string, at time.Time, inUse bool, revokedAt *time.Time) (bool, error)
+	RevokeConnectionSecret(ctx context.Context, id string, before []byte, by string, at time.Time) (store.Connection, bool, error)
+	MarkConnectionUsed(ctx context.Context, id, caller string, at time.Time) error
+	AddConnectionUse(ctx context.Context, u store.ConnectionUse) error
+}
+
+var _ ConnectionUseStore = (*store.DB)(nil)
+
+// What the event log records (never a secret or a value).
+const (
+	eventIntegrationAdded         = "integration_added"
+	eventIntegrationChanged       = "integration_changed"
+	eventIntegrationRemoved       = "integration_removed"
+	eventIntegrationSecretSet     = "integration_secret_set"
+	eventIntegrationSecretRemoved = "integration_secret_removed" // "Revoke the secret"
+	eventIntegrationTested        = "integration_tested"
+)
+
+// Messages and limits.
+const (
+	integrationsWebOnly   = "Integrations are changed by an admin of the repository, signed in on Mergepace's pages: access keys, the server-wide access key and the connector can't. Open the repository's Rules tab."
+	integrationsNoDB      = "Integrations are kept in the database. Set DATABASE_URL and restart Mergepace."
+	integrationsNoDBNow   = "The database can't be reached right now, and integrations are kept there. Try again in a minute."
+	integrationsNoKey     = "Integration secrets are sealed with MERGEPACE_TOKEN_KEY. Set it and restart Mergepace."
+	integrationsDeleting  = "This organization's data is being deleted, so no secret can be saved for it now. Save it again once that has finished."
+	integrationsOtherKey  = "Integration secrets can't be saved for this organization now: this server's MERGEPACE_TOKEN_KEY isn't the one its secrets' key was made with. Whoever runs the server: put the previous MERGEPACE_TOKEN_KEY back until the organization keys are re-wrapped with the new one."
+	integrationsNoSign    = "Integrations are added and changed by an admin of the repository, signed in with GitHub. Sign-in with GitHub is off on this server, so here they can only be removed. Whoever runs the server can turn it on."
+	integrationsCantDo    = "Couldn't save the change. Try again in a minute."
+	integrationsMoved     = "It changed meanwhile, maybe in another tab. Reload and try again."
+	integrationsMadeMoved = "Saved the options, but the secrets changed meanwhile, maybe in another tab, so Mergepace made none. Reload and save again."
+	integrationsTooLong   = "The secrets are too long together; Mergepace keeps at most 4 KB of them. Paste shorter ones."
+	// integrationsCantServe is "may serve" naming another repository: a
+	// connection made for a repository serves only that one.
+	integrationsCantServe = "A connection made here can serve only %s. Send \"may_serve\" as [\"%s\"], or [] to serve none."
+	integrationsNoPublic  = "Mergepace can't check on this server whether %s is public, and never serves a public repository, so it can't serve it. Send \"may_serve\" as [] for now; whoever runs the server can turn the check on."
+	integrationsPublicNow = "Couldn't check with GitHub whether %s is public. Try again in a minute."
+	integrationsPublic    = "%s is public, and a connection never serves a public repository: what it reads would be shown to everyone. Send \"may_serve\" as []."
+	integrationBodyMax    = 64 << 10
+	// madeSecretBytes is the size of a secret Mergepace makes, before hex.
+	madeSecretBytes = 32
+	// integrationTestWait bounds a Test call.
+	integrationTestWait = 30 * time.Second
+	// maxTestMessage caps what a Test answers, in characters.
+	maxTestMessage = 300
+)
+
+// integrationRoutes registers the integrations API (called by apiRoutes).
+// The routes are page routes (ui): a signed-in session and a same-origin
+// request, never a key.
+func (s *Server) integrationRoutes(mux *http.ServeMux) {
+	base := "/api/v1/repos/{owner}/{name}/integrations"
+	mux.Handle("GET "+base, s.ui(s.integrationAPI(false, access.Connect, s.listIntegrations)))
+	mux.Handle("PUT "+base+"/{integration}", s.ui(s.integrationAPI(true, access.Connect, s.putIntegration)))
+	mux.Handle("DELETE "+base+"/{integration}", s.ui(s.integrationAPI(false, access.Connect, s.deleteIntegration)))
+	mux.Handle("PUT "+base+"/{integration}/secret", s.ui(s.integrationAPI(true, access.Connect, s.putIntegrationSecret)))
+	// "Revoke the secret": an emergency stop, so it needs no more than
+	// revoking (docs/design/access), also without sign-in.
+	mux.Handle("DELETE "+base+"/{integration}/secret", s.ui(s.integrationAPI(false, access.RevokeSecret, s.deleteIntegrationSecret)))
+	mux.Handle("POST "+base+"/{integration}/test", s.ui(s.integrationAPI(true, access.Connect, s.testIntegration)))
+}
+
+// connectables is the registry of integrations a repository can connect.
+func (s *Server) connectables() *integration.Registry[integration.Connectable] {
+	if s.Connectables != nil {
+		return s.Connectables
+	}
+	return integration.Connectables()
+}
+
+// connectionStore is where connections are kept, or nil without one.
+func (s *Server) connectionStore() ConnectionStore {
+	if s.Connections != nil {
+		return s.Connections
+	}
+	if s.Launch.Store != nil {
+		if c, ok := s.Launch.Store.(ConnectionStore); ok {
+			return c
+		}
+	}
+	return nil
+}
+
+// connectionUses is where connections' use is kept, or nil without it.
+func (s *Server) connectionUses() ConnectionUseStore {
+	if u, ok := s.connectionStore().(ConnectionUseStore); ok {
+		return u
+	}
+	return nil
+}
+
+// integrationCall is one checked call: the repository, its level key, who
+// asks, and the integration named in the path (nil for the list).
+type integrationCall struct {
+	repo, levelID, who string
+	// whoID is the signed-in person's code host account ID (0 without
+	// sign-in), kept on what they add so deleting their account removes it.
+	whoID int64
+	db    ConnectionStore
+	uses  ConnectionUseStore // nil when the store doesn't keep it
+	// role is the person's role on the repository, read fresh from the
+	// code host (access.Owner without sign-in, where the pages refuse
+	// adding and changing and allow removing: integrationAPI).
+	role   access.Role
+	sealer *secret.Sealer
+	conn   integration.Connectable
+	spec   integration.Spec
+}
+
+// integrationAPI checks a call before h: a person on the pages (no key),
+// an admin of the repository asked fresh from the code host, the store,
+// and the integration named. adds marks the calls that add, change or use
+// a connection: refused without sign-in with GitHub, where only removing
+// works (docs/design/access, "Password mode").
+//
+// base is the action every call of the route needs at least; a handler
+// asks for more (access.ChangeConnection) once it knows the connection is
+// in use.
+func (s *Server) integrationAPI(adds bool, base access.Action, h func(http.ResponseWriter, *http.Request, integrationCall)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(integration.WithCaller(r.Context(), "page"))
+		if r.Header.Get("Authorization") != "" {
+			writeErr(w, http.StatusForbidden, integrationsWebOnly)
+			return
+		}
+		repo := r.PathValue("owner") + "/" + r.PathValue("name")
+		if !validRepo(repo) {
+			s.notFound(w, r)
+			return
+		}
+		if s.Auth == nil && adds {
+			writeErr(w, http.StatusForbidden, integrationsNoSign)
+			return
+		}
+		if s.Auth != nil && !s.canSee(r, repo) {
+			s.notFound(w, r)
+			return
+		}
+		role, err := s.integrationRole(r, repo)
+		if err != nil {
+			s.Log.Warn("integrations: access check", "repo", repo, "err", err)
+			writeErr(w, http.StatusServiceUnavailable, accessProblem(err))
+			return
+		}
+		c := integrationCall{repo: repo, db: s.connectionStore(), uses: s.connectionUses(), role: role, sealer: s.Launch.Sealer}
+		if !c.may(w, base) {
+			return
+		}
+		if c.db == nil {
+			writeErr(w, http.StatusServiceUnavailable, integrationsNoDB)
+			return
+		}
+		if c.sealer == nil && r.Method != http.MethodDelete {
+			writeErr(w, http.StatusServiceUnavailable, integrationsNoKey)
+			return
+		}
+		if name := r.PathValue("integration"); name != "" {
+			if !integration.ValidName(name) {
+				writeErr(w, http.StatusNotFound, "There's no integration by that name. "+s.integrationNames())
+				return
+			}
+			conn, ok := s.connectables().Lookup(name)
+			if !ok {
+				writeErr(w, http.StatusNotFound, "There's no integration named "+name+". "+s.integrationNames())
+				return
+			}
+			c.conn, c.spec = conn, conn.Spec()
+		}
+		ref, ok := s.repoRef(r.Context(), repo)
+		if !ok {
+			writeErr(w, http.StatusServiceUnavailable, errRepoIDNow)
+			return
+		}
+		c.levelID = repoLevelID(ref.Name, ref.Host, ref.ID)
+		if s.Auth != nil {
+			if u := s.Auth.Current(r); u != nil {
+				c.who, c.whoID = u.Login, u.ID
+			}
+		}
+		c.who = pagePauseBy(c.who)
+		h(w, r, c)
+	}
+}
+
+// repoLevelID is a repository's level key for its connections: its code
+// host and stable ID (store.RepoKey), or, on a server that reads no IDs,
+// its name in lower case.
+func repoLevelID(repo, host, id string) string {
+	if host != "" && id != "" {
+		return store.RepoKey(host, id)
+	}
+	return strings.ToLower(repo)
+}
+
+// integrationRole is the person's role on repo for the integrations API,
+// read fresh from the code host. Without sign-in it is access.Owner: who
+// may reach the pages may edit (as editAccess), and integrationAPI refuses
+// adding and changing there, so only removing and revoking are left
+// (docs/design/access, "Without sign-in"). Signed out, or without the
+// GitHub App to ask, it is access.None.
+func (s *Server) integrationRole(r *http.Request, repo string) (access.Role, error) {
+	if s.Auth == nil {
+		return access.Owner, nil
+	}
+	u := s.Auth.Current(r)
+	if u == nil || s.App == nil {
+		return access.None, nil
+	}
+	return s.accessCheck().Role(r.Context(), access.Who{Login: u.Login, AccountID: u.ID}, access.Repo(repo), true)
+}
+
+// may is whether the person may do action here, answering 403 with who can
+// when not.
+func (c integrationCall) may(w http.ResponseWriter, action access.Action) bool {
+	if access.Allows(c.role, action) {
+		return true
+	}
+	msg := "Only the admins of " + c.repo + " can change its integrations. Ask one of them."
+	if action == access.ChangeConnection {
+		what := "this integration"
+		if c.spec.Title != "" {
+			what = c.spec.Title
+		}
+		msg = what + " is in use, so only someone with admin access to " + c.repo + " on GitHub can change it or remove it. Ask one of them, or revoke its secret to stop it now."
+	}
+	writeErr(w, http.StatusForbidden, msg)
+	return false
+}
+
+// integrationNames says which integrations this server has.
+func (s *Server) integrationNames() string {
+	names := s.connectables().Names()
+	if len(names) == 0 {
+		return "This server has no integrations to connect yet."
+	}
+	return "This server has: " + strings.Join(names, ", ") + "."
+}
+
+// dbProblem answers a store error: 409 while the organization's data is
+// being deleted, 503 while the database can't be reached, otherwise the plain "couldn't save", logged without values.
+func (s *Server) dbProblem(w http.ResponseWriter, c integrationCall, what string, err error) {
+	if errors.Is(err, secret.ErrOrgDeleting) {
+		// Checked first: it matches ErrNoOrgKey too, but the database is
+		// fine and trying again in a minute doesn't help (#2610).
+		writeErr(w, http.StatusConflict, integrationsDeleting)
+		return
+	}
+	if errors.Is(err, ErrNoDatabase) || errors.Is(err, secret.ErrNoOrgKey) {
+		// No organization key to seal with is the database not answering
+		// too (#983).
+		writeErr(w, http.StatusServiceUnavailable, integrationsNoDBNow)
+		return
+	}
+	if errors.Is(err, secret.ErrOrgKeyOtherServerKey) {
+		// Trying again doesn't help: the operator must act (#983).
+		s.Log.Error("integrations: "+what, "repo", c.repo, "err", err)
+		writeErr(w, http.StatusInternalServerError, integrationsOtherKey)
+		return
+	}
+	s.Log.Warn("integrations: "+what, "repo", c.repo, "err", err)
+	writeErr(w, http.StatusServiceUnavailable, integrationsCantDo)
+}
+
+// integrationEvent records a change in the event log: who, and what in
+// words (keys only, never a value).
+func (s *Server) integrationEvent(c integrationCall, kind, detail string) {
+	if s.Events != nil {
+		s.Events.Add(events.Event{Repo: c.repo, Kind: kind, Agent: c.who, Detail: c.spec.Title + ": " + detail})
+	}
+}
+
+// connectionView is a connection in an answer: never a secret.
+type connectionView struct {
+	Integration string            `json:"integration"`
+	Title       string            `json:"title"`
+	Area        string            `json:"area"`
+	Docs        string            `json:"docs"`
+	Connected   bool              `json:"connected"`
+	Options     map[string]string `json:"options"`
+	Scope       map[string]string `json:"scope"`
+	Audience    string            `json:"audience,omitempty"`
+	// MayServe are the repositories that may receive what it reads.
+	MayServe []string     `json:"may_serve"`
+	Secrets  []secretView `json:"secrets"`
+	AddedBy  string       `json:"added_by,omitempty"`
+	AddedAt  *time.Time   `json:"added_at,omitempty"`
+	// InUse: a call made for it worked, so changing it needs admin access
+	// on the code host; LastUsed and LastUsedBy say when and by what.
+	InUse      bool       `json:"in_use"`
+	LastUsed   *time.Time `json:"last_used,omitempty"`
+	LastUsedBy string     `json:"last_used_by,omitempty"`
+	// RevokedAt and RevokedBy are the last "Revoke the secret".
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	RevokedBy string     `json:"revoked_by,omitempty"`
+	// Made holds the secrets Mergepace just made, shown this once.
+	Made map[string]string `json:"made,omitempty"`
+	// Note says what to do with Made.
+	Note string `json:"note,omitempty"`
+}
+
+// secretView is one secret's state: whether it is set, when and by whom.
+type secretView struct {
+	Key    string     `json:"key"`
+	Label  string     `json:"label"`
+	Help   string     `json:"help,omitempty"`
+	Made   bool       `json:"made_by_mergepace"`
+	Set    bool       `json:"set"`
+	SetAt  *time.Time `json:"set_at,omitempty"`
+	SetBy  string     `json:"set_by,omitempty"`
+	Status string     `json:"status"`
+}
+
+func viewConnection(spec integration.Spec, c *store.Connection) connectionView {
+	v := connectionView{Integration: spec.Name, Title: spec.Title, Area: string(spec.Area), Docs: spec.Docs,
+		Options: map[string]string{}, Scope: map[string]string{}, MayServe: []string{}}
+	if c != nil {
+		v.Connected = true
+		maps.Copy(v.Options, c.Options)
+		maps.Copy(v.Scope, c.Scope)
+		v.MayServe = append(v.MayServe, c.MayServe...)
+		v.Audience, v.AddedBy = c.Audience, c.AddedBy
+		at := c.At
+		v.AddedAt = &at
+		v.InUse, v.LastUsed, v.LastUsedBy = c.InUse(), c.LastUsed, c.LastUsedBy
+		v.RevokedAt, v.RevokedBy = c.RevokedAt, c.RevokedBy
+	}
+	v.Secrets = secretViews(spec, c)
+	return v
+}
+
+func secretViews(spec integration.Spec, c *store.Connection) []secretView {
+	out := make([]secretView, 0, len(spec.Secrets))
+	for _, sec := range spec.Secrets {
+		sv := secretView{Key: sec.Key, Label: sec.Label, Help: sec.Help, Made: sec.Made, Status: "Not set"}
+		if c != nil {
+			if set, ok := c.SecretsSet[sec.Key]; ok && c.SealedSecret != nil {
+				at := set.At
+				sv.Set, sv.SetAt, sv.SetBy = true, &at, set.By
+				sv.Status = "Set at " + at.UTC().Format("15:04 UTC on Jan 2") + " by " + set.By
+			}
+		}
+		out = append(out, sv)
+	}
+	return out
+}
+
+// listIntegrations is GET .../integrations: every integration this server
+// has, connected or not, with its saved options and its secrets' state.
+func (s *Server) listIntegrations(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	saved, err := c.db.LevelConnections(r.Context(), string(levels.Repo), c.levelID)
+	if err != nil {
+		s.dbProblem(w, c, "list", err)
+		return
+	}
+	by := map[string]*store.Connection{}
+	for i := range saved {
+		by[saved[i].Integration] = &saved[i]
+	}
+	out := []connectionView{}
+	for _, conn := range s.connectables().All() {
+		out = append(out, viewConnection(conn.Spec(), by[conn.Name()]))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repo": c.repo, "integrations": out})
+}
+
+// readBody decodes the request's JSON into v, refusing unknown fields; it
+// answers and reports false when it can't.
+func readBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, integrationBodyMax))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "The request is too large. Send less, then try again.")
+			return false
+		}
+		writeErr(w, http.StatusBadRequest, "Send a JSON object with only the fields the docs list (docs/integrations.md).")
+		return false
+	}
+	return true
+}
+
+// putIntegration is PUT .../integrations/{integration}: connect the
+// repository with these options and scope, or change them. Options and
+// scope are checked against the Spec: unknown keys refused, defaults
+// filled. The audience is admins of the repository, the only one there is
+// at this level. Adding makes the secrets Mergepace makes, shown once.
+func (s *Server) putIntegration(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	var body struct {
+		Options  map[string]string `json:"options"`
+		Scope    map[string]string `json:"scope"`
+		Audience string            `json:"audience"`
+		// MayServe: nil keeps what is saved (none for a new one).
+		MayServe *[]string `json:"may_serve"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	options, err := c.spec.CheckOptions(body.Options)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	scope, err := c.spec.CheckScope(body.Scope)
+	if err != nil {
+		writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if body.Audience != "" && body.Audience != store.ConnectionAudienceAdmins {
+		writeErr(w, http.StatusUnprocessableEntity, `Only the admins of `+c.repo+` can use a connection made here: send "audience" as "admins", or leave it out.`)
+		return
+	}
+	ctx := r.Context()
+	now := s.Now().UTC()
+	old, found, err := c.db.LevelConnection(ctx, string(levels.Repo), c.levelID, c.spec.Name)
+	if err != nil {
+		s.dbProblem(w, c, "read", err)
+		return
+	}
+	// Changing a connection in use needs a code host role, and so does
+	// making its secrets again after a revoke (docs/design/access).
+	if found && (old.InUse() || old.RevokedAt != nil) && !c.may(w, access.ChangeConnection) {
+		return
+	}
+	var mayServe []string
+	switch {
+	case body.MayServe != nil:
+		var ok bool
+		if mayServe, ok = s.checkMayServe(w, r, c, *body.MayServe); !ok {
+			return
+		}
+	case found:
+		mayServe = old.MayServe
+	}
+	if found {
+		// The missing secrets are made and sealed before anything is
+		// saved, so a key that can't be read now saves nothing (#2597).
+		pending, ok := s.prepareMissingSecrets(w, r, c, old, now)
+		if !ok {
+			return
+		}
+		before := old.MayServe
+		old.Options, old.Scope, old.Audience, old.Repo, old.MayServe = options, scope, store.ConnectionAudienceAdmins, c.repo, mayServe
+		old.ChangedBy, old.Changed = c.who, now
+		ok, err := c.db.UpdateConnection(ctx, old)
+		if err != nil {
+			s.dbProblem(w, c, "update", err)
+			return
+		}
+		if !ok {
+			writeErr(w, http.StatusConflict, integrationsMoved)
+			return
+		}
+		detail := "options and scope changed"
+		if !slices.Equal(before, old.MayServe) {
+			detail += "; may serve " + servedWords(old.MayServe)
+		}
+		s.integrationEvent(c, eventIntegrationChanged, detail)
+		made, ok := s.storeMissingSecrets(w, r, c, &old, pending, now)
+		if !ok {
+			return
+		}
+		v := viewConnection(c.spec, &old)
+		if len(made) > 0 {
+			v.Made, v.Note = made, madeNote
+		}
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	conn := store.Connection{ID: newConnectionID(), Level: string(levels.Repo), LevelID: c.levelID, Integration: c.spec.Name, Repo: c.repo,
+		Options: options, Scope: scope, Audience: store.ConnectionAudienceAdmins, MayServe: mayServe,
+		AddedBy: c.who, AddedByID: c.whoID, At: now, ChangedBy: c.who, Changed: now}
+	made := map[string]string{}
+	for _, sec := range c.spec.Secrets {
+		if sec.Made {
+			made[sec.Key] = newMadeSecret()
+		}
+	}
+	if len(made) > 0 {
+		var err error
+		if conn.SealedSecret, conn.SecretsSet, err = sealSecrets(ctx, c, conn.ID, made, nil, now); err != nil {
+			s.dbProblem(w, c, "seal", err)
+			return
+		}
+	}
+	switch err := c.db.AddConnection(ctx, conn); {
+	case errors.Is(err, store.ErrConnectionTaken):
+		writeErr(w, http.StatusConflict, integrationsMoved)
+		return
+	case errors.Is(err, store.ErrConnectionsFull):
+		writeErr(w, http.StatusUnprocessableEntity, c.repo+" already has "+strconv.Itoa(store.MaxLevelConnections)+" integrations, the most it can have. Remove one first.")
+		return
+	case err != nil:
+		s.dbProblem(w, c, "add", err)
+		return
+	}
+	s.integrationEvent(c, eventIntegrationAdded, "added; may serve "+servedWords(conn.MayServe))
+	v := viewConnection(c.spec, &conn)
+	if len(made) > 0 {
+		v.Made, v.Note = made, madeNote
+	}
+	writeJSON(w, http.StatusCreated, v)
+}
+
+// servedWords is a "may serve" list in words for the event log.
+func servedWords(repos []string) string {
+	if len(repos) == 0 {
+		return "no repository"
+	}
+	return strings.Join(repos, ", ")
+}
+
+// checkMayServe checks the repositories a connection made for c.repo may
+// serve: none, or c.repo itself, and never while c.repo is public (read
+// fresh from the code host; when that can't be read, it isn't served).
+// It answers and reports false when it can't.
+func (s *Server) checkMayServe(w http.ResponseWriter, r *http.Request, c integrationCall, given []string) ([]string, bool) {
+	if len(given) == 0 {
+		return nil, true
+	}
+	for _, repo := range given {
+		if !strings.EqualFold(strings.TrimSpace(repo), c.repo) {
+			writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf(integrationsCantServe, c.repo, c.repo))
+			return nil, false
+		}
+	}
+	if s.RepoPublic == nil {
+		writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf(integrationsNoPublic, c.repo))
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	public, err := s.RepoPublic(ctx, c.repo)
+	if err != nil {
+		s.Log.Warn("integrations: is the repository public", "repo", c.repo, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, fmt.Sprintf(integrationsPublicNow, c.repo))
+		return nil, false
+	}
+	if public {
+		writeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf(integrationsPublic, c.repo))
+		return nil, false
+	}
+	return []string{c.repo}, true
+}
+
+// missingSecrets are the secrets Mergepace makes that a connection
+// lacks, made and sealed with the ones it keeps, not saved yet.
+type missingSecrets struct {
+	made   map[string]string
+	sealed []byte
+	set    map[string]store.SecretSet
+}
+
+// prepareMissingSecrets makes the secrets Mergepace makes that conn lacks
+// (after they were removed), so saving an integration always leaves them
+// set, as the fields part says, and seals them with the others, which are
+// kept. When the saved ones can't be opened (another key, damaged),
+// nothing is made: the person sets them again first. When their
+// organization's key can't be read now, it answers through dbProblem
+// ("try again in a minute") and false, before anything is saved (#2597).
+// It answers nil when nothing is missing.
+func (s *Server) prepareMissingSecrets(w http.ResponseWriter, r *http.Request, c integrationCall, conn store.Connection, now time.Time) (*missingSecrets, bool) {
+	kept, err := openSecrets(r.Context(), c.sealer, conn)
+	if errors.Is(err, secret.ErrCantOpen) {
+		return nil, true
+	}
+	if err != nil {
+		s.dbProblem(w, c, "open secrets", err)
+		return nil, false
+	}
+	made := map[string]string{}
+	for _, sec := range c.spec.Secrets {
+		if _, set := kept[sec.Key]; sec.Made && !set {
+			made[sec.Key] = newMadeSecret()
+		}
+	}
+	if len(made) == 0 {
+		return nil, true
+	}
+	all := map[string]string{}
+	maps.Copy(all, kept)
+	maps.Copy(all, made)
+	if b, _ := json.Marshal(all); len(b) > secret.MaxSecret {
+		writeErr(w, http.StatusUnprocessableEntity, integrationsTooLong)
+		return nil, false
+	}
+	set := map[string]store.SecretSet{}
+	maps.Copy(set, conn.SecretsSet)
+	sealed, newSet, err := sealSecrets(r.Context(), c, conn.ID, made, kept, now)
+	if err != nil {
+		s.dbProblem(w, c, "seal", err)
+		return nil, false
+	}
+	maps.Copy(set, newSet)
+	return &missingSecrets{made: made, sealed: sealed, set: set}, true
+}
+
+// storeMissingSecrets saves the secrets prepareMissingSecrets made for
+// conn, once its options are saved. It answers the made ones (to show
+// once), or false after writing an error.
+func (s *Server) storeMissingSecrets(w http.ResponseWriter, r *http.Request, c integrationCall, conn *store.Connection, m *missingSecrets, now time.Time) (map[string]string, bool) {
+	if m == nil {
+		return nil, true
+	}
+	ok, err := c.setSecret(r.Context(), *conn, m.sealed, m.set, now)
+	if err != nil {
+		s.dbProblem(w, c, "set secret", err)
+		return nil, false
+	}
+	if !ok {
+		// The options are saved already: say so, so nobody thinks they
+		// were lost.
+		writeErr(w, http.StatusConflict, integrationsMadeMoved)
+		return nil, false
+	}
+	conn.SealedSecret, conn.SecretsSet = m.sealed, m.set
+	s.integrationEvent(c, eventIntegrationSecretSet, strings.Join(slices.Sorted(maps.Keys(m.made)), ", ")+" made")
+	return m.made, true
+}
+
+// setSecret saves sealed and set as conn's secrets, only while they are
+// still conn's (and, with a store that keeps use, while conn is as in use
+// and as revoked as when it was read, so a change decided for a
+// connection not in use isn't applied to one that came into use).
+func (c integrationCall) setSecret(ctx context.Context, conn store.Connection, sealed []byte, set map[string]store.SecretSet, now time.Time) (bool, error) {
+	if c.uses != nil {
+		return c.uses.SetConnectionSecretWhile(ctx, conn.ID, conn.SealedSecret, sealed, set, c.who, now, conn.InUse(), conn.RevokedAt)
+	}
+	return c.db.SetConnectionSecret(ctx, conn.ID, conn.SealedSecret, sealed, set, c.who, now)
+}
+
+// madeNote goes with the secrets Mergepace made.
+const madeNote = "Copy the secrets in \"made\" now: Mergepace won't show them again. To get a new one later, make it again."
+
+// newConnectionID is a new connection's ID: "c-" and 12 random bytes in
+// hex, so it can't be another record's (launchers start with "l-").
+func newConnectionID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return "c-" + hex.EncodeToString(b)
+}
+
+// newMadeSecret is a secret Mergepace makes.
+func newMadeSecret() string {
+	b := make([]byte, madeSecretBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// sealSecrets seals every secret of the connection (kept and fresh) bound
+// to id, with set's entries for those in fresh (now and c's person). On a
+// hosted server they are sealed with the repository's organization's key
+// (#983); when it can't be read, nothing is (secret.ErrNoOrgKey).
+func sealSecrets(ctx context.Context, c integrationCall, id string, fresh, kept map[string]string, now time.Time) ([]byte, map[string]store.SecretSet, error) {
+	all := map[string]string{}
+	maps.Copy(all, kept)
+	maps.Copy(all, fresh)
+	set := map[string]store.SecretSet{}
+	for k := range fresh {
+		set[k] = store.SecretSet{At: now, By: c.who}
+	}
+	b, _ := json.Marshal(all)
+	sealed, err := c.sealer.SealOrg(ctx, orglimits.OrgOf(c.repo), id, string(b))
+	if err != nil {
+		return nil, nil, err
+	}
+	return sealed, set, nil
+}
+
+// openSecrets opens a connection's sealed secrets; none when it has none.
+// It returns secret.ErrCantOpen when they can't be opened, or another
+// error when their organization's key can't be read now.
+func openSecrets(ctx context.Context, sealer *secret.Sealer, c store.Connection) (map[string]string, error) {
+	out := map[string]string{}
+	if c.SealedSecret == nil {
+		return out, nil
+	}
+	plain, err := sealer.OpenContext(ctx, c.ID, c.SealedSecret)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(plain), &out); err != nil {
+		return nil, secret.ErrCantOpen
+	}
+	return out, nil
+}
+
+// connection reads the integration's connection, answering 404 when the
+// repository has none.
+func (s *Server) connection(w http.ResponseWriter, r *http.Request, c integrationCall) (store.Connection, bool) {
+	conn, found, err := c.db.LevelConnection(r.Context(), string(levels.Repo), c.levelID, c.spec.Name)
+	if err != nil {
+		s.dbProblem(w, c, "read", err)
+		return store.Connection{}, false
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, c.repo+" isn't connected to "+c.spec.Title+". Add it first (PUT /api/v1/repos/"+c.repo+"/integrations/"+c.spec.Name+").")
+		return store.Connection{}, false
+	}
+	return conn, true
+}
+
+// putIntegrationSecret is PUT .../integrations/{integration}/secret: set
+// or replace the secrets a person pastes ("secrets"), or have Mergepace
+// make new ones of those it makes ("make"). The others are kept. The
+// answer says when and by whom each is set; the ones made are answered
+// this once.
+func (s *Server) putIntegrationSecret(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	var body struct {
+		Secrets map[string]string `json:"secrets"`
+		Make    []string          `json:"make"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	if len(body.Secrets) == 0 && len(body.Make) == 0 {
+		writeErr(w, http.StatusUnprocessableEntity, `Send the secrets to set in "secrets" (by key), or the ones Mergepace makes in "make".`)
+		return
+	}
+	specs := map[string]integration.SecretSpec{}
+	for _, sec := range c.spec.Secrets {
+		specs[sec.Key] = sec
+	}
+	fresh := map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(body.Secrets)) {
+		sec, ok := specs[k]
+		switch {
+		case !ok:
+			writeErr(w, http.StatusUnprocessableEntity, c.spec.Title+" keeps no secret by that name. "+secretKeys(c.spec))
+			return
+		case sec.Made:
+			writeErr(w, http.StatusUnprocessableEntity, "Mergepace makes "+sec.Label+" itself: send \"make\": [\""+k+"\"] for a new one.")
+			return
+		}
+		v := strings.TrimSpace(body.Secrets[k])
+		if msg := checkSecretValue(v); msg != "" {
+			writeErr(w, http.StatusUnprocessableEntity, sec.Label+": "+msg)
+			return
+		}
+		fresh[k] = v
+	}
+	made := map[string]string{}
+	for _, k := range body.Make {
+		sec, ok := specs[k]
+		if !ok || !sec.Made {
+			writeErr(w, http.StatusUnprocessableEntity, "Mergepace makes only the secrets marked so. "+secretKeys(c.spec))
+			return
+		}
+		made[k] = newMadeSecret()
+		fresh[k] = made[k]
+	}
+	conn, ok := s.connection(w, r, c)
+	if !ok {
+		return
+	}
+	// Only the first secret of a connection never in use and never
+	// revoked is a plain Connect; replacing one that is set, or any
+	// secret after a revoke or once in use, changes the connection
+	// (docs/design/access, "What each source allows").
+	change := conn.InUse() || conn.RevokedAt != nil
+	for k := range fresh {
+		if _, set := conn.SecretsSet[k]; set && conn.SealedSecret != nil {
+			change = true
+		}
+	}
+	if change && !c.may(w, access.ChangeConnection) {
+		return
+	}
+	kept, err := openSecrets(r.Context(), c.sealer, conn)
+	if err != nil && !errors.Is(err, secret.ErrCantOpen) {
+		// The organization's key can't be read now: keeping only the
+		// ones given now would lose the others.
+		s.dbProblem(w, c, "open secrets", err)
+		return
+	}
+	set := map[string]store.SecretSet{}
+	if err != nil {
+		// Saved with another key or damaged: they can't be used anyway,
+		// so only the ones given now are kept.
+		kept = nil
+	} else {
+		maps.Copy(set, conn.SecretsSet)
+	}
+	now := s.Now().UTC()
+	all := map[string]string{}
+	maps.Copy(all, kept)
+	maps.Copy(all, fresh)
+	if b, _ := json.Marshal(all); len(b) > secret.MaxSecret {
+		writeErr(w, http.StatusUnprocessableEntity, integrationsTooLong)
+		return
+	}
+	sealed, newSet, err := sealSecrets(r.Context(), c, conn.ID, fresh, kept, now)
+	if err != nil {
+		s.dbProblem(w, c, "seal", err)
+		return
+	}
+	maps.Copy(set, newSet)
+	ok, err = c.setSecret(r.Context(), conn, sealed, set, now)
+	if err != nil {
+		s.dbProblem(w, c, "set secret", err)
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusConflict, integrationsMoved)
+		return
+	}
+	conn.SealedSecret, conn.SecretsSet = sealed, set
+	s.integrationEvent(c, eventIntegrationSecretSet, strings.Join(slices.Sorted(maps.Keys(fresh)), ", ")+" set")
+	v := viewConnection(c.spec, &conn)
+	if len(made) > 0 {
+		v.Made, v.Note = made, madeNote
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// checkSecretValue says what is wrong with a pasted secret, never
+// repeating it; "" when it can be kept.
+func checkSecretValue(v string) string {
+	switch {
+	case v == "":
+		return "it is empty; paste it again"
+	case len(v) > secret.MaxSecret:
+		return "it is longer than 4 KB; check that you pasted only the secret"
+	case !utf8.ValidString(v) || strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) >= 0:
+		return "it holds a line break, a control or an invisible character; paste only the secret"
+	}
+	return ""
+}
+
+func secretKeys(spec integration.Spec) string {
+	if len(spec.Secrets) == 0 {
+		return spec.Title + " keeps no secrets."
+	}
+	var keys []string
+	for _, sec := range spec.Secrets {
+		k := sec.Key
+		if sec.Made {
+			k += " (made by Mergepace)"
+		}
+		keys = append(keys, k)
+	}
+	return "Its secrets are: " + strings.Join(keys, ", ") + "."
+}
+
+// deleteIntegrationSecret is DELETE .../integrations/{integration}/secret:
+// "Revoke the secret". Every secret of the connection goes at once, so
+// whatever uses it stops; its options stay. It is recorded (when, by
+// whom, and whether it was in use: then a new secret needs admin access
+// on the code host) and shown with the connection. Anyone who may reach
+// the integrations may do it, also without sign-in, so a leaked secret
+// can always be stopped.
+func (s *Server) deleteIntegrationSecret(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	conn, ok := s.connection(w, r, c)
+	if !ok {
+		return
+	}
+	if conn.SealedSecret != nil {
+		now := s.Now().UTC()
+		if c.uses != nil {
+			revoked, ok, err := c.uses.RevokeConnectionSecret(r.Context(), conn.ID, conn.SealedSecret, c.who, now)
+			if err != nil {
+				s.dbProblem(w, c, "revoke secret", err)
+				return
+			}
+			if !ok {
+				writeErr(w, http.StatusConflict, integrationsMoved)
+				return
+			}
+			conn = revoked
+		} else {
+			ok, err := c.db.SetConnectionSecret(r.Context(), conn.ID, conn.SealedSecret, nil, nil, c.who, now)
+			if err != nil {
+				s.dbProblem(w, c, "remove secret", err)
+				return
+			}
+			if !ok {
+				writeErr(w, http.StatusConflict, integrationsMoved)
+				return
+			}
+		}
+		detail := "secrets revoked"
+		if conn.InUse() {
+			detail = "secrets revoked while in use: what used them stops"
+		}
+		s.integrationEvent(c, eventIntegrationSecretRemoved, detail)
+	}
+	conn.SealedSecret, conn.SecretsSet = nil, nil
+	writeJSON(w, http.StatusOK, viewConnection(c.spec, &conn))
+}
+
+// deleteIntegration is DELETE .../integrations/{integration}: remove the
+// connection, its secrets with it.
+//
+// Removing one in use needs admin access on the code host
+// (access.ChangeConnection).
+func (s *Server) deleteIntegration(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	conn, found, err := c.db.LevelConnection(r.Context(), string(levels.Repo), c.levelID, c.spec.Name)
+	if err != nil {
+		s.dbProblem(w, c, "read", err)
+		return
+	}
+	if found && conn.InUse() && !c.may(w, access.ChangeConnection) {
+		return
+	}
+	// Without ChangeConnection the delete itself checks the connection is
+	// still not in use, so one that comes into use after the read above
+	// is never removed (#4223).
+	onlyUnused := !access.Allows(c.role, access.ChangeConnection)
+	_, found, err = c.db.DeleteConnection(r.Context(), string(levels.Repo), c.levelID, c.spec.Name, onlyUnused)
+	if errors.Is(err, store.ErrConnectionInUse) {
+		c.may(w, access.ChangeConnection)
+		return
+	}
+	if err != nil {
+		s.dbProblem(w, c, "remove", err)
+		return
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, c.repo+" isn't connected to "+c.spec.Title+": there's nothing to remove.")
+		return
+	}
+	s.integrationEvent(c, eventIntegrationRemoved, "removed, with its secrets")
+	writeJSON(w, http.StatusOK, viewConnection(c.spec, nil))
+}
+
+// testIntegration is POST .../integrations/{integration}/test: one
+// harmless read through the integration, answered in plain words ("ok"
+// and "message"). A secret never shows in the answer: any that the
+// integration's message repeats is hidden.
+func (s *Server) testIntegration(w http.ResponseWriter, r *http.Request, c integrationCall) {
+	conn, ok := s.connection(w, r, c)
+	if !ok {
+		return
+	}
+	secrets, err := openSecrets(r.Context(), c.sealer, conn)
+	if err != nil && !errors.Is(err, secret.ErrCantOpen) {
+		s.dbProblem(w, c, "open secrets", err)
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "The saved secrets can't be opened: MERGEPACE_TOKEN_KEY changed since they were saved, or they are damaged. Set them again, then test."})
+		return
+	}
+	for _, sec := range c.spec.Secrets {
+		if _, set := secrets[sec.Key]; !set {
+			msg := "Set " + sec.Label + " first, then test."
+			if sec.Made {
+				msg = "Mergepace hasn't made " + sec.Label + " yet: save " + c.spec.Title + " so it makes one, then test."
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": msg})
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), integrationTestWait)
+	defer cancel()
+	// A test's calls are checked against the scope and logged, but don't
+	// put the connection in use: nothing it reads goes to a repository.
+	g := s.connectionGuard(c.repo, c.spec, conn, "", c.who)
+	msg, err := c.conn.Test(integration.WithGuard(ctx, g), integration.Connection{Options: conn.Options, Scope: conn.Scope, Secrets: secrets})
+	worked := err == nil
+	if err != nil {
+		msg = err.Error()
+	}
+	msg = hideSecrets(msg, secrets)
+	if strings.TrimSpace(msg) == "" {
+		msg = map[bool]string{true: c.spec.Title + " answered.", false: c.spec.Title + " didn't work, and said nothing more."}[worked]
+	}
+	s.integrationEvent(c, eventIntegrationTested, map[bool]string{true: "test worked", false: "test failed"}[worked])
+	writeJSON(w, http.StatusOK, map[string]any{"ok": worked, "message": msg})
+}
+
+// connectionGuard is the scope check for calls made with conn, a
+// connection of repo to spec's integration (integration.Guard): inside
+// its scope only, for forRepo only when conn may serve it, and every call
+// to the read and write log. forRepo "" is a test by the person by: it
+// needs no repository and doesn't put conn in use. Otherwise each call
+// that works puts conn in use (from its first), recorded with the
+// caller's name (integration.WithCaller). Whatever uses a connection
+// makes its calls with the context integration.WithGuard gives.
+func (s *Server) connectionGuard(repo string, spec integration.Spec, conn store.Connection, forRepo, by string) *integration.Guard {
+	g := &integration.Guard{Spec: spec, Scope: conn.Scope, Name: spec.Title + " for " + repo,
+		Widen: "An admin of " + repo + " can widen it.", MayServe: conn.MayServe, For: forRepo, Test: forRepo == "", Now: s.Now}
+	uses := s.connectionUses()
+	if uses == nil {
+		return g
+	}
+	g.Log = func(ctx context.Context, u integration.Use) {
+		// Saved even when the call's own context has ended.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		row := store.ConnectionUse{Org: orglimits.OrgOf(repo), ConnectionID: conn.ID, Repo: repo, Integration: spec.Name, At: u.At.UTC(),
+			Caller: u.Caller, By: by, Method: u.Method, Write: u.Write, Target: u.Target, ReachKey: u.Reach.Key, ReachEntry: u.Reach.Entry,
+			For: u.For, Outcome: u.Outcome, Status: u.Status}
+		if err := uses.AddConnectionUse(ctx, row); err != nil {
+			s.Log.Warn("integrations: read and write log", "repo", repo, "integration", spec.Name, "err", err)
+		}
+		if u.Outcome == integration.UseOK && u.For != "" {
+			if err := uses.MarkConnectionUsed(ctx, conn.ID, u.Caller, u.At.UTC()); err != nil {
+				s.Log.Warn("integrations: mark in use", "repo", repo, "integration", spec.Name, "err", err)
+			}
+		}
+	}
+	return g
+}
+
+// hideSecrets replaces every secret in msg and cuts it to maxTestMessage
+// characters.
+func hideSecrets(msg string, secrets map[string]string) string {
+	// Longest first, so a secret inside another is hidden whole.
+	vals := slices.Collect(maps.Values(secrets))
+	slices.SortFunc(vals, func(a, b string) int { return len(b) - len(a) })
+	for _, v := range vals {
+		if v != "" {
+			msg = strings.ReplaceAll(msg, v, "[secret hidden]")
+		}
+	}
+	if r := []rune(msg); len(r) > maxTestMessage {
+		msg = string(r[:maxTestMessage-1]) + "…"
+	}
+	return msg
+}
+
+// integrationFieldsView is what the shared fields part
+// (templates/integration_fields.html, "integration-fields") shows for one
+// integration: built from its Spec alone, so no integration has its own
+// template.
+type integrationFieldsView struct {
+	ID      string // prefix of the fields' IDs
+	Title   string
+	DocsURL string // "" when the docs aren't published (no link)
+	Options []fieldView
+	Scope   []fieldView
+	Secrets []secretView
+}
+
+// fieldView is one option or scope option.
+type fieldView struct {
+	ID, Name, Label, Help string
+	Type                  string // the input's type: text, url or number
+	Multi                 bool   // a list: one entry per line
+	Choices               []string
+	Value                 string
+}
+
+// integrationFields is the fields part's view of spec, filled with c's
+// saved values (or the defaults when c is nil). Secrets show only when
+// and by whom they were set.
+func (s *Server) integrationFields(spec integration.Spec, c *store.Connection) integrationFieldsView {
+	v := integrationFieldsView{ID: "integration-" + spec.Name, Title: spec.Title, Secrets: secretViews(spec, c)}
+	if base := s.docsOutside(); base != "" {
+		v.DocsURL = base + "/" + strings.TrimPrefix(spec.Docs, "docs/")
+	}
+	field := func(prefix string, o integration.Option, saved map[string]string) fieldView {
+		f := fieldView{ID: v.ID + "-" + prefix + "-" + o.Key, Name: prefix + ":" + o.Key, Label: o.Label, Help: o.Help, Type: "text", Value: o.Default}
+		if c != nil {
+			f.Value = saved[o.Key]
+		}
+		switch o.Kind {
+		case integration.OptionURL:
+			f.Type = "url"
+		case integration.OptionNumber:
+			f.Type = "number"
+		case integration.OptionList:
+			f.Multi = true
+		case integration.OptionChoice:
+			f.Choices = o.Choices
+		}
+		return f
+	}
+	var options, scope map[string]string
+	if c != nil {
+		options, scope = c.Options, c.Scope
+	}
+	for _, o := range spec.Options {
+		v.Options = append(v.Options, field("option", o, options))
+	}
+	for _, o := range spec.Scope {
+		v.Scope = append(v.Scope, field("scope", o, scope))
+	}
+	return v
+}

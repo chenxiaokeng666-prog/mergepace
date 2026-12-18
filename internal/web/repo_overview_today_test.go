@@ -1,0 +1,487 @@
+package web
+
+import (
+	"context"
+	"html"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/lease"
+	"github.com/mergepace/mergepace/internal/replay"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/setupcheck"
+	"github.com/mergepace/mergepace/internal/stats"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// The Overview open while Mergepace is removed from the repository: its
+// live part becomes the removed status card and stops refreshing (#280,
+// #270). Other parts of the page still aren't swapped in.
+func TestOverviewLiveRemoved(t *testing.T) {
+	t.Parallel()
+
+	site, _, app := signinApp(t)
+	var installed atomic.Bool
+	app.App = removedAppHost(t, &installed)
+	app.markRemoved("acme/app")
+	c, _ := signIn(t, site, "good")
+	part := func(path string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, site.URL+path, nil)
+		req.Header.Set("HX-Request", "true")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, body := part("/r/acme/app/live")
+	if code != 286 {
+		t.Fatalf("live part: %d, want 286 (stop refreshing)", code)
+	}
+	has(t, body, removedCard, `class="card status bad"`, "Someone uninstalled it on GitHub",
+		`href="https://github.com/apps/mergepace-x/installations/new"`, "Add it back on GitHub ↗")
+	lacks(t, body, "Stuck now", "Working now", "Up next", "<html")
+	if code, _ := part("/r/acme/app/report/part"); code != http.StatusForbidden {
+		t.Errorf("another part: %d, want 403", code)
+	}
+	// Added back: the live part is the usual one again.
+	installed.Store(true)
+	app.App.ForgetRepo("acme", "app")
+	if code, body := part("/r/acme/app/live"); code == 286 || strings.Contains(body, removedCard) {
+		t.Errorf("added back: %d", code)
+	}
+}
+
+// "Working now" shows the task, when it started and how long is left; the
+// session name and files are behind "Details" (#280; design: session
+// names and file paths go behind Details).
+func TestOverviewWorkingDetails(t *testing.T) {
+	t.Parallel()
+
+	app, _ := boardServer(t)
+	d := liveData{Repo: "acme/app", Status: route.Status{Agents: 1}, Working: []working{{
+		Lease: lease.Lease{Agent: "builder-2026-10-31-20", Task: "#12", Paths: []string{"internal/agenttoken/**", "internal/web/connect.go"}},
+		URL:   "https://github.com/acme/app/issues/12", Title: "Cancel one access key", Since: "20 min ago", Left: "1 h 40 min left"}}}
+	rec := httptest.NewRecorder()
+	app.render(rec, "repo", "live", d)
+	body := rec.Body.String()
+	last := -1
+	for _, w := range []string{"Working now", `>#12 Cancel one access key</a>`,
+		"Started 20 min ago · 1 h 40 min left", "<summary>Details</summary>", "builder-2026-10-31-20 · internal/agenttoken/**, internal/web/connect.go"} {
+		i := strings.Index(body, w)
+		if i < 0 || i < last {
+			t.Fatalf("%q missing or out of order:\n%s", w, body)
+		}
+		last = i
+	}
+	if strings.Count(body, "builder-2026-10-31-20") != 1 {
+		t.Errorf("the session name shows outside Details:\n%s", body)
+	}
+}
+
+// "What happened" on the Overview (#281): the last 10 events with the
+// Report's filters and text, each filter a link to the Overview, and
+// "Everything that happened" to the Report.
+func TestOverviewWhatHappened(t *testing.T) {
+	t.Parallel()
+
+	app, _ := tokenServer(t)
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	app.Now = func() time.Time { return now }
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.PRMerged, PR: 5, At: now.Add(-5 * time.Hour)})
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.CIFailed, PR: 6, Detail: "ci", At: now.Add(-4 * time.Hour)})
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.MainGreen, Detail: "d00d1e5", At: now.Add(-3 * time.Hour)})
+	for i := range 12 {
+		app.Events.Add(events.Event{Repo: "acme/app", Kind: events.ClaimGranted, Agent: "octo/b1", Task: "#" + strconv.Itoa(100+i), At: now.Add(-time.Duration(2*i+1) * time.Minute)})
+	}
+
+	all := app.happenedFor("acme/app", "")
+	if len(all.Rows) != 10 {
+		t.Fatalf("rows: %d, want the last 10", len(all.Rows))
+	}
+	if all.AllHref != "/r/acme/app/report?days=7#all" {
+		t.Errorf("Everything that happened links to %q", all.AllHref)
+	}
+	var labels, hrefs []string
+	for _, f := range all.Filters {
+		labels = append(labels, f.Label)
+		hrefs = append(hrefs, f.Href)
+	}
+	if g := strings.Join(labels, ","); g != "Everything,Merged,Problems,Reviews,Tasks taken,Changes and actions" {
+		t.Errorf("filters: %s", g)
+	}
+	if hrefs[0] != "/r/acme/app#act" || hrefs[1] != "/r/acme/app?show=merged#act" {
+		t.Errorf("filter links: %v", hrefs)
+	}
+	if !all.Filters[0].On || all.Filters[1].On {
+		t.Error("Everything should be the one on")
+	}
+
+	// Each filter shows what the Report's does.
+	for show, want := range map[string]int{"merged": 1, "problems": 1, "tasks": 12} {
+		v := app.happenedFor("acme/app", show)
+		n := min(want, 10)
+		if len(v.Rows) != n {
+			t.Errorf("%s: %d rows, want %d", show, len(v.Rows), n)
+		}
+		if !strings.Contains(v.AllHref, "show="+show) {
+			t.Errorf("%s: Report link %q keeps no filter", show, v.AllHref)
+		}
+	}
+	if v := app.happenedFor("acme/app", "problems"); !strings.Contains(v.Rows[0].Text, "CI failed on #6") {
+		t.Errorf("problems row: %q", v.Rows[0].Text)
+	}
+
+	// The green-again line, in words.
+	var green string
+	for _, e := range app.Events.Recent("acme/app", events.KeepPerRepo) {
+		if e.Kind == events.MainGreen {
+			green = eventTextAt(e, now)
+		}
+	}
+	if green != "Tests pass on main again. Tasks are handed out again." {
+		t.Errorf("main_green: %q", green)
+	}
+}
+
+// "This week" (#281): each number from its stored source, "–" where there
+// is none, and the two links to the Report.
+func TestOverviewThisWeek(t *testing.T) {
+	t.Parallel()
+
+	app, _ := tokenServer(t)
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	app.Now = func() time.Time { return now }
+	nums := func() []string {
+		var out []string
+		for _, tl := range app.weekFor(context.Background(), "acme/app").Tiles {
+			out = append(out, tl.Num)
+		}
+		return out
+	}
+	// Nothing stored yet: nothing is known, so no "0".
+	if g := strings.Join(nums(), " "); g != "– – –" {
+		t.Fatalf("nothing stored: %s", g)
+	}
+
+	app.mu.Lock()
+	app.jobs = map[string]*job{"j1": {ID: "j1", Repo: "acme/app", Days: 7, Started: now, Done: true,
+		Report: &replay.Report{PullsMerged: 9, SameFileTimes: 2}}}
+	app.mu.Unlock()
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.CIFailed, PR: 1, At: now.Add(-time.Hour)})
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.CIFailed, PR: 2, At: now.Add(-48 * time.Hour)})
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.CIFailed, PR: 3, At: now.Add(-9 * 24 * time.Hour)}) // older than a week
+	f := newFakeStats()
+	f.days = []store.StatsDay{{Repo: "acme/app", Day: now.Add(-24 * time.Hour), TasksGivenBack: 2, TasksRanOut: 1,
+		MainBreaks: 2, MainRedSeconds: 9000, MainRedSecondsAfterMerge: 7200}}
+	// Merged is the stored pull requests' count, as on the Report's Merged
+	// tile, not GitHub's 9 (#3266).
+	for i := range 4 {
+		opened := now.Add(-time.Duration(30+i) * time.Hour)
+		f.pulls = append(f.pulls, store.StatsPull{Repo: "acme/app", PR: 10 + i, Opened: opened, Ended: opened.Add(time.Hour), Outcome: stats.OutcomeMerged})
+	}
+	app.Usage = f
+	app.Setup = &fakeSetup{ok: true, checked: now, rows: []setupcheck.Row{{Key: setupcheck.KeyAlerts, State: setupcheck.Done, Count: 3}}}
+	if g := strings.Join(nums(), " "); g != "4 1 h 2" {
+		t.Errorf("with data: %s, want merged 4, typical time 1 h, broke main 2", g)
+	}
+	// The count and time are main's, not the pull requests' failed tests:
+	// the three CI failures above don't change them (#2757).
+	if l := app.weekFor(context.Background(), "acme/app").Tiles[2].Label; l != "merges broke the tests on main (failing 2.0 h)" {
+		t.Errorf("label %q", l)
+	}
+
+	w := app.weekFor(context.Background(), "acme/app")
+	if w.ReportHref != "/r/acme/app/report?days=7" {
+		t.Errorf("Full report links to %q", w.ReportHref)
+	}
+}
+
+// The Overview page itself has both cards, outside the live part that
+// reloads every 10 seconds.
+func TestOverviewPageHasWhatHappenedAndThisWeek(t *testing.T) {
+	t.Parallel()
+
+	srv, app, _, c := signedInMergeSite(t)
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.PRMerged, PR: 5, At: time.Now()})
+	_, page := get(t, c, srv.URL+"/r/acme/app/today?show=merged")
+	for _, want := range []string{"<h2 id=\"act-title\">What happened</h2>", "Everything that happened ›", "<h2 id=\"week-title\">This week</h2>", "Full report ›",
+		`aria-pressed="true">✓ Merged`, `aria-pressed="false">Problems`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	_, live := get(t, c, srv.URL+"/r/acme/app/live")
+	if strings.Contains(live, "What happened") || strings.Contains(live, "Recent activity") {
+		t.Error("the live part reloads every 10 seconds and must not hold the filtered list")
+	}
+}
+
+// #2928: the Overview is one column in one order: the status line (tests on
+// main, agents working, Pause as a small action in it), Needs you, Working
+// now, Up next, Pull requests on their way, This week, and What happened
+// under More. At most 7 blocks, no second row of numbers, and the Pause
+// form isn't the first thing on the page.
+func TestOverviewOneColumnOrder(t *testing.T) {
+	t.Parallel()
+
+	app, srv := boardServer(t)
+	app.Events.Add(events.Event{Repo: "acme/app", Kind: events.PRMerged, PR: 5, At: time.Now()})
+	_, page := get(t, noFollow(), srv.URL+"/r/acme/app/today")
+	// The live part is read by the page, so the first paint is the
+	// placeholders; the live answer has the cards.
+	_, live := get(t, noFollow(), srv.URL+"/r/acme/app/live")
+	for _, w := range []string{"Tests on main", "Needs you", "Working now", "Up next", "Pull requests on their way"} {
+		if !strings.Contains(live, w) {
+			t.Errorf("live part lacks %q:\n%s", w, live)
+		}
+	}
+	inOrder(t, page, `class="card status-line"`, `id="pause-block"`, `id="live"`, `id="week-title"`, `id="more"`, `id="act-title"`)
+	if strings.Index(page, `id="pause-block"`) < strings.Index(page, `class="card status-line"`) {
+		t.Error("Pause is before the status line")
+	}
+	if n := strings.Count(page, "<h2"); n > 7 {
+		t.Errorf("%d blocks on the Overview, want at most 7", n)
+	}
+	for _, gone := range []string{"Last 7 days", "Last 3 days", `report/part`, `class="tiles" aria-label="Now"`, `aria-label="Summary"`} {
+		if strings.Contains(page+live, gone) {
+			t.Errorf("the Overview still has %q", gone)
+		}
+	}
+	// Each number once: the week's block has merged, typical time to merge
+	// and main failing, once, and a link to the Report.
+	if strings.Count(page, `id="week-title"`) != 1 || !strings.Contains(page, "Full report ›") || strings.Count(page, "pull requests merged") != 1 {
+		t.Errorf("This week isn't one block with one merged number:\n%s", page)
+	}
+	// What happened keeps a space between the text and its time.
+	if !strings.Contains(page, `</a></span> <span class="muted when">`) && !strings.Contains(page, `</span> <span class="muted when">`) {
+		t.Errorf("What happened has no space before the time:\n%s", page)
+	}
+}
+
+// #2928: a waiting item shows once, in Needs you, not also in the status.
+func TestOverviewWaitingShownOnce(t *testing.T) {
+	t.Parallel()
+
+	team := overviewPull{Number: 32, Title: "Pause", Link: "https://github.com/acme/app/pull/32", People: 2, Needs: "needs 2 people", State: "Waiting for people"}
+	short := team
+	short.Short, short.Can = true, 1
+	for name, p := range map[string]overviewPull{"team": team, "one person": short} {
+		in := overviewIn{Over: overview{ForYou: []overviewPull{p}}, Waiting: 1}
+		if c := overviewStatus(in); strings.Contains(c.Text, "#32") || strings.Contains(c.Title, "#32") {
+			t.Errorf("%s: the status names the item the list names: %+v", name, c)
+		}
+	}
+}
+
+// #2928: the at-once line says how many work and how many may take new
+// tasks, and links to where that limit is set.
+func TestAgentsLineNamesTheLimit(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		d    liveData
+		want string
+	}{
+		"two of three": {liveData{Status: route.Status{Agents: 2, Target: 3}}, "2 agents working, up to 3 at once on new tasks."},
+		"none":         {liveData{Status: route.Status{Target: 1}}, "No agent working, up to 1 at once on new tasks."},
+		"unknown":      {liveData{Status: route.Status{Agents: 1, TargetUnknown: true}}, "1 agent working, how many may take new tasks is unknown for now."},
+		"slower":       {liveData{Status: route.Status{Agents: 1, Target: 3, PaceReason: "pull requests are merging slower than usual"}}, "1 agent working, up to 3 at once on new tasks for now: pull requests are merging slower than usual."},
+		"more":         {liveData{Status: route.Status{Agents: 1, Target: 3, PaceReason: "pull requests are merging on time, so one more agent can work"}}, "1 agent working, up to 3 at once on new tasks."},
+		"held back":    {liveData{Status: route.Status{PaceReason: "the main branch is broken"}}, "No agent working. The main branch is broken."},
+	} {
+		if got := c.d.AgentsLine(); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	app, _ := boardServer(t)
+	rec := httptest.NewRecorder()
+	app.render(rec, "repo", "live", liveData{Repo: "acme/app", Status: route.Status{Agents: 2, Target: 3}})
+	if !strings.Contains(rec.Body.String(), `up to 3 at once on new tasks. <a href="/r/acme/app/team#how-much">Change</a>`) {
+		t.Errorf("no link to where the limit is set:\n%s", rec.Body.String())
+	}
+}
+
+// The answer's facts say what runs, from the agents working now (#3136).
+func TestAnswerText(t *testing.T) {
+	t.Parallel()
+
+	d := liveData{Status: route.Status{Agents: 2, Target: 3}}
+	d.Top = &overviewCard{Facts: factsNeeds}
+	if got, want := d.AnswerText(), "Everything else runs: tests pass on main, 2 agents working, up to 3 at once on new tasks."; got != want {
+		t.Errorf("needs you: %q, want %q", got, want)
+	}
+	d.Top = &overviewCard{Facts: factsYes}
+	if got, want := d.AnswerText(), "Tests pass on main. 2 agents working, up to 3 at once. Nothing needs you."; got != want {
+		t.Errorf("yes: %q, want %q", got, want)
+	}
+	d = liveData{Top: &overviewCard{Facts: factsNeeds}}
+	if got, want := d.AnswerText(), "Everything else runs: tests pass on main, no agent working."; got != want {
+		t.Errorf("no agent: %q, want %q", got, want)
+	}
+}
+
+// The status card's answer draws the "last asked for work" time as a live
+// time, never as the raw marks (#4134).
+func TestStatusCardDrawsLastAskedAsLiveTime(t *testing.T) {
+	t.Parallel()
+
+	app, _ := boardServer(t)
+	now := time.Now()
+	rec := httptest.NewRecorder()
+	app.render(rec, "repo", "live", liveData{Repo: "acme/app", Label: "x", Top: &overviewCard{Facts: factsYes, Title: "Yes."},
+		LastAgo: agoMark(now.Add(-33*time.Minute), now)})
+	body := rec.Body.String()
+	if strings.ContainsAny(body, "\uE000\uE001\uE002") {
+		t.Errorf("a raw ago mark reached the page:\n%s", body)
+	}
+	if !strings.Contains(body, `data-ago>33 minutes ago</time>`) || !strings.Contains(body, "last asked for work <time") {
+		t.Errorf("last asked isn't a live time:\n%s", body)
+	}
+}
+
+// Issues assigned or labelled for another agent show under Working now,
+// with who has them (#3520).
+func TestOverviewShowsTakenTasks(t *testing.T) {
+	t.Parallel()
+
+	app, _ := boardServer(t)
+	d := liveData{Repo: "acme/app", Status: route.Status{Taken: []route.TakenTask{
+		{Task: "#7", Title: "Fix <b>it</b>", HeldBy: "octocat"},
+		{Task: "#8", HeldBy: "jules", Label: true},
+	}}}
+	rec := httptest.NewRecorder()
+	app.render(rec, "repo", "live", d)
+	body := rec.Body.String()
+	for _, want := range []string{"#7 Fix &lt;b&gt;it&lt;/b&gt;", "Taken by octocat", `#8`, `Taken by the &#34;jules&#34; label`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "No agent is working here") {
+		t.Errorf("the empty card shows with taken tasks:\n%s", body)
+	}
+}
+
+// Without scripts, a removed launcher comes back to the Agents page with
+// ?launcher=removed: the page says so (#3520).
+func TestAgentsPageShowsRemovedNotice(t *testing.T) {
+	t.Parallel()
+
+	_, srv := boardServer(t)
+	_, body := get(t, noFollow(), srv.URL+"/r/acme/app/team?launcher=removed")
+	if !strings.Contains(html.UnescapeString(body), launcherRemovedNotice("")) {
+		t.Errorf("the page lacks the removed notice:\n%s", body)
+	}
+}
+
+// Today's states (design, "After launch" › Today): each has its answer
+// sentence and at most one button, and the first that applies wins.
+func TestTodayStates(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		in            todayIn
+		title, text   string
+		action, href  string
+		none, instead bool
+	}{
+		{name: "all clear: no state card", in: todayIn{Repo: "acme/app"}, none: true},
+		{name: "watch only", in: todayIn{Repo: "acme/app", Watch: true, WouldMerge: 3, NoAgent: true},
+			title: "Watching only: agents get no tasks", text: "In the last 24 hours it would have merged 3 pull requests. Mergepace's check holds nothing."},
+		{name: "watch only, nothing yet", in: todayIn{Repo: "acme/app", Watch: true},
+			title: "Watching only: agents get no tasks", text: "Mergepace's check holds nothing."},
+		{name: "no agent", in: todayIn{Repo: "acme/app", NoAgent: true, Tasks: 1},
+			title: "No agent has connected yet", text: "Tasks wait for an agent. 1 task waits.", action: "Add an agent", href: "/r/acme/app/agents"},
+		{name: "budget reached", in: todayIn{Repo: "acme/app", Reached: true, Quiet: "07:00 UTC", Tasks: 3},
+			title: "New starts held: a usage budget is used", text: "Running agents finish; nothing new starts until the budget has room again. 3 tasks wait.",
+			action: "Change the budget", href: "/r/acme/app/team#how-much"},
+		{name: "quiet hours", in: todayIn{Repo: "acme/app", Quiet: "07:00 UTC", Tasks: 2},
+			title: "Quiet hours until 07:00 UTC", text: "No new starts at night, as set on Team › How much. 2 tasks wait.",
+			action: "Change quiet hours", href: "/r/acme/app/team#how-much"},
+		{name: "read-only", in: todayIn{Repo: "acme/app", ReadOnly: true, Waiting: 4}, instead: true,
+			title: "4 things need an admin", text: "You can see this repository but not change it. Ask an admin of this repository."},
+		{name: "read-only with nothing waiting", in: todayIn{Repo: "acme/app", ReadOnly: true}, none: true},
+	} {
+		got := todayState(tc.in)
+		if tc.none {
+			if got != nil {
+				t.Errorf("%s: got %+v, want no card", tc.name, got)
+			}
+			continue
+		}
+		if got == nil || got.Title != tc.title || got.Text != tc.text || got.Action != tc.action || got.ActionHref != tc.href || got.Instead != tc.instead {
+			t.Errorf("%s: got %+v, want %q / %q / %q %q", tc.name, got, tc.title, tc.text, tc.action, tc.href)
+		}
+	}
+}
+
+// The state card shows under the answer, and takes the place of "All clear"
+// and of "N things need you" only when it says so; Watch only's "Turn on"
+// is a Needs-you item that opens Setup's "Agents take tasks" card.
+func TestTodayStateCardsRender(t *testing.T) {
+	t.Parallel()
+
+	app, srv := boardServer(t)
+	_ = srv
+	render := func(d liveData) string {
+		rec := httptest.NewRecorder()
+		app.render(rec, "repo", "live", d)
+		return rec.Body.String()
+	}
+	clear := overviewStatus(overviewIn{Change: "/r/acme/app/team#how-much", Repo: "acme/app"})
+	if clear.Title != "All clear" {
+		t.Fatalf("answer %q", clear.Title)
+	}
+	d := liveData{Repo: "acme/app", Top: &clear, Status: route.Status{Target: 2}, MainAgo: "3 min ago"}
+	d.State = todayState(todayIn{Repo: "acme/app", Watch: true})
+	d.TurnOn = "/r/acme/app/setup#agents-take-tasks"
+	body := render(d)
+	for _, want := range []string{"Watching only: agents get no tasks", `href="/r/acme/app/setup#agents-take-tasks">Turn on</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Watch only lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "All clear") {
+		t.Errorf("Watch only still says all clear:\n%s", body)
+	}
+	// Without the right to change it, no Turn on.
+	d.TurnOn = ""
+	if body := render(d); strings.Contains(body, ">Turn on</a>") {
+		t.Errorf("Turn on for someone who can't:\n%s", body)
+	}
+
+	// No agent: its one button is filled when the answer is hidden.
+	d.State = todayState(todayIn{Repo: "acme/app", NoAgent: true})
+	if body := render(d); !strings.Contains(body, `class="button primary" href="/r/acme/app/agents">Add an agent</a>`) {
+		t.Errorf("no agent lacks its button:\n%s", body)
+	}
+
+	// Things need you and the state doesn't replace that: both show.
+	needs := overviewStatus(overviewIn{Waiting: 2, Change: "x"})
+	d.Top, d.State = &needs, todayState(todayIn{Repo: "acme/app", Quiet: "07:00 UTC"})
+	if body := render(d); !strings.Contains(body, "2 things need you") || !strings.Contains(body, "Quiet hours until 07:00 UTC") {
+		t.Errorf("quiet hours hid the count:\n%s", body)
+	}
+	// Read-only stands in for the count; a broken main always shows.
+	d.State = todayState(todayIn{Repo: "acme/app", ReadOnly: true, Waiting: 2})
+	if body := render(d); strings.Contains(body, "2 things need you") || !strings.Contains(body, "2 things need an admin") {
+		t.Errorf("read-only:\n%s", body)
+	}
+	red := overviewStatus(overviewIn{Over: overview{MainRed: &overviewMainRed{}}})
+	d.Top = &red
+	if body := render(d); !strings.Contains(body, "Tests are failing on main") || !strings.Contains(body, "only the fix for main may merge") {
+		t.Errorf("main broken hidden:\n%s", body)
+	}
+}

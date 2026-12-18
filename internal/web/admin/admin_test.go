@@ -1,0 +1,400 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/orglimits"
+	"github.com/mergepace/mergepace/internal/store"
+	"github.com/mergepace/mergepace/internal/web/admin/admintest"
+)
+
+var t0 = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+// fake is every store the page reads: the list, and the deletions.
+type fake struct {
+	*admintest.List
+	mu         sync.Mutex
+	rows       map[string]store.OrgDelete
+	deleteAsks []store.OrgDelete
+	reads      int
+	owners     store.RepoOwners
+	ownersErr  error
+}
+
+func (f *fake) AskOrgDelete(_ context.Context, d store.OrgDelete, now time.Time) (store.OrgDelete, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d.Reason, d.Asked, d.Due = store.OrgDeleteAsked, now, now
+	f.deleteAsks = append(f.deleteAsks, d)
+	f.rows[d.Org] = d
+	return d, nil
+}
+
+func (f *fake) OrgDeleteOf(ctx context.Context, org string) (store.OrgDelete, bool, error) {
+	rows, _ := f.OrgDeletesOf(ctx, []string{org})
+	d, ok := rows[org]
+	return d, ok, nil
+}
+
+func (f *fake) OrgDeletesOf(_ context.Context, orgs []string) (map[string]store.OrgDelete, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	out := map[string]store.OrgDelete{}
+	for _, o := range orgs {
+		if d, ok := f.rows[o]; ok {
+			out[o] = d
+		}
+	}
+	return out, nil
+}
+
+func (f *fake) OwnerIDOf(context.Context, string) (store.RepoOwners, error) {
+	return f.owners, f.ownersErr
+}
+
+// rig is a mux with the page registered on fakes, and what it rendered.
+type rig struct {
+	f      *fake
+	mux    *http.ServeMux
+	admin  bool
+	host   string
+	hx     bool
+	kicks  int
+	login  string
+	caps   orglimits.Limits
+	viewed []*View
+}
+
+// newRig has a database (f), an admin and a code host, as a server runs.
+func newRig(t *testing.T, f *fake) *rig {
+	t.Helper()
+	if f != nil && f.rows == nil {
+		f.rows = map[string]store.OrgDelete{}
+	}
+	g := &rig{f: f, admin: true, host: "git.example", login: "octo", mux: http.NewServeMux(), caps: orglimits.ForServer(config.OrgLimits{}, false)}
+	d := Deps{
+		IsAdmin: func(*http.Request) bool { return g.admin },
+		Login:   func(*http.Request) string { return g.login },
+		Now:     func() time.Time { return t0 },
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		List: func() ListStore {
+			if g.f == nil {
+				return nil
+			}
+			return g.f
+		},
+		Deletes: func() DeleteStore {
+			if g.f == nil {
+				return nil
+			}
+			return g.f
+		},
+		Use: func() UseReader {
+			if g.f == nil {
+				return nil
+			}
+			return g.f
+		},
+		Owners: func() OwnerReader {
+			if g.f == nil {
+				return nil
+			}
+			return g.f
+		},
+		Caps:        func() orglimits.Limits { return g.caps },
+		Off:         func() []Off { return []Off{{Name: "approval keys", Why: "no store"}} },
+		Host:        func() string { return g.host },
+		KickDeletes: func() { g.kicks++ },
+		IsHX:        func(*http.Request) bool { return g.hx },
+		Render: func(w http.ResponseWriter, _ *http.Request, v *View) {
+			g.viewed = append(g.viewed, v)
+			w.Header().Set("Cache-Control", "no-store")
+			fmt.Fprintf(w, "page problem=%q rows=%d", v.Problem, len(v.Rows))
+		},
+		Wrap: func(h http.HandlerFunc) http.Handler { return h },
+	}
+	Register(g.mux, d)
+	return g
+}
+
+func (g *rig) get(path string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	g.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	return w
+}
+
+func (g *rig) post(v url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/admin/remove", strings.NewReader(v.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	g.mux.ServeHTTP(w, r)
+	return w
+}
+
+func (g *rig) last(t *testing.T) *View {
+	t.Helper()
+	if len(g.viewed) == 0 {
+		t.Fatal("nothing rendered")
+	}
+	return g.viewed[len(g.viewed)-1]
+}
+
+func TestListsAPageAtATime(t *testing.T) {
+	t.Parallel()
+	var orgs []store.OrgRow
+	for i := range PageSize + 1 {
+		orgs = append(orgs, store.OrgRow{Org: fmt.Sprintf("org%03d", i), Repos: 1, Added: t0})
+	}
+	orgs[0] = store.OrgRow{Org: "acme", Repos: 450, Added: t0}
+	f := &fake{List: &admintest.List{Orgs: orgs, Today: 3, Use: map[string]orglimits.Counts{"acme": {orglimits.Repositories: 450}}, Agents: map[string]int{"acme": 2}}}
+	g := newRig(t, f)
+	if w := g.get("/admin"); w.Code != http.StatusOK {
+		t.Fatalf("%d", w.Code)
+	}
+	v := g.last(t)
+	if len(v.Rows) != PageSize || v.Rows[0].Org != "acme" || v.Rows[0].Repos != 450 || v.Rows[0].Agents != 2 {
+		t.Fatalf("rows: %d, first %+v", len(v.Rows), v.Rows[0])
+	}
+	if len(v.Rows[0].Near) != 1 || !strings.Contains(v.Rows[0].Near[0], "450 of 500 repositories") {
+		t.Errorf("near: %v", v.Rows[0].Near)
+	}
+	if v.NewToday != 3 || v.Next != "org099" || v.After != "" || len(v.Off) != 1 || !v.CanRemove || !v.CanFillHost {
+		t.Errorf("view: %+v", v)
+	}
+	if f.Limits[0] != PageSize {
+		t.Errorf("asked for %d a page, want %d", f.Limits[0], PageSize)
+	}
+	// Agents are counted for the page's organizations only, in one read.
+	if len(f.Asked) != 1 || len(f.Asked[0]) != PageSize || f.Asked[0][0] != "acme" {
+		t.Errorf("agents counted for %v", f.Asked)
+	}
+	g.get("/admin?after=org099")
+	v = g.last(t)
+	if len(v.Rows) != 1 || v.Rows[0].Org != "org100" || v.Next != "" || v.After != "org099" {
+		t.Errorf("last page: %+v", v)
+	}
+}
+
+func TestStates(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, &fake{List: &admintest.List{Today: 4}})
+	n := 10
+	g.caps = orglimits.ForServer(config.OrgLimits{NewOrgsPerDay: &n}, false)
+	g.get("/admin")
+	if v := g.last(t); v.NewToday != 4 || v.NewCap != 10 || len(v.Rows) != 0 {
+		t.Errorf("daily cap: %+v", v)
+	}
+	// Agents that can't be counted are unread, not 0.
+	g = newRig(t, &fake{List: &admintest.List{Orgs: []store.OrgRow{{Org: "acme", Repos: 1}}, AgentsDown: true}})
+	g.get("/admin")
+	if v := g.last(t); !v.AgentsUnread || len(v.Rows) != 1 {
+		t.Errorf("agents down: %+v", v)
+	}
+	g = newRig(t, &fake{List: &admintest.List{Down: true}})
+	g.get("/admin")
+	if v := g.last(t); !v.Unread || !v.NewUnread {
+		t.Errorf("down: %+v", v)
+	}
+	// No database: no list, nothing to remove.
+	g = newRig(t, nil)
+	g.get("/admin")
+	if v := g.last(t); !v.NoDB || v.CanRemove {
+		t.Errorf("no database: %+v", v)
+	}
+}
+
+// Only whoever runs the server opens the page or removes: everyone else
+// gets 404, and nothing is asked to be deleted (fail closed).
+func TestAdminsOnly(t *testing.T) {
+	t.Parallel()
+	f := &fake{List: &admintest.List{Orgs: []store.OrgRow{{Org: "acme", Repos: 1}}}}
+	g := newRig(t, f)
+	g.admin = false
+	if w := g.get("/admin"); w.Code != http.StatusNotFound {
+		t.Errorf("GET: %d", w.Code)
+	}
+	if w := g.post(url.Values{"org": {"acme"}}); w.Code != http.StatusNotFound {
+		t.Errorf("POST: %d", w.Code)
+	}
+	if len(f.deleteAsks) != 0 || len(g.viewed) != 0 || g.kicks != 0 {
+		t.Errorf("asked %+v, rendered %d, kicked %d", f.deleteAsks, len(g.viewed), g.kicks)
+	}
+}
+
+func TestRemove(t *testing.T) {
+	t.Parallel()
+	f := &fake{List: &admintest.List{Orgs: []store.OrgRow{{Org: "acme", Repos: 1}}}}
+	g := newRig(t, f)
+	w := g.post(url.Values{"org": {" Acme "}})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin?removed=acme" {
+		t.Fatalf("%d %q", w.Code, w.Header().Get("Location"))
+	}
+	if len(f.deleteAsks) != 1 || f.deleteAsks[0].Org != "acme" || f.deleteAsks[0].By != "octo" || f.deleteAsks[0].Host != "git.example" || g.kicks != 1 {
+		t.Fatalf("asked %+v, kicks %d", f.deleteAsks, g.kicks)
+	}
+	// A name that isn't an organization: refused, nothing asked, not kept.
+	w = g.post(url.Values{"org": {"a/b"}})
+	if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(g.last(t).Problem, "Pick an organization from the list") {
+		t.Errorf("bad name: %d %q", w.Code, g.last(t).Problem)
+	}
+	if w = g.post(url.Values{"org": {""}}); w.Code != http.StatusBadRequest {
+		t.Errorf("empty: %d", w.Code)
+	}
+	if len(f.deleteAsks) != 1 {
+		t.Errorf("asked again: %+v", f.deleteAsks)
+	}
+	// Without a database, nothing can be removed.
+	g = newRig(t, nil)
+	if w = g.post(url.Values{"org": {"acme"}}); w.Code != http.StatusServiceUnavailable || !strings.Contains(g.last(t).Problem, "needs Mergepace's database") {
+		t.Errorf("no database: %d", w.Code)
+	}
+}
+
+// An htmx press is answered with the block, 200 whatever happened, the
+// problem inside it; on success, the progress of the removal asked for.
+func TestRemoveSwapsItsBlock(t *testing.T) {
+	t.Parallel()
+	f := &fake{List: &admintest.List{Orgs: []store.OrgRow{{Org: "acme", Repos: 1}}}}
+	g := newRig(t, f)
+	g.hx = true
+	w := g.post(url.Values{"org": {"a/b"}})
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || g.last(t).Problem == "" {
+		t.Fatalf("refused: %d %q", w.Code, g.last(t).Problem)
+	}
+	w = g.post(url.Values{"org": {"acme"}})
+	if w.Code != http.StatusOK || g.last(t).Removing == nil || g.last(t).Removing.Org != "acme" {
+		t.Fatalf("removed: %d %+v", w.Code, g.last(t).Removing)
+	}
+}
+
+// Remove asks with the organization's account ID when every repository
+// recorded the same; with none, or two, without one; when the IDs can't be
+// read, nothing is asked and the admin is told to press again.
+func TestRemoveRecordedOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		owners store.RepoOwners
+		err    error
+		want   string // the owner ID asked with; "-" for nothing asked
+	}{
+		{"recorded", store.RepoOwners{IDs: []int64{7}}, nil, "7"},
+		{"a repository without one", store.RepoOwners{IDs: []int64{7}, Unrecorded: true}, nil, ""},
+		{"two accounts", store.RepoOwners{IDs: []int64{7, 8}}, nil, ""},
+		{"none", store.RepoOwners{}, nil, ""},
+		{"unread", store.RepoOwners{}, errors.New("database down"), "-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fake{List: &admintest.List{}, owners: tc.owners, ownersErr: tc.err}
+			g := newRig(t, f)
+			w := g.post(url.Values{"org": {"acme"}})
+			if tc.want == "-" {
+				if w.Code != http.StatusServiceUnavailable || len(f.deleteAsks) != 0 || !strings.Contains(g.last(t).Problem, "press Remove again in a minute") {
+					t.Fatalf("%d, asked %+v", w.Code, f.deleteAsks)
+				}
+				return
+			}
+			if w.Code != http.StatusSeeOther || len(f.deleteAsks) != 1 || f.deleteAsks[0].OwnerID != tc.want {
+				t.Fatalf("%d, asked %+v", w.Code, f.deleteAsks)
+			}
+		})
+	}
+	// Without a code host, the owners aren't read at all.
+	f := &fake{List: &admintest.List{}, ownersErr: errors.New("never read")}
+	g := newRig(t, f)
+	g.host = ""
+	if w := g.post(url.Values{"org": {"acme"}}); w.Code != http.StatusSeeOther {
+		t.Errorf("no host: %d", w.Code)
+	}
+}
+
+// A row whose removal is under way says so, read in one go for the page,
+// and the page's own kick starts a stopped one again; one waiting for its
+// day after an uninstall, one due but not yet checked with the code host,
+// and one with nothing started, keep Remove.
+func TestRowsRemoving(t *testing.T) {
+	t.Parallel()
+	f := &fake{
+		List: &admintest.List{Orgs: []store.OrgRow{{Org: "acme", Repos: 1}, {Org: "due", Repos: 1}, {Org: "later", Repos: 2}, {Org: "nohost", Repos: 1}}},
+		rows: map[string]store.OrgDelete{
+			"acme":   {Org: "acme", Host: "git.example", Reason: store.OrgDeleteAsked, Asked: t0, Due: t0, Started: t0, Done: 1, Total: 2},
+			"due":    {Org: "due", Reason: store.OrgDeleteUninstalled, Asked: t0.Add(-store.OrgDeleteWait), Due: t0.Add(-time.Minute), Total: 2},
+			"later":  {Org: "later", Reason: store.OrgDeleteUninstalled, Asked: t0, Due: t0.Add(store.OrgDeleteWait), Total: 2},
+			"nohost": {Org: "nohost", Reason: store.OrgDeleteAsked, Asked: t0, Due: t0, Started: t0, Done: 1, Total: 2},
+		},
+	}
+	g := newRig(t, f)
+	g.get("/admin")
+	rows := map[string]Org{}
+	for _, r := range g.last(t).Rows {
+		rows[r.Org] = r
+	}
+	if !rows["acme"].Removing || rows["due"].Removing || rows["later"].Removing {
+		t.Errorf("removing: %+v", rows)
+	}
+	// This server can give nohost its code host, so Remove stays.
+	if rows["nohost"].Removing || rows["nohost"].HostKept || !rows["acme"].HostKept {
+		t.Errorf("host: %+v", rows)
+	}
+	if f.reads != 1 {
+		t.Errorf("removals read %d times, want once for the page", f.reads)
+	}
+	if g.kicks != 1 {
+		t.Errorf("kicked %d times, want once", g.kicks)
+	}
+}
+
+// ?removed= says how far the removal asked for got, and starts one that is
+// due or stopped partway; one waiting for its day, or finished, isn't
+// started.
+func TestRemovedShowsProgress(t *testing.T) {
+	t.Parallel()
+	f := &fake{List: &admintest.List{}, rows: map[string]store.OrgDelete{
+		"acme":     {Org: "acme", Host: "git.example", Reason: store.OrgDeleteAsked, Asked: t0.Add(-time.Hour), Due: t0.Add(-time.Hour), Started: t0.Add(-time.Hour), Done: 1, Total: 2},
+		"later":    {Org: "later", Host: "git.example", Reason: store.OrgDeleteAsked, Asked: t0, Due: t0.Add(24 * time.Hour), Total: 2},
+		"uninst":   {Org: "uninst", Reason: store.OrgDeleteUninstalled, Asked: t0, Due: t0.Add(24 * time.Hour)},
+		"finished": {Org: "finished", Host: "git.example", Reason: store.OrgDeleteAsked, Asked: t0, Due: t0, Finished: t0},
+		"nohost":   {Org: "nohost", Reason: store.OrgDeleteAsked, Asked: t0, Due: t0, Started: t0},
+	}}
+	g := newRig(t, f)
+	g.get("/admin?removed=later")
+	if v := g.last(t); v.Removing == nil || !v.RemovingLater || g.kicks != 0 {
+		t.Errorf("later: %+v, kicks %d", v, g.kicks)
+	}
+	g.get("/admin?removed=acme")
+	if v := g.last(t); v.Removing == nil || v.RemovingLater || v.RemovingNoHost || g.kicks != 1 {
+		t.Errorf("acme: %+v, kicks %d", v, g.kicks)
+	}
+	g.get("/admin?removed=uninst")
+	if v := g.last(t); !v.RemovingCheck || !v.RemovingLater {
+		t.Errorf("uninstalled: %+v", v)
+	}
+	g.get("/admin?removed=nohost")
+	if v := g.last(t); !v.RemovingNoHost || !v.CanFillHost {
+		t.Errorf("nohost: %+v", v)
+	}
+	kicks := g.kicks
+	g.get("/admin?removed=finished")
+	if v := g.last(t); v.RemovingNoHost || g.kicks != kicks {
+		t.Errorf("finished: %+v, kicks %d", v, g.kicks)
+	}
+	// One that isn't there says nothing.
+	g.get("/admin?removed=nobody")
+	if v := g.last(t); v.Removing != nil {
+		t.Errorf("unknown: %+v", v.Removing)
+	}
+}

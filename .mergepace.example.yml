@@ -1,0 +1,127 @@
+# Mergepace settings. Every field is optional; the values below are the
+# defaults unless noted.
+# A server reads the file it starts with (--config) as the defaults for every
+# repository; each repository's Settings page changes them per repository.
+# A .mergepace.yml committed to your repository is read only by
+# `mergepace replay` and `mergepace ci`, when they run inside a checkout.
+
+agents:
+  # A pull request counts as an agent's when its branch starts with one of these...
+  branch_prefixes: ["claude/", "codex/", "copilot/", "cursor/", "agent/"]
+  # ...or when its author is one of these accounts (GitHub App bots count automatically).
+  authors: []
+  # An issue assigned to anyone counts as taken: no agent Mergepace starts
+  # gets it. So does one with one of these labels, for agents a person
+  # starts on GitHub by labelling an issue. (Default: none.)
+  labels: []
+
+# Shared files many tasks touch. Used by replay only: its report always lists them.
+# Task routing doesn't use them yet. (Default: none; replay finds them for you.)
+hot_files:
+  # - api/openapi.yaml
+  # - backend/internal/server/routes.go
+  # - "db/migrations/**"
+
+# Files produced by tools. Committing them causes needless conflicts.
+generated: ["**/*.gen.*", "**/*_gen.go", "**/*.pb.go", "**/generated/**",
+  "**/dist/**", "**/*.min.js", "**/*_pb2.py", "**/*_pb2_grpc.py", "**/__generated__/**", "**/*.generated.*"]
+
+pace:
+  target_merge_hours: 2   # aim for pull requests to land within this time
+  min_agents: 1
+  max_agents: 8
+  # At most this many agents started for a repository in any 24 hours
+  # (reviewers and fixes included); 1 to 1000. Each repository can change
+  # it on its Settings page ("Starts a day").
+  daily_starts: 24
+
+ci:
+  settle_seconds: 120     # wait this long after a push before starting heavy jobs
+  batch_main: true        # planned, not used yet: run main's CI once per batch of merges
+  runners: 0              # how many CI runners you have; 0 = unknown (queue length is then ignored)
+
+tasks:
+  label: agent-ready      # open issues with this label are tasks agents can take
+
+# Tasks Mergepace makes itself (docs/tasks.md). Both are off by default.
+docs_tasks: off           # on: after a merge that changed a watched file and no docs, make a "Docs for #N" task
+docs:
+  paths: [docs/**, README*]   # your docs: a docs task's files
+  watch: []               # changes here need docs; docs tasks wait until this is set
+release_notes: off        # weekly, or every_20_merges (any number from 5 to 200)
+release_notes_path: CHANGELOG.md   # the file the release notes go in
+
+leases:
+  ttl_minutes: 120        # a claim on files lasts this long unless renewed
+
+merging:
+  enabled: true           # Mergepace merges agents' pull requests the merge rules allow (needs the app's Contents and Pull requests: read and write); false turns it off for every repository
+
+# Planned, not used yet: setting these changes nothing today.
+revert:
+  enabled: false          # automatic revert of the commit that breaks main (opt-in)
+  max_age_minutes: 60     # only revert commits merged this recently
+
+# When a builder pushes its work but can't open the pull request, Mergepace
+# opens it itself. Off by default: it writes to your repository.
+# handoff:
+#   open_pull_request: false
+
+# How usage counts tokens, per source (the name your usage reporter sends),
+# so budgets and comparisons use one number. Read by the server's file only.
+# Each weight is what one token counts for, from 0 to 100. A source without
+# its own row uses "default"; a weight left out of a row comes from "default",
+# then from the values below. Raw token counts are always kept, so changing
+# these later recomputes the sums.
+usage:
+  weights:
+    default:
+      read: 1             # fresh input
+      cache_write: 1.25   # saved to cache
+      cache_read: 0.1     # re-read from cache
+      written: 5          # output
+      reasoning: 5        # set 0 for a source that already counts reasoning inside "written"
+    # my-agent:           # a source's own row: only the weights that differ
+    #   reasoning: 0
+
+# How long the server keeps raw history: events, agent starts, and usage
+# reports, reservations and assumed rows. Read by the server's file only.
+# From 90 to 730 days; 400 when left out. Old rows are deleted once a day, in
+# small batches. Statistics keep their own limits. Raw rows are what lets
+# usage be worked out again when a weight changes, so lower this only if the
+# database grows too big (the server logs a line once its events table is over
+# 5 GB).
+retention:
+  raw_days: 400
+
+# The server's minimum, read by the server's file only. Every repository's
+# own merge rules are decided together with this floor: a pull request merges
+# only if both allow it. By default failing tests block every merge, whatever
+# a repository's rules say. lock: {merge: {mode: open}} turns it off; a lock:
+# section without merge keeps it. See docs/merge-rules.md.
+lock:
+  merge:
+    mode: stricter          # open | locked | stricter
+    floor:                  # only with mode: stricter; decided with every repository's rules
+      rules:
+        - name: Tests not passing
+          when: {ci: not_passing}
+          then: {kind: never}
+      default: {kind: agent_merges}
+  # Every other setting takes {mode: open | locked | stricter}. They are
+  # checked at start but change nothing yet. stricter only for agents,
+  # risky_files, reviewers, agent_detection, start_budget and starts_paused.
+  label: {mode: open}
+  sources: {mode: open}
+  agents: {mode: open}
+  aim_hours: {mode: open}
+  claim_minutes: {mode: open}
+  instructions: {mode: open}
+  risky_files: {mode: open}
+  reviewers: {mode: open}
+  agent_detection: {mode: open}
+  launchers: {mode: open}
+  start_budget: {mode: open}
+  starts_paused: {mode: open}
+  agent_rules: {mode: open}
+  references: {mode: open}

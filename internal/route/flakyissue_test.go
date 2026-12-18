@@ -1,0 +1,73 @@
+package route
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/mergepace/mergepace/internal/events"
+)
+
+func TestFlakyUnitsAndText(t *testing.T) {
+	t.Parallel()
+	d := events.FlakyDetail("0123456789abcdef", "test (ubuntu)", []string{"TestA", "TestB", "TestC"})
+	names, jobOnly := FlakyUnits(d, 2)
+	if jobOnly || strings.Join(names, ",") != "TestA,TestB" {
+		t.Fatalf("units = %v, jobOnly %v", names, jobOnly)
+	}
+	body := FlakyIssueBody("TestA", false, d, "https://h/runs/9", "")
+	for _, want := range []string{"`TestA`", "test (ubuntu)", "0123456789ab", "Done when: the test passes 50 times in a row", "https://h/runs/9"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if FlakyIssueTitle("TestA") != "Flaky test: TestA" {
+		t.Error("title")
+	}
+
+	jd := events.FlakyDetail("0123456789abcdef", "lint", nil)
+	names, jobOnly = FlakyUnits(jd, 5)
+	if !jobOnly || len(names) != 1 || names[0] != "lint" {
+		t.Fatalf("job only: %v %v", names, jobOnly)
+	}
+	if !strings.Contains(FlakyIssueBody("lint", true, jd, "", ""), "matched by job only") {
+		t.Error("a job-only issue doesn't say so")
+	}
+	if c := FlakyIssueComment("lint", true, jd, "https://h/runs/9"); !strings.Contains(c, "CI job `lint`") || !strings.Contains(c, "once a day") || !strings.Contains(c, "https://h/runs/9") || !strings.Contains(c, "matched by job only") {
+		t.Errorf("comment = %q", c)
+	}
+}
+
+func TestSafeFlakyName(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"TestA/sub_case-1": "TestA/sub_case-1",
+		"x`@acme/everyone": "x__acme/everyone",
+		"a\r\nb  c":        "a b c",
+		"<b>#12</b>":       "_b__12_/b_",
+		"":                 "",
+	} {
+		if got := SafeFlakyName(in); got != want {
+			t.Errorf("SafeFlakyName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if n := len(SafeFlakyName(strings.Repeat("a", 500))); n > 100 {
+		t.Errorf("name of %d characters", n)
+	}
+}
+
+func TestFlakyIssuePathsLine(t *testing.T) {
+	t.Parallel()
+	d := events.FlakyDetailFiles("0123456789abcdef", "test", []string{"TestA", "TestB"}, []string{"pkg/a_test.go", "/etc/passwd"})
+	names, files, jobOnly := FlakyUnitFiles(d, 5)
+	if jobOnly || strings.Join(names, ",") != "TestA,TestB" || strings.Join(files, ",") != "pkg/a_test.go," {
+		t.Fatalf("units = %v, files %q, jobOnly %v", names, files, jobOnly)
+	}
+	if b := FlakyIssueBody("TestA", false, d, "", "pkg/a_test.go"); !strings.Contains(b, "\nPaths: pkg/a_test.go\n") {
+		t.Errorf("body lacks the Paths line:\n%s", b)
+	}
+	for _, bad := range []string{"", "/etc/passwd", "../x.go", "a/../b.go", "a b.go", "https://x/y.go", "a/b/", "x`y.go"} {
+		if b := FlakyIssueBody("TestA", false, d, "", bad); strings.Contains(b, "Paths:") {
+			t.Errorf("file %q gave a Paths line:\n%s", bad, b)
+		}
+	}
+}

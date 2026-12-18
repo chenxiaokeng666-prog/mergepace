@@ -1,0 +1,24 @@
+# The Mergepace worker with Docker Compose (docs/worker-container.md).
+#
+# First start, with the code from Mergepace's Team screen ("Add an agent"):
+#
+#   MERGEPACE_WORKER_IMAGE=<your image> MERGEPACE_CODE=BCDF-GHJK docker compose up -d
+#
+# Later starts need no code: the keys are in the volume.
+#
+#   MERGEPACE_WORKER_IMAGE=<your image> docker compose up -d
+#
+# The same settings as the docker run line: one named volume, no host
+# folders, no Docker socket.
+services:
+  worker:
+    image: ${MERGEPACE_WORKER_IMAGE:?set MERGEPACE_WORKER_IMAGE to the worker image, e.g. ghcr.io/acme/mergepace-worker:latest}
+    container_name: mergepace-worker
+    restart: unless-stopped
+    command: ["--code", "${MERGEPACE_CODE:-}"]
+    volumes:
+      - mergepace-worker:/home/worker
+
+volumes:
+  mergepace-worker:
+    name: mergepace-worker

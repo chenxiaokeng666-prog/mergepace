@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mergepace: agents</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAFAF8}
+a{color:#1F6F5C}a:hover{color:#164F42}
+:focus-visible{outline:2px solid #1F6F5C;outline-offset:2px}
+@media (max-width:600px){button,select,input,summary,.tap{min-height:44px;min-width:44px}main{padding-left:16px!important;padding-right:16px!important}}
+.skip{position:absolute;left:8px;top:-60px;padding:10px 14px;background:#1F6F5C;color:#fff;border-radius:8px;z-index:9}.skip:focus{top:8px}
+</style>
+</helmet>
+<div style="font-family: Inter, system-ui, sans-serif; color: #1D1D1B; background: #FAFAF8; min-height: 100vh">
+  <a class="skip" href="#main">Skip to content</a>
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid #E4E2DC; background: #FFFFFF">
+    <a href="Org.dc.html" style="font-weight: 700; font-size: 17px; color: #1D1D1B; text-decoration: none">Mergepace</a>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Change repository, now mergepace/mergepace" style="display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF; color: #1D1D1B; text-decoration: none">mergepace/mergepace
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></a>
+    <div style="flex: 1"></div>
+    <a href="Menus.dc.html" aria-haspopup="menu" aria-expanded="false" aria-label="Account: octo-owner" style="width: 44px; height: 44px; border-radius: 99px; border: 1px solid #8A8883; background: #F2F1ED; font-size: 14px; font-weight: 600; color: #1D1D1B; text-decoration: none; display: flex; align-items: center; justify-content: center">S</a>
+  </header>
+
+  <main id="main" style="max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px">
+    <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700">mergepace/mergepace</h1>
+      <a href="https://github.com/mergepace/mergepace" style="font-size: 14px">Open on GitHub ↗</a>
+    </div>
+    <nav aria-label="Repository" style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; border-bottom: 1px solid #E4E2DC">
+      <a href="Main.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Overview</a>
+      <a href="Rules.dc.html" style="padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Rules</a>
+      <a href="Connect.dc.html" aria-current="page" style="padding: 12px 14px; font-size: 15px; font-weight: 600; color: #1D1D1B; text-decoration: none; border-bottom: 3px solid #1F6F5C">Agents</a>
+      <a href="Setup.dc.html" style="display: flex; align-items: center; gap: 8px; padding: 12px 14px; font-size: 15px; color: #5F5E5A; text-decoration: none">Setup <span style="font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: #FDF3E1; color: #8A5A00">1 to do</span></a>
+    </nav>
+
+    <section aria-labelledby="yours" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <h2 id="yours" style="margin: 0; font-size: 18px">Your agents</h2>
+      <sc-if value="{{ro}}" hint-placeholder-val="{{ false }}">
+        <p role="note" style="margin: 10px 0 0; padding: 12px 14px; border-radius: 10px; background: #F2F1ED; font-size: 15px">You can see agents and keys here. Pausing agents and making keys needs write access to the repository.</p>
+      </sc-if>
+      <sc-if value="{{noAgents}}" hint-placeholder-val="{{ false }}">
+        <p style="margin: 10px 0 0; font-size: 15px; color: #5F5E5A">No agent has asked for work yet. Add one below; it shows up here after its first request.</p>
+      </sc-if>
+      <sc-for list="{{agents}}" as="a" hint-placeholder-count="2">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid #EFEDE8; margin-top: 8px">
+          <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: {{a.bg}}; color: {{a.fg}}">{{a.status}}</span>
+          <div style="flex: 1 1 280px">
+            <div style="font-size: 15px; font-weight: 600">{{a.name}}</div>
+            <div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">{{a.detail}}</div>
+          </div>
+          <button type="button" aria-label="{{a.actionLabel}}" onClick="{{a.toggle}}" disabled="{{ro}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">{{a.action}}</button>
+        </div>
+      </sc-for>
+      <p style="margin: 8px 0 0; font-size: 14px; color: #5F5E5A">Pause stops new tasks. A paused agent finishes or gives back the task it has. To stop an agent for good, delete its scheduled task or close it where it runs.</p>
+    </section>
+
+    <section aria-labelledby="add" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <h2 id="add" style="margin: 0; font-size: 18px">Add an agent</h2>
+      <sc-if value="{{sharedKey}}" hint-placeholder-val="{{ false }}">
+        <p role="note" style="margin: 10px 0 0; padding: 12px 14px; border-radius: 10px; background: #F2F1ED; font-size: 15px">This server has GitHub sign-in for agents turned off, so only agents that run commands can connect, using the server's shared key. Whoever runs it can turn sign-in on (the MERGEPACE_TOKEN_KEY setting).</p>
+      </sc-if>
+      <fieldset style="border: 0; margin: 14px 0 0; padding: 0">
+        <legend style="font-size: 15px; color: #5F5E5A; padding: 0">Where will it run?</legend>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px">
+          <sc-for list="{{main}}" as="p" hint-placeholder-count="3">
+            <label style="{{p.box}}">
+              <input type="radio" name="where" checked="{{p.checked}}" onChange="{{p.pick}}" style="width: 20px; height: 20px; margin: 2px 0 0; accent-color: #1F6F5C">
+              <span style="display: flex; flex-direction: column; gap: 3px">
+                <span style="font-size: 16px; font-weight: 600">{{p.name}}</span>
+                <span style="font-size: 14px; color: #5F5E5A">{{p.where}}</span>
+                <span style="font-size: 13px; font-weight: 600; color: #1F6F5C">{{p.effort}}</span>
+              </span>
+            </label>
+          </sc-for>
+        </div>
+      </fieldset>
+      <sc-if value="{{showOthers}}" hint-placeholder-val="{{ false }}">
+        <fieldset style="border: 0; margin: 16px 0 0; padding: 0">
+          <legend style="font-size: 15px; color: #5F5E5A; padding: 0">Which agent?</legend>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px">
+            <sc-for list="{{others}}" as="o" hint-placeholder-count="6">
+              <label style="{{o.box}}"><input type="radio" name="other" checked="{{o.checked}}" onChange="{{o.pick}}" style="width: 18px; height: 18px; margin: 0; accent-color: #1F6F5C">{{o.name}}</label>
+            </sc-for>
+          </div>
+        </fieldset>
+      </sc-if>
+
+      <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #EFEDE8">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px">
+          <h3 style="margin: 0; font-size: 17px; flex: 1">{{title}}</h3>
+          <span style="font-size: 13px; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: #F2F1ED; color: #5F5E5A">{{effort}}</span>
+        </div>
+        <sc-if value="{{showOS}}" hint-placeholder-val="{{ false }}">
+          <div role="group" aria-label="Your computer" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px">
+            <sc-for list="{{oses}}" as="o" hint-placeholder-count="3">
+              <button type="button" aria-pressed="{{o.on}}" onClick="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+            </sc-for>
+          </div>
+        </sc-if>
+        <ol style="list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-direction: column; gap: 18px">
+          <sc-for list="{{steps}}" as="s" hint-placeholder-count="3">
+            <li style="display: flex; gap: 14px; align-items: flex-start">
+              <span aria-hidden="true" style="flex: 0 0 30px; height: 30px; border-radius: 99px; background: #E6F2EE; color: #1F6F5C; font-size: 14px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{s.n}}</span>
+              <div style="flex: 1; min-width: 0">
+                <div style="font-size: 15px; font-weight: 600">{{s.title}}</div>
+                <sc-if value="{{s.text}}" hint-placeholder-val="{{ true }}"><div style="font-size: 15px; color: #3D3C39; margin-top: 3px">{{s.text}}</div></sc-if>
+                <sc-if value="{{s.code}}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px">
+                    <code tabindex="0" style="flex: 1 1 320px; min-width: 0; overflow-x: auto; white-space: pre; font-family: 'JetBrains Mono', monospace; font-size: 13px; padding: 12px; border-radius: 8px; background: #F2F1ED; border: 1px solid #D6D4CE">{{s.code}}</code>
+                    <button type="button" aria-label="{{s.copyLabel}}" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Copy</button>
+                  </div>
+                </sc-if>
+                <sc-if value="{{s.locked}}" hint-placeholder-val="{{ false }}">
+                  <div style="margin-top: 8px; padding: 12px; border-radius: 8px; background: #F2F1ED; font-size: 14px; color: #5F5E5A">Make a key in step 2 first. The command appears here with nothing to fill in.</div>
+                </sc-if>
+                <sc-if value="{{s.picker}}" hint-placeholder-val="{{ false }}">
+                  <label style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 15px">Your agent
+                    <select onChange="{{pickAgentCmd}}" style="font: inherit; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px; background: #FFFFFF"><option>Claude Code</option><option>Codex</option><option>Aider</option></select></label>
+                </sc-if>
+                <sc-if value="{{s.button}}" hint-placeholder-val="{{ false }}">
+                  <button type="button" onClick="{{s.onButton}}" style="margin-top: 10px; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 0; background: #1F6F5C; color: #FFFFFF">{{s.button}}</button>
+                </sc-if>
+                <sc-if value="{{s.keyShown}}" hint-placeholder-val="{{ false }}">
+                  <div role="status" style="margin-top: 10px; padding: 12px; border-radius: 8px; background: #FDF3E1; font-size: 14px; color: #6B4600; font-weight: 600">Shown once: copy it now. It works on mergepace/mergepace for 90 days.</div>
+                </sc-if>
+              </div>
+            </li>
+          </sc-for>
+        </ol>
+        <sc-if value="{{connected}}" hint-placeholder-val="{{ false }}">
+          <div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 22px; padding: 14px 16px; border-radius: 10px; background: #E6F2EE; border: 1px solid #C9E2D9">
+            <span style="font-size: 15px; font-weight: 600; color: #1F6F5C; flex: 1 1 300px">✓ Connected. It asked for work at 16:41 and took #12.</span>
+            <a href="Main.dc.html" class="tap" style="font-size: 15px; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border-radius: 8px; background: #1F6F5C; color: #FFFFFF; text-decoration: none">Open the Overview</a>
+          </div>
+        </sc-if>
+        <sc-if value="{{notConnected}}" hint-placeholder-val="{{ true }}">
+        <div role="status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 22px; padding: 14px 16px; border-radius: 10px; background: #F2F1ED">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5F5E5A" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+          <div style="flex: 1 1 300px; font-size: 15px; color: #3D3C39">{{waiting}}</div>
+        </div>
+        </sc-if>
+        <details style="margin-top: 10px">
+          <summary style="font-size: 15px; font-weight: 600; cursor: pointer">Not working after 10 minutes?</summary>
+          <ul style="margin: 8px 0 0; padding-left: 20px; font-size: 15px; color: #3D3C39; display: flex; flex-direction: column; gap: 6px">
+            <sc-for list="{{tips}}" as="t" hint-placeholder-count="3"><li>{{t}}</li></sc-for>
+          </ul>
+        </details>
+      </div>
+    </section>
+
+    <section aria-labelledby="keys" style="margin-top: 24px; background: #FFFFFF; border: 1px solid #E4E2DC; border-radius: 12px; padding: 20px">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+        <h2 id="keys" style="margin: 0; font-size: 18px; flex: 1">Access keys</h2>
+        <sc-if value="{{canMakeKeys}}" hint-placeholder-val="{{ true }}">
+          <a href="#new-key" style="display: inline-flex; align-items: center; text-decoration: none; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #1F6F5C; background: #FFFFFF; color: #1F6F5C">New key</a>
+        </sc-if>
+      </div>
+      <sc-if value="{{perRepoKeys}}" hint-placeholder-val="{{ true }}">
+        <p style="margin: 6px 0 0; font-size: 14px; color: #5F5E5A">For agents that run commands instead of signing in. A key works on this repository only, lasts 90 days, and is shown once.</p>
+        <sc-if value="{{justMade}}" hint-placeholder-val="{{ false }}">
+          <div style="margin-top: 12px; padding: 14px; border-radius: 10px; border: 2px solid #C79A3F; background: #FFFFFF">
+            <label style="display: flex; flex-direction: column; gap: 6px; font-size: 15px; font-weight: 600">What is it for?
+              <input value="GitHub Actions launcher" style="font: inherit; font-weight: 400; min-height: 44px; padding: 0 10px; border: 1px solid #8A8883; border-radius: 8px"></label>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px">
+              <code tabindex="0" style="flex: 1 1 320px; min-width: 0; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px; padding: 12px; border-radius: 8px; background: #F2F1ED; border: 1px solid #D6D4CE">mpt_7f3c9a…e21</code>
+              <button type="button" aria-label="Copy the new key" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #8A8883; background: #FFFFFF; color: #1D1D1B">Copy</button>
+            </div>
+            <div role="status" style="margin-top: 8px; font-size: 14px; font-weight: 600; color: #6B4600">Shown once: copy it now. It works on mergepace/mergepace for 90 days.</div>
+          </div>
+        </sc-if>
+        <sc-if value="{{noKeys}}" hint-placeholder-val="{{ false }}">
+          <p style="margin: 12px 0 0; padding-top: 12px; border-top: 1px solid #EFEDE8; font-size: 15px; color: #5F5E5A">No keys yet. Agents that sign in (Claude Code, Cursor, Codex) don't need one.</p>
+        </sc-if>
+        <sc-if value="{{hasKeys}}" hint-placeholder-val="{{ true }}">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 0; border-top: 1px solid #EFEDE8; margin-top: 12px">
+            <div style="flex: 1 1 280px"><div style="font-size: 15px; font-weight: 600">GitHub Actions launcher <span style="font-family: 'JetBrains Mono', monospace; font-weight: 400; color: #5F5E5A">ID 4k9q2x</span></div><div style="font-size: 14px; color: #5F5E5A; margin-top: 2px">Made Oct 31 by octo-owner · ends Jan 29 · last used 2 h ago</div></div>
+            <button type="button" aria-label="Cancel the key GitHub Actions launcher" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid #B3261E; background: #FFFFFF; color: #8C1D18">Cancel this key</button>
+          </div>
+          <details style="margin-top: 8px">
+            <summary style="font-size: 14px; font-weight: 600; cursor: pointer; color: #8C1D18">A key leaked?</summary>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px">
+              <span style="flex: 1 1 300px; font-size: 14px; color: #3D3C39">Cancel every key for mergepace/mergepace at once. Agents using them stop until you make new ones. Agents that sign in are not affected.</span>
+              <button type="button" style="font: inherit; font-size: 14px; font-weight: 600; min-height: 40px; padding: 0 14px; border-radius: 8px; border: 0; background: #B3261E; color: #FFFFFF">Cancel every key here</button>
+            </div>
+          </details>
+        </sc-if>
+      </sc-if>
+      <sc-if value="{{sharedKey}}" hint-placeholder-val="{{ false }}">
+        <p style="margin: 10px 0 0; font-size: 15px; color: #3D3C39">This server uses one shared key for every repository, set by whoever runs it. Ask them for it. Keys per repository need the server's MERGEPACE_TOKEN_KEY setting.</p>
+      </sc-if>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"agentsState":{"editor":"enum","options":["normal","none"],"default":"normal","section":"Example state"},"firstCall":{"editor":"boolean","default":false,"section":"Example state"},"readOnly":{"editor":"boolean","default":false,"section":"Example state"},"keys":{"editor":"enum","options":["some","just_made","none","shared_server_key"],"default":"some","section":"Example state"},"$preview":{"width":1280,"height":1880}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { p: 'cloud', other: 'cli', os: 'mac', keyMade: false, tasksWritten: false, paused: {}, cmd: 0 }; }
+  renderVals() {
+    const url = 'https://app.mergepace.com/mcp';
+    const os = this.state.os;
+    const install = {
+      mac: 'brew install go\ngo install github.com/mergepace/mergepace/cmd/mergepace@latest\necho \'export PATH="$PATH:$(go env GOPATH)/bin"\' >> ~/.zshrc && source ~/.zshrc',
+      linux: 'go install github.com/mergepace/mergepace/cmd/mergepace@latest\necho \'export PATH="$PATH:$(go env GOPATH)/bin"\' >> ~/.bashrc && source ~/.bashrc',
+      win: 'winget install GoLang.Go\n# Now close PowerShell and open it again, then:\ngo install github.com/mergepace/mergepace/cmd/mergepace@latest'
+    };
+    const keyLine = os === 'win' ? '$env:MERGEPACE_TOKEN="mpt_7f3c9a…e21"' : 'export MERGEPACE_TOKEN=mpt_7f3c9a…e21';
+    const urlLine = os === 'win' ? '$env:MERGEPACE_URL="https://app.mergepace.com"' : 'export MERGEPACE_URL=https://app.mergepace.com';
+    const cmds = ['claude -p "Do the task Mergepace gave you"', 'codex exec "Do the task Mergepace gave you"', 'aider --message "Do the task Mergepace gave you"'];
+    const S = (n, title, text, extra) => Object.assign({ n, title, text: text || '', code: '', button: '', locked: false, picker: false, keyShown: false, onButton: null, copyLabel: 'Copy step ' + n }, extra || {});
+    const signInTips = ['Check that you signed in with a GitHub account that can see mergepace/mergepace.', 'Check that the address ends with /mcp, with no space at the end.', 'Ask the agent to "list Mergepace tools". If it can’t, remove the connection and add it again.'];
+    const P = {
+      cloud: { name: 'Claude Code, in the cloud', where: 'Runs on a schedule, nothing to install', effort: 'About 3 minutes, no typing', os: false, ask: true, tips: signInTips, steps: [
+        S(1, 'Add Mergepace to Claude', 'In claude.ai, open Customize, then Connectors, then Add custom connector. Paste this address and sign in with GitHub. On a Team or Enterprise plan, an owner adds it in the organization’s settings.', { code: url }),
+        S(2, 'Make the builder and the reviewer', 'Mergepace writes both for this repository. In Claude Code on the web, make two scheduled tasks and paste one into each. In each, choose mergepace/mergepace as the repository and turn on the Mergepace connector. Set the builder to every hour and the reviewer to every 2 hours.', this.state.tasksWritten ? { code: 'BUILDER (every hour)\nYou are a builder for mergepace/mergepace. First merge your pull requests that Mergepace says may merge (can_merge). Then ask Mergepace for your next task (next_task) and do only that \u2026\n\nREVIEWER (every 2 hours)\nYou review pull requests in mergepace/mergepace and never take tasks \u2026' } : { button: 'Write the two tasks', onButton: () => this.setState({ tasksWritten: true }) }),
+        S(3, 'Done', 'They start at their next scheduled time. The reviewer never takes tasks, so its approval counts.') ] },
+      local: { name: 'Claude Code, on your computer', where: 'You start it when you want', effort: 'One command', os: true, ask: true, tips: signInTips, steps: [
+        S(1, 'Add Mergepace to Claude Code', 'Run this once in a terminal.', { code: 'claude mcp add --transport http --scope user mergepace ' + url }),
+        S(2, 'Sign in', 'Open Claude Code, type /mcp, choose mergepace and sign in with GitHub.'),
+        S(3, 'Give it work', 'In your copy of the repository, say: "Get your next task from Mergepace and do it."') ] },
+      cursor: { name: 'Cursor', effort: 'Copy and paste', os: false, ask: true, tips: signInTips, steps: [
+        S(1, 'Add Mergepace to Cursor', 'In Cursor’s settings, add a new MCP server and paste this into the file it opens. Sign in with GitHub when Cursor asks.', { code: '{\n  "mcpServers": {\n    "mergepace": { "url": "' + url + '" }\n  }\n}' }),
+        S(2, 'Give it work', 'In the agent chat, say: "Get your next task from Mergepace and do it." For Cursor’s cloud agents, a team admin adds the server in Cursor’s dashboard instead.') ] },
+      codex: { name: 'Codex', effort: 'Two commands', os: true, ask: true, tips: signInTips, steps: [
+        S(1, 'Add Mergepace to Codex', 'Run these in a terminal. The second one opens GitHub sign-in.', { code: 'codex mcp add mergepace --url ' + url + '\ncodex mcp login mergepace' }),
+        S(2, 'Give it work', 'Say: "Get your next task from Mergepace and do it."') ] },
+      copilot: { name: 'GitHub Copilot', effort: 'One click per task', os: false, ask: false, tips: ['Check that Copilot can work in this repository: an organization admin may need to allow it.', 'Check that the issue is assigned to Copilot, not only mentioned.', 'If its pull request shows no test results, press "Approve and run workflows" on it.'], steps: [
+        S(1, 'Check that Copilot can work here', 'Copilot’s cloud agent is on by default with Copilot Pro and Pro+. On Copilot Business or Enterprise, an organization admin turns it on.'),
+        S(2, 'Hand it a task', 'Copilot is started by a person: open a ready issue on GitHub and assign it to Copilot. Mergepace counts the task as taken once it’s assigned.'),
+        S(3, 'Let its tests run', 'GitHub waits for a person to press "Approve and run workflows" on Copilot’s pull requests, unless you turn that off in Copilot’s settings for this repository.'),
+        S(4, 'Merge its work', 'Copilot doesn\u2019t ask Mergepace, so a person merges its pull requests when your rules allow. GitHub doesn\u2019t let the person who assigned the issue approve it: another person or a trusted reviewer account does.') ] },
+      jules: { name: 'Jules', effort: 'Automatic once allowed', os: false, ask: false, tips: ['Check that Jules’ GitHub app can see this repository.', 'Check that Mergepace may manage labels (Setup, Optional).', 'Open the issue: it should carry the label jules.'], steps: [
+        S(1, 'Connect Jules to this repository', 'In Jules, give its GitHub app access to mergepace/mergepace.'),
+        S(2, 'Let Mergepace hand it tasks', 'When a task is free, Mergepace adds the label jules to the issue and Jules starts. Mergepace counts Jules\u2019 pull requests as agent work. If Mergepace can\u2019t manage labels yet, this button takes you to Setup first.', { button: 'Turn on' }) ] },
+      actions: { name: 'GitHub Actions', effort: 'One file, two secrets', os: false, ask: true, tips: ['Check the secrets are set, with exactly these names.', 'Open the Actions tab on GitHub and look at the last run of "Mergepace launcher".', 'If its pull requests show no test results, the GitHub token secret is missing or lacks pull request access.'], steps: [
+        S(1, 'Add two secrets', 'In the repository\u2019s Settings, then Secrets and variables, then Actions, add: your agent\u2019s own API key, and AGENT_GITHUB_TOKEN, a GitHub token that can open pull requests. Without that last one, tests don\u2019t run on the agent\u2019s pull requests. The workflow signs in to Mergepace with GitHub\u2019s identity token, so it needs no Mergepace key. Mergepace never sees these.'),
+        S(2, 'Add the launcher file', 'This opens GitHub with the file already filled in. Choose "Create a new branch and start a pull request". It\u2019s a risky file (GitHub settings), so your rules need a reviewer agent to approve it before it merges.', { button: 'Open the file on GitHub' }) ] },
+      cli: { name: 'Anything with a terminal', effort: 'Three steps', os: true, ask: true, tips: ['Run "mergepace next --repo mergepace/mergepace" by itself: it says what’s wrong.', 'Check the key hasn’t been cancelled (Access keys below).', 'Check that the agent command works on its own.'], steps: [
+        S(1, 'Install the Mergepace command', 'The last line makes the command findable in new terminals.', { code: install[os] }),
+        S(2, 'Make an access key', 'It works on this repository only and is named after this agent, laptop-1.' + (os === 'win' ? ' On Windows, these lines last until you close this PowerShell window.' : ''), this.state.keyMade ? { code: urlLine + '\n' + keyLine, keyShown: true } : { button: 'Make a key for this agent', onButton: () => this.setState({ keyMade: true }) }),
+        S(3, 'Start the worker', 'In the same window, go to your copy of the repository and start it. It asks for a task, runs your agent on it, keeps the task while it works, and asks again. laptop-1 is the name you\u2019ll see in Mergepace.', this.state.keyMade ? { picker: true, code: (os === 'win' ? 'cd C:\\path\\to\\your\\copy' : 'cd ~/path/to/your/copy') + '\nmergepace work --repo mergepace/mergepace --agent laptop-1 -- ' + cmds[this.state.cmd] } : { locked: true }) ] }
+    };
+    const shared = (this.props.keys ?? 'some') === 'shared_server_key';
+    if (shared) {
+      P.cli.steps[1] = S(2, 'Get the shared key', 'Ask whoever runs this server for its shared key, then set it in the terminal.', { code: urlLine + '\n' + (os === 'win' ? '$env:MERGEPACE_TOKEN="<the shared key>"' : 'export MERGEPACE_TOKEN="<the shared key>"') });
+      P.cli.steps[2] = S(3, 'Start the worker', 'It asks for a task, runs your agent on it, keeps the task while it works, and asks again.', { picker: true, code: 'mergepace work --repo mergepace/mergepace -- ' + cmds[this.state.cmd] });
+      P.actions.effort = 'One file, three secrets';
+      P.actions.steps[0] = S(1, 'Add three secrets', 'In the repository\u2019s Settings, then Secrets and variables, then Actions, add: MERGEPACE_TOKEN (the server\u2019s shared key), your agent\u2019s own API key, and AGENT_GITHUB_TOKEN, a GitHub token that can open pull requests.');
+    }
+    const mainKeys = shared ? ['other'] : ['cloud', 'local', 'other'];
+    const otherKeys = shared ? ['cli', 'actions'] : ['cursor', 'codex', 'copilot', 'jules', 'actions', 'cli'];
+    const pSel = shared ? 'other' : this.state.p;
+    const oSel = shared && otherKeys.indexOf(this.state.other) < 0 ? 'cli' : this.state.other;
+    const box = (on) => 'display: flex; gap: 12px; align-items: flex-start; padding: 16px; border-radius: 10px; cursor: pointer; background: ' + (on ? '#E6F2EE' : '#FFFFFF') + '; border: ' + (on ? '2px solid #1F6F5C' : '1px solid #8A8883');
+    const chip = (on) => 'display: flex; align-items: center; gap: 8px; font-size: 15px; min-height: 44px; padding: 0 14px; border-radius: 99px; cursor: pointer; background: ' + (on ? '#E6F2EE' : '#FFFFFF') + '; border: ' + (on ? '2px solid #1F6F5C' : '1px solid #8A8883') + '; font-weight: ' + (on ? 600 : 400);
+    const seg = (on) => 'font: inherit; font-size: 14px; font-weight: ' + (on ? 600 : 400) + '; min-height: 44px; padding: 0 14px; border-radius: 99px; border: 1px solid ' + (on ? '#1F6F5C' : '#8A8883') + '; background: ' + (on ? '#E6F2EE' : '#FFFFFF') + '; color: ' + (on ? '#1F6F5C' : '#1D1D1B');
+    const curKey = pSel === 'other' ? oSel : pSel;
+    const cur = P[curKey];
+    const none = (this.props.agentsState ?? 'normal') === 'none';
+    const keys = this.props.keys ?? 'some';
+    const paused = this.state.paused;
+    const ag = (id, name, detail, status, tone) => {
+      const p = !!paused[id];
+      const tones = { good: ['#E6F2EE', '#1F6F5C'], idle: ['#F2F1ED', '#5F5E5A'], warn: ['#FDF3E1', '#8A5A00'], bad: ['#FCEBEA', '#8C1D18'] };
+      const t = tones[p ? 'idle' : tone];
+      return { name, detail: p ? 'Paused · gets no new tasks' : detail, status: p ? 'Paused' : status, bg: t[0], fg: t[1],
+        action: p ? 'Resume' : 'Pause', actionLabel: (p ? 'Resume ' : 'Pause ') + name,
+        toggle: () => this.setState({ paused: Object.assign({}, paused, { [id]: !p }) }) };
+    };
+    return {
+      noAgents: none,
+      agents: none ? [] : [
+        ag('builder', 'Builder', 'Claude Code, cloud · every hour · working on #12, 20 min in', 'Working', 'good'),
+        ag('reviewer', 'Reviewer', 'Claude Code, cloud · started by Mergepace · approved #27 at 15:31 · never takes tasks', 'Waiting for work', 'idle'),
+        ag('laptop', 'laptop-1', 'Terminal · quiet since 15:10 · #15 was given back at 17:10', 'Quiet', 'warn'),
+        ag('ci', 'GitHub Actions launcher', 'Its access key was cancelled at 16:02 · make a new one below', 'Key cancelled', 'bad') ],
+      main: mainKeys.map((k) => ({
+        name: k === 'other' ? 'Another agent' : P[k].name,
+        where: k === 'other' ? 'Cursor, Codex, Copilot, Jules, GitHub Actions or any terminal' : P[k].where,
+        effort: k === 'other' ? 'Steps for each' : P[k].effort,
+        checked: k === pSel, box: box(k === pSel), pick: () => this.setState({ p: k }) })),
+      showOthers: pSel === 'other',
+      others: otherKeys.map((k) => ({ name: P[k].name, checked: k === oSel, box: chip(k === oSel), pick: () => this.setState({ other: k }) })),
+      oses: [['mac', 'Mac'], ['linux', 'Linux'], ['win', 'Windows']].map(([k, n]) => ({ label: (k === os ? '✓ ' : '') + n, on: String(k === os), style: seg(k === os), pick: () => this.setState({ os: k }) })),
+      showOS: cur.os,
+      title: cur.name,
+      effort: cur.effort,
+      steps: cur.steps,
+      tips: cur.tips,
+      pickAgentCmd: (e) => this.setState({ cmd: e && e.target ? e.target.selectedIndex : 0 }),
+      waiting: cur.ask ? 'Waiting for it to ask Mergepace for work. This turns green by itself.' : 'Waiting for its first pull request. This turns green by itself.',
+      perRepoKeys: !shared, sharedKey: shared,
+      noKeys: keys === 'none', hasKeys: keys === 'some' || keys === 'just_made', justMade: keys === 'just_made',
+      ro: this.props.readOnly ?? false, canMakeKeys: !shared && !(this.props.readOnly ?? false),
+      connected: this.props.firstCall ?? false, notConnected: !(this.props.firstCall ?? false)
+    };
+  }
+}
+</script>
+</body>
+</html>

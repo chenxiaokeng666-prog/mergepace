@@ -1,0 +1,215 @@
+# Rules for agents
+
+Rules for agents are short notes, each with a title, that every agent working in your repositories gets from Mergepace, whatever tool or vendor it comes from. Builders get them with each task. Reviewers get them when they ask whether a pull request may merge, so they can check the pull request against them.
+
+Use them for the things every change must respect: "Anything external goes through the shared integrations base", "No vendor names outside adapters", "Every change ships with its tests". Keep each rule short. Detailed explanations belong in your repository's docs, and a rule can name the file to read.
+
+## Writing them on the Rules page
+
+On a repository's **Rules** page, open **More**, then **Rules for agents**. Under **From above** it shows the rules agents get before this repository's, read only, each marked with where it comes from: "from this server", "from organization acme", "from project Mobile app", and the server's documents. When nothing but the server's rules applies, it says "Only the starter rules apply here" with **Add rules here**. Under them are this repository's own:
+
+- **Add a rule**: give it a title and its text, then press **Save**. To change a rule, edit its title or text and press **Save**; tick **Remove this rule** to take one off. **Discard** puts the page back as saved.
+- **Add a document** (a reference, see below): pick where it is, paste its address and give it a title. Each saved document shows the version pinned and when it was last read. A document Mergepace couldn't read shows why under its name. A document in a repository (`git`) must be in this repository's organization and one you can read yourself: Mergepace asks the code host when you save, and refuses one you can't read ("You can't read … yourself, so you can't add it here").
+- A rule or document can't be longer or more than the limits below; a save over a limit is refused with what to shorten, and nothing is saved. A new document is refused when the organization's references already hold 10 MB.
+- Taking a rule off, or changing the title or text of one, can let a pull request through that was held back before (the rule as it was is no longer sent), so it first lists what gets looser and saves only when you press **Use it**. It asks the same at an organization or project. Adding a rule asks nothing.
+
+An organization's or project's admins can lock rules from its own **Rules** page: under **Rules for agents** (once rules are set there) they pick **Locked** and press **Save the lock**; see [Set rules for an organization](guide/how-to/set-rules-for-an-organization.md#set-rules-for-agents-here).
+
+When the organization or project above locked rules, the section says so ("acme locked rules: nothing new can be added here …"). This repository's rules set before the lock show as text, marked "Added before acme locked rules", with only **Remove this rule**.
+
+Only the repository's admins can change them; everyone else sees the rules as text, with nothing to press. On a public repository, someone without write access sees "From organization acme (not shown)" instead of the organization's and project's rules, as agents with read access get them. Documents show only to people who can push to the repository (and its admins); anyone else sees how many aren't shown, with no titles, addresses or versions. Never put secrets in rules: every agent reads them.
+
+## Gaps Setup points out
+
+A repository's **Setup** page has two optional warnings about rules. They never count against "Setup is done" and never hold back a task or a merge. They come from what Mergepace has saved, so they cost no extra calls to the code host.
+
+- **Only the starter rules apply here**: no organization, project or repository sets rules. **Add rules here** opens this repository's Rules for agents. Admins of the organization also get **Set rules for the organization**. The row goes away once any level sets rules.
+- **A reference can't be read**: a document your rules point to failed its last read. The row lists each one with the reason and **Fix the reference**, which opens the page of the level that lists it. Agents keep getting the last text that was read, if there is one. The row goes away once every reference reads.
+
+## Where rules come from, and how they add up
+
+Rules are set at each level, and they **add up**. An agent gets all of them, in this order:
+
+1. **The server's rules**: `agent_rules` in the server's `.mergepace.yml`.
+2. **The organization's rules**: set for every repository in the organization ([Set rules for an organization](guide/how-to/set-rules-for-an-organization.md)).
+3. **The project's rules**, when the repository is in a project.
+4. **The repository's own rules**: saved with the repository's settings. Principles (a rule that is checked) are written on the repository's **Rules** page, under **Principles**: see below.
+
+A lower level can only add rules. It can never change, hide or remove a rule from above. If two rules disagree, the higher level wins: server, then organization, then project, then repository.
+
+**On a public repository**, the organization's and the project's rules go only to people with write access to it, and their agents (through the connector, an access key from the repository's Team tab, or a run's start key). Anyone with read access only, and the server-wide access key (`MERGEPACE_API_TOKEN`), get the server's rules and the repository's own, and a `rules_version` for just those. When Mergepace can't tell whether the repository is public just now, it counts as public. On a private repository everyone who can read it gets them all.
+
+**When some rules can't be read.** If Mergepace can't read the repository's settings, or its organization's and project's, just then, the answer lists only the server's rules and `rules_note` says which couldn't be read and to ask again before approving or merging. Nothing is left out without saying so, and Mergepace merges nothing in that repository until the rules can be read again.
+
+## Rules for one role
+
+A rule can name the roles it is for: `builder`, `reviewer`, `planner` or `improver`. Leave `roles` out and the rule is for every role, as before. Use it for team text that only one role needs, such as planner steps or house rules for builders, so you keep it here once instead of pasting it into each scheduled task or agent setup.
+
+- A start's `start_info` answer adds the rules for its role to the end of its `role_text`: the server's first, then the repository's. A rule for every role is in every role's text.
+- Task and merge answers (`next_task`, `claim_task`, `renew_claim`, `can_merge`, `approve_pr`) carry the rules for every role and those naming `builder` or `reviewer`, each with its `roles`. Rules only for `planner` or `improver` are in those roles' `role_text` only.
+- A role name that isn't one of the four is refused when saved, and stops the server at start for the server's file, with a message listing the four. It never means "every role". The limits per rule and per level stay the same.
+
+```yaml
+agent_rules:
+  - title: Planner steps
+    text: Write at most 5 tasks per issue.
+    roles: [planner]
+```
+
+## Rules from improvement proposals
+
+The improver can propose a new text for what one role is told. Each proposal shows to the repository's admins under **Needs you** on the repository's page, with what it changes and why, and two buttons:
+
+- **Apply** sets the text of that role's own rule, titled **For builders** (or **For reviewers**, **For planners**, **For improvers**): a rule for that role alone, added to the repository's rules when there is none, changed when there is one, and taken off when the proposed text is empty. It counts toward the limits above. The next start of that role gets it at the end of its `role_text`. The Saved line has **Undo**, which puts the text from before back.
+- **Skip** hides the proposal. The same change isn't proposed again for 30 days.
+
+A proposal for a rule setting works the same way: **Apply** saves it with "Saved: X → Y" and **Undo**, and one that makes a rule looser first lists what gets looser under "Looser:" and saves only when you press **Use it** (**Keep** leaves it as it is). A proposal to file an issue opens it on the code host only when you press **Apply**. People who aren't admins see the proposals without the buttons. Each Apply and Skip is a line in What happened, with who pressed it.
+
+The proposal's title, why and text are what the improver wrote: read them before you apply. Nothing changes until an admin presses Apply.
+
+## Principles: rules that are checked
+
+A principle is a rule with a check. Besides its title and text, it says **how it's checked** and **what happens when it fails**. On a repository's **Rules** page, open **More**: **Principles** lists every principle in force, one line each: its title, how it's checked, when it fails and which level it comes from.
+
+**Write one.** Press **Write one**, then give it a title and a sentence of text, and pick:
+
+- **Checked by**: the reviewer, a rule, or both. A rule looks only at facts (changed files, lines and added text) and never asks an AI. Pick the rule from the list: code changed without tests, files changed without a change in the docs paths you name, a file outside the task's Paths changed, more lines or files than a number, a file in (or outside) some paths changed, or a line added that holds some text.
+- **When it fails**: **Warn** (shown on the merge rules check; the merge goes ahead), **Block merge** (no merge until a newer commit passes) or **Send back** (Block merge, and a builder is sent to fix it). It starts at Warn.
+- Under **More**: the folders it **applies to** (every file when none is ticked) and the folders it skips (**Except in**). Tick them from your repository's top folders; for any other path, open **Other folder** and type it, one per line. Ticking a folder saves the same as typing it (`internal/**` for `internal/`). When Mergepace can't read your folders just then, you type the paths instead.
+
+**Edit or remove.** **Edit** opens the same form; **Remove** takes it off. Every save shows what changed ("Saved: … → …") with **Undo**, and adds a line to Recent changes.
+
+**Looser changes ask first.** An edit that could let a pull request through that failed before (a move down from Send back, removing a check, a bigger number, removing a principle that isn't Advise) lists what gets looser under "Looser:" and saves only when you press **Use it**. It also becomes a Needs-you item for the repository's admins.
+
+**From above.** A principle from the server, your organization or your project shows in the list, read only, marked with where it comes from. On a public repository, the organization's and project's principles show only to people with write access, as in the API; everyone else sees the server's. Your repository can't edit or remove it, only **make it stricter here**: pick a stricter "when it fails" for this repository. Only stricter choices are offered: a principle already at Block merge offers Send back alone. Picking "As set by …" (the server, organization or project that set it) again takes your override off, which is looser, so it asks first. The stricter "when it fails" is the one in force for this repository: agents get it with their rules and the merge rules check decides the principle with it.
+
+**Add from a pack.** Under the list, **Add from a pack** adds a set of principles in one click; change or remove each one after. Each pack line says what it checks and what happens:
+
+| Pack | What it adds |
+|---|---|
+| **Security basics** | No secret-looking text added (rule, Block merge). Risky files need the strong reviewer: it points to the merge rule for risky files and turns it on if it was off (a stricter change, so no "Looser:"). No new outside calls (`net/http`) outside a folder you pick (rule): it starts off; **Edit** it, tick your folder under **Except in** (or type it under **Other folder**) and set it to Warn. |
+| **Small pull requests** | At most 400 lines and at most 20 files (rule, Warn); stays inside the task's Paths (rule, Warn). |
+| **Tests with code** | Code changed without tests (rule, Send back). |
+| **Docs in step** | Code in `src`, `lib`, `app`, `cmd`, `internal` or `pkg` changed without a change in `docs/` or a `.md` file (rule, Warn; **Edit** it to tick your own folders). The reviewer checks that no doc is left wrong (reviewer, Warn). |
+| **Clean code** | No dead code, clear names, no copied blocks, errors say what to do next (reviewer, Warn). |
+
+Pack principles count toward the level's limits (10 blocks, 4,000 characters). A pack that doesn't fit is refused, with how many there would be and what to remove. A pack already on shows **Added**.
+
+After you add a pack, the Saved line ("Saved: added Security basics (3 principles)") has **Undo**: it takes out, in one step, the principles that pack added. One you changed since stays, and the line says so. Taking principles out is looser, so Undo lists what gets looser and asks first. The merge rule for risky files that Security basics turned on stays on; change it in the merge rules.
+
+**Use the defaults keeps them.** **Use the defaults** on the Rules page puts back the page's other settings and leaves your principles and your stricter overrides as they are. To take one off, use its **Remove** (or pick "As set by …" again), which shows what gets looser first.
+
+Only the repository's admins can change principles; everyone else sees the list read only.
+
+**On a public repository.** Principles set by an organization or a project show on the merge rules check, and in `can_merge` for anyone with read access only, as a count ("3 principles from organization fabrikam: 2 pass, 1 fails"), with no titles or reasons. A reviewer whose GitHub account has write access to the repository (through the connector, or an access key made by such a person) gets them in `can_merge`'s `principles` with their `id` and `text`, marked `approve_pr_only`: it answers them only through the `principles` of `approve_pr` or `POST /api/v1/approve`, never in a comment, since everyone can read the pull request's comments. The shared API token never gets them.
+
+## Starter rules
+
+Until you set your own, the server sends five starter rules, shown to agents as "Starter rules from Mergepace":
+
+- **Stay inside the task's Paths**: change only the files you hold. If you need another file, add it with `add_files`; ask on the task only for files it refuses.
+- **Never push to main**: work on your own branch and open a pull request; never push to the default branch.
+- **Never put secrets in code, logs or messages.**
+- **Read before you build**: read the repository's AGENTS.md and the design sections the task names first.
+- **Ask when something is unclear**: when the task, AGENTS.md or the design disagree or leave something open, ask on the task instead of guessing.
+
+## Setting the server's rules
+
+In the server's `.mergepace.yml`:
+
+```yaml
+agent_rules:
+  - title: Anything external goes through the shared base
+    text: |
+      Every call to another service uses internal/integration.
+      Don't add your own HTTP client.
+  - title: No vendor names outside adapters
+    text: Vendor names appear only inside their adapter's package.
+```
+
+Setting `agent_rules` replaces the starter rules. To send no server rules at all, write `agent_rules: []`.
+
+A rule can also be a principle: write its `id` by hand (such as `p1`), and it
+is checked and named. See [settings file](guide/reference/settings-file.md#agent_rules).
+
+Limits, so the rules are always sent whole and nothing is ever cut:
+
+- at most 10 rules per level;
+- at most 2,000 characters per rule (title and text together), and 120 for a title;
+- at most 4,000 characters per level in all.
+
+A file or a save over a limit is refused, with what to shorten. Titles are one line; texts may have line breaks. Never put secrets in rules: every agent reads them.
+
+## References: documents your rules point to
+
+Rules stay short; the detail can live in documents, such as an architecture guide or a handbook. List them as **references**: up to 10 for the server, up to 10 for each organization and each project (on its Rules page, see [set rules for an organization](guide/how-to/set-rules-for-an-organization.md#set-rules-for-agents-here)), and up to 10 for each repository. They add up like the rules: a repository gets the server's, then its organization's, then its project's, then its own. In the server's `.mergepace.yml`:
+
+```yaml
+agent_references:
+  - source: web
+    address: https://docs.example.com/handbook
+    title: Engineering handbook
+  - source: git
+    address: acme/handbook:docs/architecture.md
+    title: Architecture guide
+```
+
+- `source` is where the document is: one of the doc sources this server reads, such as [`web`](doc-sources/web.md) (a page on the internet) or [`git`](doc-sources/git.md) (a file or folder in a repository).
+- `address` is the document's address there, in the form its doc source's page shows.
+- `title` is the name you give it. Mergepace never takes it from the document.
+
+A reference with a source Mergepace doesn't know, an address its source can't use, no title, or the same document twice is refused, saying what to fix. Adding a reference never loosens a rule. Removing one asks first, with a "Looser: references: … no longer sent to agents" line.
+
+**Pinned.** Mergepace reads each reference soon after it's added and **pins** the version it read. A page is read again once a day, each reference at its own time of day. When a newer version turns up, it is **held**: the pinned version stays the one used until a person accepts the new one. An address that can't be read keeps its last pin, and Mergepace notes why ("can't read web:https://…: …").
+
+**Accepting a held version.** A reference with a held version shows "New version of … waiting" under **Rules for agents** on the repository's Rules page. **Show changes** lists the lines that are gone (`-`) and new (`+`); it is the document's own text, shown as it is, and never changes your rules. The repository's admins press **Accept** to make the new version the pinned one; each Accept goes in the repository's audit with the document, its old and new pin, and who accepted it. If a newer version came in while you were reading, Accept doesn't move the pin: the page shows the version that is waiting now. Only the repository's own references are accepted on its page; an organization's or a project's are accepted on that organization's or project's Rules page by the organization's owners, and go in its audit.
+
+**Agents read them through Mergepace.** Answers that carry the rules list the references in force under `references`, never their text, and their pins count in `rules_version`, so a pin that moves shows as changed rules and a held version doesn't. An agent reads one with the `get_reference` tool or `GET /api/v1/references/{id}?repo=` ([agent tools and API](guide/reference/agent-tools-and-api.md#references)), so agents that can't reach the document themselves read it too, and a builder and its reviewer read the same pinned version. A reference that hasn't been read yet isn't listed.
+
+**A principle can name references.** A principle (see [principles](#principles-rules-that-are-checked)) may list `references`: documents from its own level's references, written as the `ref` shown for each (for example `git:acme/app:docs/architecture.md`). Under `agent_rules` in a settings file:
+
+```yaml
+agent_rules:
+  - title: Calls go through the shared client
+    text: Every call to another service uses the shared client.
+    checked_by: reviewer
+    applies_to: ["internal/**"]
+    references: ["git:acme/app:docs/integrations.md"]
+```
+
+Agents get the principle with each reference as `{id, title, ref, pin}` under the principle's own `references`, and read it with `get_reference` only when their task touches the principle's `applies_to` paths (no `applies_to` means every file), so a rule about `internal/**` costs nothing on a docs task. A principle names at most 5, and only references its own level lists: naming one the level doesn't list, or the same one twice, is refused when you save, saying to add it under References first. A reference's text is data for agents; only the principle's own text is an instruction. A change to the referenced file moves the pin and so `rules_version`, as any reference does; naming a reference never loosens a rule, dropping one asks first (see [references](#references-documents-your-rules-point-to)), and Mergepace never fetches a link only because a principle mentions it.
+
+Only people with write access to the repository, and their agents, get references: an access key from the repository's Team tab (its maker's write access is checked with the code host), a run's start key, or the connector signed in as someone with write access. Read-only callers get no `references`, and the server-wide access key (`MERGEPACE_API_TOKEN`) is refused. A reference that isn't public (anything but a `web` page, for now) is never listed for, or sent to, a public repository; when Mergepace can't tell whether the repository is public just now, it counts as public. Mergepace asks the code host by the repository's ID, so a repository renamed or replaced under the same name isn't sent another one's references. The server's own references to a repository file (`git`) go only to the private repositories of that file's organization (`acme/handbook:docs` only to acme's private repositories), and show only on those repositories' Rules screens. Which organization that is comes from the code host when the file is first read, and is kept by the organization's ID, not its name: if acme renames itself, its repositories still get the file, and an organization that later takes the name acme gets nothing. The server's other references are sent only when they're `web` pages. An organization's and a project's references go only to agents with write access to a repository of theirs, and only while the code host says, on that answer, that the repository still belongs to the organization: a repository moved to another organization gets none of the old organization's references from its next answer, even if Mergepace never heard about the move. Each read an agent makes is counted in the repository's numbers, not listed in its recent events.
+
+Repository files (`git`) are read through the code host Mergepace is connected to, pinned to a commit, and aren't read on a timer: a push to the branch the reference reads (the one after `@`, or the repository's default branch) has it read at once. When the code host reports that branch protected with required reviews (a ruleset's pull request rule, or classic branch protection, asking for at least one approval), the pin **moves on its own** to the pushed commit, since the repository's own reviews decided the change; Mergepace records each such move with the old and new pin and who pushed it. A push to any other branch, or one whose protection Mergepace can't read just then, is read and **held** for **Accept** like any new version. Reading classic branch protection needs the App's optional Administration permission (see [the GitHub App](github-app.md)); without it, a branch protected only by classic rules always holds a pushed version for **Accept**. A ruleset needs no extra permission. A wiki (`owner/repo.wiki`) isn't read on a push. The first read keeps the repository's ID, so a renamed or moved repository is still read under its new name, and a repository that takes its old name is never read in its place. A repository's `git` reference is read only if, at that first read, the file's repository still belongs to the same organization: one moved to another organization before it was first read isn't read, and says "… belongs to another organization now" under its name, with nothing pinned. Copy the document into a repository of your organization instead. After that, every read first asks the code host who owns the repository now, by its ID, even if Mergepace never heard about a move. If it moved to another organization, Mergepace reads nothing from it, keeps no new version, drops any version waiting for **Accept**, and stops sending the reference to agents. Under its name it says "Can't send … : it moved to another organization", followed by what to do. The same happens at the server level. If Mergepace can't tell who owns it just then (the repository was deleted, Mergepace can no longer see it, or there's no code host connection), it stops sending it the same way and says "Can't send … : Mergepace couldn't check which organization …". A stopped reference is read again about once a day; once its repository is back with the organization it was added for, the pinned version is sent again, and any newer version waits for **Accept** as usual. A `git` reference is never sent to a public repository, even when the file's repository is public.
+
+**Kept in the database.** The pinned and held text is saved, so a restart or another copy of the server uses the same pins and reads nothing again. The references of one organization hold at most 10 MB of text together (and the server's at most 10 MB): past that, a new version isn't kept, the pin stays, and adding a reference is refused: "References at acme already hold 10 MB. Remove one first."
+
+## What agents receive
+
+These answers carry the rules in force for the repository:
+
+- `next_task` and `claim_task`, when they hand out a task;
+- `can_merge` and `approve_pr`.
+
+The API, the connector (MCP) and the command line with `--json` all give the same answer fields:
+
+- `rules`: a list of `{title, text, from}`, where `from` says the level (`server`, `organization`, `project` or `repository`), its name and a `label` such as "Starter rules from Mergepace", "Rules from organization acme" or "Rules from repository acme/app", and `added_before_lock` on rules set below a level that locked rules after them;
+- `rules_version`: a short code that changes whenever the rules change;
+- `rules_note`: "Follow these rules; reviewers check them. If rules disagree, the higher level wins: server, then organization, then project, then repository."
+- `references`: the documents the rules point to, for callers with write access, each as `{id, title, ref, pin, from}`; read one with `get_reference` and its `id`.
+
+The connector's instructions tell agents to read the rules before they start a task and before they approve a pull request.
+
+When a reviewer approves, Mergepace records the `rules_version` it worked out for that reviewer on the approval. A later change to the rules does not undo an approval already given.
+
+Mergepace never judges code against the rules itself: it makes no AI calls. Reviewer agents check pull requests against them, and your merge rules decide who must approve.
+
+## Using the same text in your agents' own settings
+
+Most agent tools also read their own instruction files or organization settings. To keep every agent on the same rules, put the same text there too, or point those files at this list:
+
+- **AGENTS.md** in the repository: read by most agents. Add one line such as "Mergepace sends the rules for agents with each task; follow them."
+- **Vendor organization settings**: Claude Code's managed CLAUDE.md, GitHub Copilot's organization instructions or Cursor's team rules reach only that vendor's agents. Copy the same rules there if you use them, so agents get the rules even when they work outside Mergepace.
+
+Mergepace doesn't write these files or settings for you.

@@ -1,0 +1,389 @@
+package web
+
+// A red merge train splits in halves (#5871; docs/design/launch, "Merge
+// train when the code host has no queue", "Red train"). Each half is tested
+// as its own train (mergepace/train/<n>, made from the base branch's head at
+// the time), one after another, down to single pull requests
+// (mergequeue.Running.Red):
+//   - a green half lands as a green train does (trainLand, landPull), and
+//     the next half is built on what it landed;
+//   - a single pull request that is red is tested once more, alone: green
+//     then, it lands, and its check was flaky (a `flaky` event) only when
+//     the retry tested the same commits as the failed run (its head on the
+//     same base head, saved with the retry as RetryBase and RetryHead;
+//     #6271): a pass on other commits says nothing about the failure;
+//   - red again, it is blamed: it leaves the train with the reason "failed in
+//     train: <check>" and merges on its own again, as before trains (it never
+//     joins another train on that head: its train ended "red"); the rest go
+//     on.
+//
+// The halves still to test and the pull requests blamed are saved with the
+// running train (store.MergeTrain's Halves, RetryCheck, RetryBase,
+// RetryHead, Blamed, SplitOf),
+// and the next half's train starts in the same transaction that ends the
+// one before (NextMergeTrain), so a restart or another server copy carries
+// on the split from the saved train; only the copy that moves the saved
+// train from testing to landing acts on its CI. Every save that changes
+// the halves is guarded (store.MergeTrainIf): it applies only while the
+// train is still in the state and with the halves that copy read, else
+// the copy reads it again and decides again, so a pull request that left a
+// half is never written back by a copy working from an older read (#5981).
+//
+// Nothing gets looser: a red or unfinished train merges nothing; a new push,
+// changes asked, a lost approval or a close takes a pull request out of the
+// split; trains turned off, a red main, the stop after a bad merge or the
+// hourly cap (trainOps.halted) stop the split, and its pull requests go back to
+// merging as without it. Each train's branch is deleted when it ends. A
+// split reads nothing more per event than the CI result each train waits
+// for, and the base branch's head when it builds the next half.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mergepace/mergepace/internal/events"
+	"github.com/mergepace/mergepace/internal/mergequeue"
+	"github.com/mergepace/mergepace/internal/store"
+)
+
+// trainRed acts on repo's red train run (trainCIDone), once: only the copy
+// that moves the saved train from testing to landing. Nothing merges from
+// it. Two or more pull requests split in halves; a single one is tested
+// once more, or, red on that retry too, is blamed; then the next half is
+// built (trainNext).
+func (s *Server) trainRed(ctx context.Context, repo string, run mergequeue.Running, check string) {
+	ts := s.trainStore()
+	if ts == nil {
+		return
+	}
+	ok, err := ts.MoveMergeTrain(ctx, repo, run.Number, store.MergeTrainTesting, store.MergeTrainLanding, s.Now())
+	if err != nil || !ok {
+		return // another copy acts on it
+	}
+	next := run.Red(check)
+	why := "split"
+	if next.Blamed != nil {
+		// Ended "red" with only the blamed pull request in it: it never
+		// joins another train on this head (MergeTrainFailed).
+		why = "red"
+		s.trainBlame(ctx, repo, run, *next.Blamed)
+	}
+	s.Log.Info("merge train: its tests failed, so nothing merges from it; its pull requests are tested in halves", "repo", repo, "train", run.Number, "prs", run.Numbers(), "check", check, "halves", len(next.Halves))
+	s.trainNext(ctx, repo, run, why, func(r mergequeue.Running) mergequeue.Next { return r.Red(check) })
+}
+
+// trainBlame takes pull request b out of the split: it failed alone, on
+// its retry too. It leaves with "failed in train: <check>" and merges on
+// its own again, as before trains (checked again now).
+func (s *Server) trainBlame(ctx context.Context, repo string, run mergequeue.Running, b mergequeue.Blamed) {
+	s.trainFix(repo, []mergequeue.TrainPull{b.TrainPull}, b.Check).Blame(ctx, b)
+	s.Log.Info("merge train: a pull request failed alone, so it leaves the train", "repo", repo, "train", run.Number, "pr", b.Number, "check", b.Check)
+	s.queueCheck(repo, b.Number)
+}
+
+// trainFlaky records that pull request f's check failed when it was tested
+// alone and passed on the retry (run) of the same commits: a flaky check,
+// not its failure ("Flaky tests don't stop the team"). The caller has
+// f from run.Green, which names one only when the retry tested the same
+// pull request head on the same base head as the failed run (#6271).
+func (s *Server) trainFlaky(repo string, run mergequeue.Running, f mergequeue.Blamed) {
+	s.Log.Info("merge train: a check failed alone and passed when tested once more, so it counts as flaky", "repo", repo, "train", run.Number, "pr", f.Number, "check", f.Check)
+	if s.Events != nil {
+		s.Events.Add(events.Event{Repo: repo, Kind: events.Flaky, PR: f.Number, Detail: events.FlakyDetail(run.Head, f.Check, nil)})
+	}
+}
+
+// trainNext ends train run of repo with why and moves its split on to the
+// next half (step(run).Halves[0]), saved in the same step, then builds it.
+// With no half left, the train just ends. Trains turned off, a red main or
+// the stop after a bad merge stop the split: the pull requests still
+// waiting are checked again, and merge as without a train. The caller
+// moved run to landing: it ends only while it is still there with the
+// halves this copy read, so a pull request another copy took out of a half
+// meanwhile (trainOutOfSplit) is never written back; then the halves are
+// read again and step decides again. run.Branch is deleted, unless it is
+// "" (a landed train's: Land deleted it).
+func (s *Server) trainNext(ctx context.Context, repo string, run mergequeue.Running, why string, step func(mergequeue.Running) mergequeue.Next) {
+	ts, ops := s.trainStore(), s.train().opsFor(s)
+	for try := 1; ; try++ {
+		next := step(run)
+		if len(next.Halves) == 0 {
+			s.trainEnd(ctx, repo, run, why)
+			return
+		}
+		waiting := slices.Concat(next.Halves...)
+		if ts == nil || !s.trainOn(ctx, repo) || ops.halted(ctx, repo) {
+			s.Log.Info("merge train: trains are off, main's tests fail or merging stopped, so the split stops", "repo", repo, "train", run.Number)
+			s.trainEnd(ctx, repo, run, why)
+			s.trainRequeue(repo, waiting)
+			return
+		}
+		saved := store.MergeTrain{BaseBranch: run.BaseBranch, RetryCheck: next.RetryCheck, RetryBase: next.RetryBase, RetryHead: next.RetryHead, SplitOf: run.SplitOf,
+			If: &store.MergeTrainIf{State: store.MergeTrainLanding, Halves: savedHalves(run.Halves)}}
+		if saved.SplitOf == 0 {
+			saved.SplitOf = run.Number
+		}
+		saved.Halves = savedHalves(next.Halves)
+		blamed := slices.Clone(run.Blamed)
+		if next.Blamed != nil {
+			blamed = append(blamed, *next.Blamed)
+		}
+		for _, b := range blamed {
+			saved.Blamed = append(saved.Blamed, store.MergeTrainBlamed{PR: b.Number, Head: b.Head, Check: b.Check})
+		}
+		n, err := ts.NextMergeTrain(ctx, repo, run.Number, why, saved, s.Now())
+		if errors.Is(err, store.ErrMergeTrainEnded) {
+			return // another copy moved it on, or ended it
+		}
+		if errors.Is(err, store.ErrMergeTrainMoved) && try < trainMovedTries {
+			// A pull request left a half meanwhile: decide again on the
+			// halves as saved now.
+			fresh, ok := s.trainReread(ctx, repo, run.Number)
+			if !ok {
+				return
+			}
+			run.Halves = fresh.Halves
+			continue
+		}
+		if err != nil {
+			s.Log.Warn("merge train: couldn't save the next half, so the split stops", "repo", repo, "train", run.Number, "err", err)
+			s.trainEnd(ctx, repo, run, why)
+			s.trainRequeue(repo, waiting)
+			return
+		}
+		s.forgetTrainKnown(repo)
+		s.trainDropBranch(ctx, repo, run.Branch)
+		s.trainBuildHalf(ctx, repo, runningOf(store.MergeTrain{Number: n, State: store.MergeTrainBuilding, BaseBranch: saved.BaseBranch,
+			Halves: saved.Halves, RetryCheck: saved.RetryCheck, RetryBase: saved.RetryBase, RetryHead: saved.RetryHead, Blamed: saved.Blamed, SplitOf: saved.SplitOf}))
+		return
+	}
+}
+
+// trainMovedTries is how many times a copy reads a split train again after
+// another copy changed its halves under it (store.ErrMergeTrainMoved), before
+// it gives up: then the split stops, or the pull request stays in it and
+// landing decides it again at its exact head. Both fail closed.
+const trainMovedTries = 3
+
+// trainReread is repo's running train n as saved now, read again after a
+// guarded save found it changed; ok is false when n doesn't run any more
+// (another copy ended it or moved it on) or it can't be read.
+func (s *Server) trainReread(ctx context.Context, repo string, n int) (mergequeue.Running, bool) {
+	s.forgetTrainKnown(repo)
+	ts := s.trainStore()
+	if ts == nil {
+		return mergequeue.Running{}, false
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trainSavedFor)
+	t, ok, err := ts.MergeTrainRunning(rctx, repo)
+	cancel()
+	if err != nil || !ok || t.Number != n {
+		return mergequeue.Running{}, false
+	}
+	return runningOf(t), true
+}
+
+// trainBuildHalf builds the next half of a split, saved as run (building,
+// its halves still to test): the first half's pull requests merged into
+// run's branch from the base branch's head now. A half whose every pull
+// request now conflicts is skipped. It ends the train when nothing is left
+// to test, or when the half can't be built or saved (the pull requests
+// waiting are checked again then).
+func (s *Server) trainBuildHalf(ctx context.Context, repo string, run mergequeue.Running) {
+	ts, h, ops := s.trainStore(), s.trainHost(), s.train().opsFor(s)
+	stop := func(why string, left []mergequeue.TrainPull) {
+		s.trainEnd(ctx, repo, run, why)
+		s.trainRequeue(repo, left)
+	}
+	if ts == nil || h == nil {
+		stop("not_built", run.AllPulls())
+		return
+	}
+	info, err := h.Repo(ctx, repo)
+	if err != nil || info.ID == "" {
+		s.Log.Warn("merge train: couldn't read the repository on the code host, so the split stops", "repo", repo, "train", run.Number, "err", err)
+		stop("unread", run.AllPulls())
+		return
+	}
+	halves, retry, tries := run.Halves, run.RetryCheck, 1
+	for len(halves) > 0 {
+		group, rest := halves[0], halves[1:]
+		t := s.trainFix(repo, group, "")
+		base, err := ops.baseHead(ctx, repo, run.BaseBranch)
+		if err != nil {
+			s.Log.Warn("merge train: couldn't read the base branch, so the split stops", "repo", repo, "train", run.Number, "err", err)
+			stop("unread", slices.Concat(halves...))
+			return
+		}
+		built, err := t.BuildHalf(ctx, info.ID, run.Number, base, group)
+		if err != nil {
+			s.Log.Warn("merge train: couldn't build the next half, so the split stops", "repo", repo, "train", run.Number, "err", err)
+			stop("not_built", slices.Concat(halves...))
+			return
+		}
+		if built.Branch == "" {
+			halves, retry = rest, "" // every one conflicts now: each left with its fix start
+			continue
+		}
+		half := built.Half(run.BaseBranch, s.Now(), rest, retry, run)
+		saved := savedOf(half, store.MergeTrainTesting)
+		// Only while the train is still building with the halves it was
+		// saved with: a pull request that left a half meanwhile is never
+		// built at its old head (#5981).
+		saved.If = &store.MergeTrainIf{State: store.MergeTrainBuilding, Halves: savedHalves(run.Halves)}
+		err = ts.SaveMergeTrain(ctx, repo, saved, s.Now())
+		if errors.Is(err, store.ErrMergeTrainMoved) && tries < trainMovedTries {
+			// Build again from the halves as saved now.
+			t.End(ctx, info.ID, built.Branch)
+			fresh, ok := s.trainReread(ctx, repo, run.Number)
+			if !ok {
+				return // another copy ended it, or moved it on
+			}
+			run.Halves = fresh.Halves
+			halves, retry, tries = run.Halves, run.RetryCheck, tries+1
+			continue
+		}
+		if err != nil {
+			s.Log.Warn("merge train: couldn't save the next half, so the split stops", "repo", repo, "train", run.Number, "err", err)
+			t.End(ctx, info.ID, built.Branch)
+			stop("unsaved", slices.Concat(halves...))
+			return
+		}
+		s.forgetTrainKnown(repo)
+		for _, p := range half.Pulls {
+			s.holdMerge(mergeAnswer{Repo: repo, PR: p.Number, Head: p.Head}, inTrainWhy(half), time.Time{})
+		}
+		s.Log.Info("merge train: testing a half of a red train", "repo", repo, "train", half.Number, "split_of", half.SplitOf, "prs", half.Numbers(), "retry", half.RetryCheck != "", "waiting", len(half.Halves))
+		return
+	}
+	s.trainEnd(ctx, repo, run, "done")
+}
+
+// trainOutOfSplit takes pull request pr out of repo's split run (a new
+// push, changes asked, a lost approval, closed): waiting in a later half, it
+// is dropped from it; in the half testing now, that half's run no longer
+// counts, so the split moves on without it (the rest of that half first).
+// It says whether pr was in the split.
+func (s *Server) trainOutOfSplit(ctx context.Context, repo string, run mergequeue.Running, state string, pr int, why string) bool {
+	ts := s.trainStore()
+	if ts == nil {
+		return false
+	}
+	for try := 1; ; try++ {
+		if _, waiting := run.Waiting(pr); !waiting {
+			break
+		}
+		// Saved only while the train is still in the state and with the
+		// halves read here: another copy building the next half or moving
+		// the split on works from its own read, and must not write pr back.
+		saved := savedOf(withHalves(run, mergequeue.Without(run.Halves, pr)), state)
+		saved.If = &store.MergeTrainIf{State: state, Halves: savedHalves(run.Halves)}
+		err := ts.SaveMergeTrain(ctx, repo, saved, s.Now())
+		if err == nil {
+			s.forgetTrainKnown(repo)
+			s.trainUnready(repo, pr)
+			s.Log.Info("merge train: a pull request left a half still to test", "repo", repo, "train", run.Number, "pr", pr, "why", why)
+			return true
+		}
+		if !errors.Is(err, store.ErrMergeTrainMoved) || try >= trainMovedTries {
+			return false // ended, or can't be saved: landing decides each pull request again anyway
+		}
+		// Changed meanwhile: read it again, pr may be building or testing now.
+		s.forgetTrainKnown(repo)
+		var running bool
+		run, state, running, err = s.trainRunning(ctx, repo)
+		if err != nil || !running || !splitting(run) {
+			return false
+		}
+	}
+	if _, in := run.Pull(pr); !in || state != store.MergeTrainTesting {
+		return false
+	}
+	ok, err := ts.MoveMergeTrain(ctx, repo, run.Number, store.MergeTrainTesting, store.MergeTrainLanding, s.Now())
+	if err != nil || !ok {
+		return false
+	}
+	s.trainUnready(repo, pr)
+	s.Log.Info("merge train: a pull request left the half testing now, so the split goes on without it", "repo", repo, "train", run.Number, "pr", pr, "why", why)
+	rest := mergequeue.Without([][]mergequeue.TrainPull{run.Pulls}, pr)
+	s.trainNext(ctx, repo, run, "out", func(r mergequeue.Running) mergequeue.Next {
+		return mergequeue.Next{Halves: append(slices.Clone(rest), r.Halves...)}
+	})
+	return true
+}
+
+// splitting says whether run is a half of a red train's split, or has
+// halves still to test.
+func splitting(run mergequeue.Running) bool {
+	return run.SplitOf > 0 || len(run.Halves) > 0
+}
+
+// trainHas says whether pull request pr is in run, testing now or waiting
+// in a half still to test, and at which head.
+func trainHas(run mergequeue.Running, pr int) (mergequeue.TrainPull, bool) {
+	if p, ok := run.Pull(pr); ok {
+		return p, true
+	}
+	return run.Waiting(pr)
+}
+
+// trainDropBranch deletes a train's branch: its train ended or moved on.
+func (s *Server) trainDropBranch(ctx context.Context, repo, branch string) {
+	h := s.trainHost()
+	if h == nil || branch == "" {
+		return
+	}
+	if info, err := h.Repo(ctx, repo); err == nil && info.ID != "" {
+		mergequeue.Train{Host: h}.End(ctx, info.ID, branch)
+	}
+}
+
+// withHalves is run with halves still to test.
+func withHalves(run mergequeue.Running, halves [][]mergequeue.TrainPull) mergequeue.Running {
+	run.Halves = halves
+	return run
+}
+
+// savedHalves are halves as saved.
+func savedHalves(halves [][]mergequeue.TrainPull) [][]store.MergeTrainPull {
+	var out [][]store.MergeTrainPull
+	for _, h := range halves {
+		out = append(out, savedPulls(h))
+	}
+	return out
+}
+
+// savedPulls are pulls as saved.
+func savedPulls(ps []mergequeue.TrainPull) []store.MergeTrainPull {
+	return mapPulls(ps, func(p mergequeue.TrainPull) store.MergeTrainPull {
+		return store.MergeTrainPull{PR: p.Number, Head: p.Head, After: p.After}
+	})
+}
+
+// trainPulls are saved pull requests as the train kind reads them.
+func trainPulls(ps []store.MergeTrainPull) []mergequeue.TrainPull {
+	return mapPulls(ps, trainPull)
+}
+
+// trainPull is saved pull request p as the train kind reads it.
+func trainPull(p store.MergeTrainPull) mergequeue.TrainPull {
+	return mergequeue.TrainPull{Number: p.PR, Head: p.Head, After: p.After}
+}
+
+// mapPulls is ps, each turned by f: a train's pull requests between their
+// saved and their running forms.
+func mapPulls[P, Q any](ps []P, f func(P) Q) []Q {
+	out := make([]Q, len(ps))
+	for i, p := range ps {
+		out[i] = f(p)
+	}
+	return out
+}
+
+// The words for a pull request waiting in a half still to test.
+func halfWaitsWhy(r mergequeue.Running) string {
+	return fmt.Sprintf("In a red merge train's split: Mergepace tests it in a later half, after merge train #%d (%s).", r.Number, trainRefs(r.Numbers()))
+}
