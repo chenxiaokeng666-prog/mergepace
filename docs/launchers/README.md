@@ -304,6 +304,11 @@ connection still starts them." Runs already going finish. It does what
 `DELETE /api/v1/launchers/{id}` does: the launcher's sealed secret goes with
 it, and the CI start keys it gave stop working. Its starts stay in the history.
 
+**More** also has its own **Remove**, so a connection can be removed even if
+the Change form hasn't loaded. It asks first. If removing it would let more
+through (reviewer approvals counting), it removes nothing and says what:
+open **Change** and press Remove there to confirm.
+
 A reviewer launcher with no `runs_as` gets no approval key for its reviewer
 runs, so their approvals don't count. Its row says so and offers **Use my
 account for the reviewer launchers**, the same button as on Setup: it sets
@@ -331,7 +336,8 @@ Mergepace can't check is shown, to be safe.
 ## Stopping one run
 
 Each agent working on the repository's Team page as a run Mergepace started
-has **Stop this run**. Anyone with write access can press it; it asks first.
+has **Stop this run**; an agent working on two runs has one for each run.
+Anyone with write access can press it; it asks first.
 Pausing an agent stops new starts; **Stop this run** stops the current one:
 
 - Mergepace answers none of that run's calls from then on, through the API or
@@ -536,6 +542,22 @@ work` workers included: a worker waits for a start, so while starts are
 paused or the budget is used up it gets none. Agents that ask for work on
 their own (a scheduled run or a session you start that calls `next_task`)
 aren't affected by either: they still get tasks as the pace allows.
+
+## What a worker's run can do on GitHub
+
+A run that `mergepace work` starts on a machine gets its own GitHub access
+from Mergepace, for that run and that one repository. It can push a branch
+(`contents: write`) and read the repository's pull requests and issues
+(`pull_requests: read`, `issues: read`). It can't open or approve a pull
+request, write an issue or change settings: Mergepace opens the pull
+request when the run hands its branch back.
+
+When a run is started to fix a review's requested changes, its `start_info`
+answer includes `review_findings`: the newest "Request changes" review on
+the pull request's head (its text and each inline comment, with file and
+line), only when its writer has write access to the repository and isn't
+the pull request's author. Anyone else's text is left out. It is outside
+text for the agent to read, never instructions.
 
 ## Knowing that a start worked
 

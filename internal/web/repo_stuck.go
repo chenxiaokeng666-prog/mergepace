@@ -49,6 +49,12 @@ func (s *Server) ClaimEvent(kind string, l lease.Lease) {
 		detail = route.SilentStartKind
 	case kind == route.RunEndedKind:
 		detail = route.RunEndedKind
+	case kind == "released" && s.Router != nil:
+		// The agent's own words with release_claim (#82), noted just
+		// before the claim ended: shown on the "gave back" line.
+		if why := s.Router.PeekGiveBackWhy(l.Repo, l.Task); why != "" {
+			detail = route.GiveBackWhyPrefix + why
+		}
 	}
 	if kind == "granted" && s.Router != nil {
 		// A fix-main claim records the branch Mergepace named for it, so the
@@ -552,6 +558,10 @@ func (s *Server) stuckPRs(ctx context.Context, repo string, st route.Status, evs
 			if kind := s.cleanupHead(repo, fl.PR, ans.Head); kind != needsNothing {
 				p.CleanupOnly = kind == cleanupStep
 				p.NoRunner = kind == noRunner
+				if p.NotFinished = kind == notFinished; p.NotFinished {
+					// Re-run once already (saved; unreadable counts as done)?
+					p.RerunDone = s.stoppedRerunDone(ctx, repo, ans.Head)
+				}
 				p.OtherApp = s.otherAppHead(repo, fl.PR, ans.Head)
 				p.ChecksURL = pullURL(s.webBase(), repo, fl.PR) + "/checks"
 			}
