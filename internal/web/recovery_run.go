@@ -10,6 +10,7 @@ import (
 
 	"github.com/mergepace/mergepace/internal/config"
 	"github.com/mergepace/mergepace/internal/dispatch"
+	"github.com/mergepace/mergepace/internal/launcher"
 	"github.com/mergepace/mergepace/internal/listcache"
 	"github.com/mergepace/mergepace/internal/recovery"
 	"github.com/mergepace/mergepace/internal/store"
@@ -85,6 +86,9 @@ type recoveryMem struct {
 	mu      sync.Mutex
 	told    *listcache.LRU[string, recoveryTold]
 	running map[string]bool
+	// fixes are the fixer asks not yet read by a dispatcher run, by
+	// repository (recovery_actions.go).
+	fixes *listcache.LRU[string, map[int]string]
 }
 
 type recoveryTold struct {
@@ -100,9 +104,30 @@ func (s *Server) recoveryMemory() *recoveryMem {
 		s.recoveryMem = &recoveryMem{
 			told:    listcache.NewLRU[string, recoveryTold](recoveryRepos, recoveryRepos, func(string) string { return "" }),
 			running: map[string]bool{},
+			fixes:   listcache.NewLRU[string, map[int]string](recoveryRepos, recoveryRepos, func(string) string { return "" }),
 		}
 	}
 	return s.recoveryMem
+}
+
+// recoveryRefsFor adds the targets saved facts name to facts, from what the
+// dispatcher's run read: the launchers are read from saved data only, and
+// only when starts were read (no code host read; with levels unknown, no
+// connections are named: fail closed).
+func (s *Server) recoveryRefsFor(ctx context.Context, repo string, facts *recovery.Facts, held []dispatch.HeldReason, findings []watchdog.Finding, pulls []watchdogPull, starts []launcher.Start, now time.Time) recoveryRefs {
+	in := recoveryInputs{held: held, findings: findings, starts: starts, pulls: pulls, now: now}
+	if len(starts) > 0 && s.Launch.Store != nil {
+		if ls, err := s.launchersOf(ctx, repo, false); err == nil {
+			in.launchers = ls
+		}
+	}
+	return recoveryTargets(facts, in, func(pr int) bool {
+		if s.rerunner() == nil {
+			return false
+		}
+		_, _, ok := s.otherAppPendingMark(repo, pr)
+		return ok
+	})
 }
 
 // recoveryNote is called from the dispatcher's run (watchdogRun) with what
@@ -110,16 +135,26 @@ func (s *Server) recoveryMemory() *recoveryMem {
 // held lines while the same things are stuck, and starts a check when one
 // is due. It never waits for the helper: in always mode the check runs in
 // the background; in requests mode it runs here, within recoveryTimeout.
-func (s *Server) recoveryNote(ctx context.Context, repo string, f *dispatch.RepoFacts, findings []watchdog.Finding) {
+func (s *Server) recoveryNote(ctx context.Context, repo string, f *dispatch.RepoFacts, findings []watchdog.Finding, pulls []watchdogPull, starts []launcher.Start) {
 	if s.Recovery.Store == nil || s.Router == nil {
 		return
 	}
 	cfg, err := s.Router.ConfigOf(repo)
-	if err != nil || cfg.RecoveryMode() == string(recovery.ModeOff) {
-		return // unreadable settings leave recovery alone: the rules still run
+	if err != nil {
+		return // unreadable settings leave recovery alone, and the ask kept: the rules still run
 	}
+	asked := s.takeRecoveryFixes(repo) // read once, so only after the settings are
+	if cfg.RecoveryMode() == string(recovery.ModeOff) {
+		return
+	}
+	f.RecoveryFix = asked // for the dispatcher's decision right after this
 	now := s.Now()
 	facts := recoveryFacts(*f, findings, now)
+	var held []dispatch.HeldReason
+	if s.Launch.Held != nil {
+		held = s.Launch.Held(repo)
+	}
+	refs := s.recoveryRefsFor(ctx, repo, &facts, held, findings, pulls, starts, now)
 	key := recovery.StuckKey(facts)
 	if line := s.recoveryHeldLine(ctx, repo, key, now); line != "" {
 		f.WatchdogHolds = append(f.WatchdogHolds, line)
@@ -140,7 +175,7 @@ func (s *Server) recoveryNote(ctx context.Context, repo string, f *dispatch.Repo
 		}()
 		ctx, cancel := context.WithTimeout(ctx, recoveryTimeout)
 		defer cancel()
-		if err := s.recoveryCheck(ctx, repo, cfg, facts); err != nil && ctx.Err() == nil {
+		if err := s.recoveryCheck(ctx, repo, cfg, facts, refs, findings); err != nil && ctx.Err() == nil {
 			s.Log.Warn("recovery: the check couldn't finish; the next run tries again", "repo", repo, "err", err)
 		}
 	}
@@ -200,14 +235,64 @@ func (s *Server) recoveryRemember(repo string, t recoveryTold) {
 }
 
 // recoveryToldLine is what people see: the helper's cause, quoted and
-// labelled as its suggestion (the design's "The answer"). Templates escape
+// labelled as its suggestion (the design's "The answer"), and apart from
+// it what Mergepace did, when it acted ("Telling people"). Templates escape
 // it; no link is made from it.
-func recoveryToldLine(helper, cause string) string {
-	return fmt.Sprintf("Stuck. Suggested by %s: %q", helper, cause)
+func recoveryToldLine(helper, cause, did string, tried []recovery.Candidate) string {
+	line := "Stuck."
+	if cause != "" {
+		line += fmt.Sprintf(" Suggested by %s: %q", helper, cause)
+	}
+	if did != "" {
+		line += " Mergepace did: " + did + "."
+	}
+	if len(tried) > 0 {
+		names := make([]string, len(tried))
+		for i, c := range tried {
+			names[i] = c.String()
+		}
+		line += " Already tried: " + strings.Join(names, ", ") + "."
+	}
+	return line
+}
+
+// recoveryTriedFor is whether do is for a stuck thing one of tried was
+// already for (its For, or its Target when it has none).
+func recoveryTriedFor(tried []recovery.Candidate, do recovery.Candidate) bool {
+	of := func(c recovery.Candidate) string {
+		if c.For != "" {
+			return c.For
+		}
+		return c.Target
+	}
+	for _, t := range tried {
+		if of(t) == of(do) {
+			return true
+		}
+	}
+	return false
+}
+
+// recoveryAlreadyTried is the safe actions that apply to the stuck things
+// but were tried before: SafeActions with nothing tried and the day's cap
+// ignored, kept when f.Tried has them. ask_person is never one.
+func recoveryAlreadyTried(f recovery.Facts) []recovery.Candidate {
+	if len(f.Tried) == 0 {
+		return nil
+	}
+	g := f
+	g.Tried, g.ActionsToday = nil, 0
+	var out []recovery.Candidate
+	for _, c := range recovery.SafeActions(g) {
+		if c.Action != recovery.AskPerson && f.Tried[f.Key(c)] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // recoveryCheck runs one check for repo when one is due.
-func (s *Server) recoveryCheck(ctx context.Context, repo string, cfg config.Config, facts recovery.Facts) error {
+func (s *Server) recoveryCheck(ctx context.Context, repo string, cfg config.Config, facts recovery.Facts, refs recoveryRefs, findings []watchdog.Finding) error {
 	db := s.Recovery.Store
 	after := time.Duration(cfg.RecoveryAfterMinutes()) * time.Minute
 	last, found, err := db.LastRecoveryCheck(ctx, repo)
@@ -238,6 +323,21 @@ func (s *Server) recoveryCheck(ctx context.Context, repo string, cfg config.Conf
 	if asker == nil {
 		helper, conn = string(recovery.HelperRules), ""
 	}
+	acts, _ := db.(RecoveryActions)
+	facts.ActionsADay = cfg.RecoveryActionsADay()
+	if acts != nil {
+		// Saved tries and the day's count decide what is still offered;
+		// unreadable, nothing is offered but ask_person.
+		tried, terr := acts.RecoveryTried(ctx, repo, now)
+		today, cerr := acts.RecoveryActionsToday(ctx, repo, now)
+		if terr != nil || cerr != nil {
+			facts.SetAside, facts.Behind, facts.RunAgainOn, facts.FixerLeft = nil, nil, nil, nil
+		}
+		facts.Tried, facts.ActionsToday = tried, today
+	} else {
+		facts.SetAside, facts.Behind, facts.RunAgainOn, facts.FixerLeft = nil, nil, nil, nil
+	}
+	tried := recoveryAlreadyTried(facts)
 	key := recovery.StuckKey(facts)
 	id, opened, err := db.OpenRecoveryCheck(ctx, repo, key, helper, conn, now.Add(after), now)
 	if err != nil || !opened {
@@ -252,18 +352,27 @@ func (s *Server) recoveryCheck(ctx context.Context, repo string, cfg config.Conf
 		raw, ans = s.recoveryAsk(ctx, db, asker, repo, conn, cfg, c)
 	}
 	d := recovery.Decide(recovery.ParseMode(cfg.RecoveryMode()), recovery.Helper(helper), c, ans)
-	decision, result := "none", ""
+	decision, result, done := "none", "", ""
 	switch {
+	case d.Act && recoveryTriedFor(tried, d.Do):
+		// The thing Mergepace already acted on is back: say so, run nothing.
+		decision, result = "tell", "already tried; told, nothing run again"
+	case d.Act && acts != nil:
+		did, ok := s.recoveryAct(ctx, acts, repo, d.Do, facts, facts.ActionsADay, refs, s.recoveryStillFn(repo, findings))
+		decision, result = "tell", did
+		if ok {
+			decision = "act"
+			s.Log.Info("recovery: safe action run", "repo", repo, "action", string(d.Do.Action), "target", d.Do.Target)
+			done = did
+		}
 	case d.Act:
-		// The safe actions come in the next part (#138): until then,
-		// tell instead.
-		decision, result = "tell", "would "+d.Do.String()+"; actions aren't on yet, so it was told"
+		decision, result = "tell", "would "+d.Do.String()+"; no database, so it was told"
 	case d.Tell:
 		decision = "tell"
 	}
 	line := ""
-	if decision == "tell" && ans.Cause != "" {
-		line = recoveryToldLine(name, ans.Cause)
+	if decision != "none" && (ans.Cause != "" || done != "" || len(tried) > 0) {
+		line = recoveryToldLine(name, ans.Cause, done, tried)
 		s.recoveryRemember(repo, recoveryTold{key: key, line: line, at: now})
 	}
 	err = db.CloseRecoveryCheck(ctx, id, store.RecoveryEnd{Answer: raw, Action: string(ans.Action), Target: ans.Target,
