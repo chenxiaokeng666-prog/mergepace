@@ -1566,6 +1566,18 @@ func (s *Server) access(r *http.Request, repos []string, withApp bool) (map[stri
 // couldn't be checked; err joins why each couldn't (an error, or out of
 // time), nil when all were.
 func checkAll(ctx context.Context, repos []string, check func(context.Context, string) (bool, error)) (map[string]bool, error) {
+	if len(repos) == 1 {
+		repo := repos[0]
+		key := strings.ToLower(repo)
+		ok, err := check(ctx, repo)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return map[string]bool{key: false}, fmt.Errorf("%s: %w", repo, err)
+		}
+		return map[string]bool{key: ok}, nil
+	}
 	out := map[string]bool{}
 	var errs []error
 	var mu sync.Mutex

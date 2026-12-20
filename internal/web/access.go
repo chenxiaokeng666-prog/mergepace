@@ -106,7 +106,18 @@ func (a *accessSeen) entryLocked(key string, make bool) *accessEntry {
 		return nil
 	}
 	for a.order.Len() >= accessSeenKept {
-		old := a.order.Back()
+		// Evict the least recently used yes-only entry first so a stored no
+		// isn't dropped while slower in-flight checks may still finish.
+		var old *list.Element
+		for el := a.order.Back(); el != nil; el = el.Prev() {
+			if el.Value.(*accessEntry).no.IsZero() {
+				old = el
+				break
+			}
+		}
+		if old == nil {
+			old = a.order.Back()
+		}
 		a.order.Remove(old)
 		delete(a.by, old.Value.(*accessEntry).key)
 	}
@@ -235,12 +246,25 @@ func (s *Server) startAccessRun(r *http.Request, repo string) *accessRun {
 	run := &accessRun{done: make(chan struct{})}
 	req := r.Clone(context.WithoutCancel(r.Context()))
 	s.goBackground("access check", func() {
-		ok := s.canSee(req, repo)
-		run.ok, run.at = ok, s.Now()
-		a.mu.Lock()
-		a.running--
-		a.mu.Unlock()
-		close(run.done)
+		var ok bool
+		func() {
+			asked := s.Now()
+			completed := false
+			defer func() {
+				if !completed {
+					// A crashed check fails closed: drop any kept yes and record a no.
+					run.ok, run.at = false, s.Now()
+					s.noteAccess(req, map[string]bool{repo: false}, true, asked)
+				}
+				a.mu.Lock()
+				a.running--
+				a.mu.Unlock()
+				close(run.done)
+			}()
+			ok = s.canSee(req, repo)
+			run.ok, run.at = ok, s.Now()
+			completed = true
+		}()
 		if ok && req.Pattern == "GET /r/{owner}/{name}/today" {
 			s.Launch.kickIfLaunchers(repo)
 			s.noteRepoActive(repo)

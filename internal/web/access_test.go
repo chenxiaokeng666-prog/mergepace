@@ -14,8 +14,18 @@ import (
 	"testing"
 	"time"
 
+	"io"
+	"log/slog"
+
+	"github.com/mergepace/mergepace/internal/auth"
 	"github.com/mergepace/mergepace/internal/codehost/githubhost/githubtest"
+	"github.com/mergepace/mergepace/internal/config"
+	"github.com/mergepace/mergepace/internal/events"
 	"github.com/mergepace/mergepace/internal/ghapp"
+	"github.com/mergepace/mergepace/internal/github"
+	"github.com/mergepace/mergepace/internal/lease"
+	"github.com/mergepace/mergepace/internal/route"
+	"github.com/mergepace/mergepace/internal/settings"
 	"github.com/mergepace/mergepace/internal/stuck"
 )
 
@@ -74,20 +84,66 @@ func (h *appHost) stopHang() {
 // answers the test switches.
 func accessSite(t *testing.T) (srv *httptest.Server, app *Server, c *http.Client, host *appHost, clock *atomic.Int64, answer func()) {
 	t.Helper()
+	return accessSiteWith(t, nil)
+}
+
+func accessSiteWith(t *testing.T, customCanSee func(app *Server, host *appHost) func(context.Context, *http.Request, string) (bool, error)) (srv *httptest.Server, app *Server, c *http.Client, host *appHost, clock *atomic.Int64, answer func()) {
+	t.Helper()
 	lists, snaps := &memRepoLists{}, &MemoryPageSnaps{}
-	srv, app, c, key, held, answer := homeFastSite(t, lists, snaps)
+	h := &prHost{files: `[{"filename":"web/app.ts"}]`, lines: 40, ci: "success", reviews: `[]`, comments: `[]`, perm: "write",
+		headBy: "octo", statuses: `{"state":"pending","total_count":0}`,
+		headRepo: `{"full_name":"acme/app"}`, baseRepo: `{"full_name":"acme/app"}`}
+	ghAPI := httptest.NewTLSServer(http.HandlerFunc(h.serve))
+	t.Cleanup(ghAPI.Close)
+	client := &github.Client{BaseURL: ghAPI.URL, HTTP: githubtest.HTTP(ghAPI)}
+	cfg := config.Default()
+	var err error
+	app, err = New(client, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _ := lease.Open("")
+	app.Settings = &settings.Store{Base: cfg}
+	app.APIToken = "tok"
+	app.rulesFlights.keep = -1
+	app.rulesWait = time.Minute
+	app.KeyClaimed = func(context.Context, string, string) (bool, error) { return false, nil }
+	app.Events.UseClaims(savedClaims{list: []events.Event{{Repo: "acme/app", Kind: events.ClaimGranted, Agent: "builder", Task: "#1", Maker: "octo", Paths: "web/app.ts"}}})
+
+	stop := make(chan struct{})
+	never := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+		http.Error(w, "gone", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(never.Close)
+	held := &heldList{release: make(chan struct{})}
+	held.repos = []string{"acme/app"}
+	close(held.release)
+	var stopOnce sync.Once
+	answer = func() { stopOnce.Do(func() { close(stop) }) }
+	t.Cleanup(func() {
+		answer()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := app.WaitBackground(ctx); err != nil {
+			t.Errorf("background work didn't finish: %v", err)
+		}
+	})
+
+	hang := &github.Client{BaseURL: never.URL, HTTP: githubtest.HTTP(never)}
+	app.Router = &route.Router{Src: hang, Leases: store, Config: cfg, ConfigFor: byName(app.Settings), Now: time.Now}
+	app.orgLast.rulesAfter = firedAfter
+	app.KeepPageSnaps(snaps)
+	app.KeepRepoLists(lists)
+	app.setListRepos(held.list)
+
 	now := time.Now()
 	clock = &atomic.Int64{}
 	clock.Store(now.UnixNano())
 	app.Now = func() time.Time { return time.Unix(0, clock.Load()) }
-	if err := lists.SaveRepoList(t.Context(), key, []string{"acme/app"}, now); err != nil {
-		t.Fatal(err)
-	}
-	held.repos = []string{"acme/app"}
-	close(held.release)
-	saveCards(t, snaps, "acme/app", liveData{Repo: "acme/app", Label: "agent-ready",
-		Top:   &overviewCard{Tone: "warn", Title: "1 needs you"},
-		Stuck: []stuckLine{{Item: stuck.Item{Kind: "question_settled", Ref: "#7", Since: now.Add(-time.Hour), Why: savedToday}}}}, now)
 
 	host = &appHost{stop: make(chan struct{})}
 	gh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,21 +168,23 @@ func accessSite(t *testing.T) (srv *httptest.Server, app *Server, c *http.Client
 	}))
 	var once sync.Once
 	t.Cleanup(gh.Close)
-	t.Cleanup(func() { once.Do(func() { close(host.stop) }) }) // runs before homeFastSite's wait
-	// The person's own check hangs with the App's (its answers are kept
-	// for minutes, so it is the one asked again first).
-	app.canSeeFn = func(ctx context.Context, r *http.Request, repo string) (bool, error) {
-		if host.mode.Load() == appHangs {
-			select {
-			case <-host.stop:
-			case <-host.hung():
-			case <-ctx.Done():
+	t.Cleanup(func() { once.Do(func() { close(host.stop) }) })
+
+	if customCanSee != nil {
+		app.canSeeFn = customCanSee(app, host)
+	} else {
+		app.canSeeFn = func(ctx context.Context, r *http.Request, repo string) (bool, error) {
+			if host.mode.Load() == appHangs {
+				select {
+				case <-host.stop:
+				case <-host.hung():
+				case <-ctx.Done():
+				}
+				return false, errors.New("no answer")
 			}
-			return false, errors.New("no answer")
+			return app.Auth.CanSee(ctx, r, repo)
 		}
-		return app.Auth.CanSee(ctx, r, repo)
 	}
-	// Set once, before the first request; tests switch it with host.frameHangs.
 	app.frameAfterFn = func(time.Duration) <-chan time.Time {
 		if host.frameHangs.Load() {
 			return nil
@@ -136,6 +194,31 @@ func accessSite(t *testing.T) (srv *httptest.Server, app *Server, c *http.Client
 	pk, _ := rsa.GenerateKey(rand.Reader, 2048)
 	app.App = ghapp.New(99, pk, gh.URL)
 	app.App.HTTP = githubtest.HTTP(gh)
+
+	// Configure Auth and Handler before starting the server so no field on
+	// app is mutated after srv starts serving.
+	srv = httptest.NewUnstartedServer(nil)
+	publicURL := "http://" + srv.Listener.Addr().String()
+	a, err := auth.New(auth.Config{ClientID: "cid", ClientSecret: "sec", PublicURL: publicURL, GitHubURL: ghAPI.URL, APIURL: ghAPI.URL, HTTP: app.GitHub.HTTP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Auth = a
+	srv.Config.Handler = app.Handler()
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	c, _ = signIn(t, srv, "good")
+	key, ok := app.repoListKey(requestAs(t, srv, c))
+	if !ok {
+		t.Fatal("no list key for the signed-in person")
+	}
+	if err := lists.SaveRepoList(t.Context(), key, []string{"acme/app"}, now); err != nil {
+		t.Fatal(err)
+	}
+	saveCards(t, snaps, "acme/app", liveData{Repo: "acme/app", Label: "agent-ready",
+		Top:   &overviewCard{Tone: "warn", Title: "1 needs you"},
+		Stuck: []stuckLine{{Item: stuck.Item{Kind: "question_settled", Ref: "#7", Since: now.Add(-time.Hour), Why: savedToday}}}}, now)
 	return srv, app, c, host, clock, answer
 }
 
@@ -348,6 +431,21 @@ func TestFirstPaintPagesUseRecentAccessOnly(t *testing.T) {
 			if code != http.StatusOK || !strings.Contains(body, checkingLine) || strings.Contains(body, savedToday) {
 				t.Fatalf("%s with an old answer = %d, want only the frame\n%.1500s", page, code, body)
 			}
+
+			// Revoke access: after the background live check learns of the
+			// revoke, the page refuses (404) with no repository data.
+			host.stopHang()
+			settleBackground(t, app)
+			confirm(t, srv, app, c, host, answer)
+			app.App.ForgetRepo("acme", "app")
+			host.mode.Store(appRemoved)
+			fetch(t, c, srv.URL+"/r/acme/app/"+page)
+			settleBackground(t, app)
+			host.frameHangs.Store(true)
+			code, body = fetch(t, c, srv.URL+"/r/acme/app/"+page)
+			if code != http.StatusNotFound || !strings.Contains(body, "acme/app on GitHub") || strings.Contains(body, savedToday) || strings.Contains(body, checkingLine) {
+				t.Fatalf("%s after access was revoked = %d\n%.1500s", page, code, body)
+			}
 		})
 	}
 }
@@ -441,5 +539,145 @@ func TestNoteAccessOrder(t *testing.T) {
 	app.noteAccess(r, no, true, t0.Add(2*time.Second))
 	if !kept().IsZero() {
 		t.Error("a no didn't drop the kept yes")
+	}
+}
+
+// A panicking background check must still release its running slot, close
+// done (so the frame stops polling), and fail closed by dropping any kept yes.
+func TestAccessBackgroundPanicFailsClosed(t *testing.T) {
+	t.Parallel()
+	var shouldPanic atomic.Bool
+	srv, app, c, host, _, answer := accessSiteWith(t, func(app *Server, host *appHost) func(context.Context, *http.Request, string) (bool, error) {
+		return func(ctx context.Context, r *http.Request, repo string) (bool, error) {
+			if shouldPanic.Load() {
+				panic("boom in canSee")
+			}
+			if host.mode.Load() == appHangs {
+				select {
+				case <-host.stop:
+				case <-host.hung():
+				case <-ctx.Done():
+				}
+				return false, errors.New("no answer")
+			}
+			return app.Auth.CanSee(ctx, r, repo)
+		}
+	})
+	confirm(t, srv, app, c, host, answer)
+
+	// Trigger a background check that panics.
+	shouldPanic.Store(true)
+	fetch(t, c, srv.URL+"/r/acme/app/today")
+	settleBackground(t, app)
+
+	app.accessSeen.mu.Lock()
+	running := app.accessSeen.running
+	app.accessSeen.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("running = %d after panicking background check, want 0", running)
+	}
+	if app.accessChecking(requestAs(t, srv, c), "acme/app") {
+		t.Fatal("accessChecking = true after panicking background check, want false")
+	}
+
+	// The crashed check failed closed: the next visit is refused without polling forever.
+	shouldPanic.Store(false)
+	host.mode.Store(appHangs)
+	code, body := fetch(t, c, srv.URL+"/r/acme/app/today")
+	if code != http.StatusNotFound || strings.Contains(body, savedToday) || strings.Contains(body, checkingLine) {
+		t.Fatalf("Today after panicking check = %d, want 404 fail-closed\n%.1500s", code, body)
+	}
+}
+
+// Through the server and test clock: a yes asked earlier that finishes after
+// a later no must not be kept.
+func TestAccessOrderThroughServer(t *testing.T) {
+	t.Parallel()
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var calls atomic.Int32
+	srv, app, c, host, clock, answer := accessSiteWith(t, func(app *Server, host *appHost) func(context.Context, *http.Request, string) (bool, error) {
+		return func(ctx context.Context, r *http.Request, repo string) (bool, error) {
+			switch calls.Add(1) {
+			case 1:
+				close(slowStarted)
+				select {
+				case <-releaseSlow:
+				case <-host.stop:
+				}
+				return true, nil
+			case 2:
+				return false, nil
+			}
+			if host.mode.Load() == appHangs {
+				select {
+				case <-host.stop:
+				case <-host.hung():
+				case <-ctx.Done():
+				}
+				return false, errors.New("no answer")
+			}
+			return app.Auth.CanSee(ctx, r, repo)
+		}
+	})
+	answer()
+	host.mode.Store(appInstalled)
+
+	// Request 1 starts at t0; its live check hangs before returning yes.
+	code, body := fetch(t, c, srv.URL+"/r/acme/app/today")
+	if code != http.StatusOK || !strings.Contains(body, checkingLine) {
+		t.Fatalf("first Today = %d, want checking frame\n%.1500s", code, body)
+	}
+	<-slowStarted
+
+	// Advance clock by 1s; a live htmx GET records a no at t0+1s while the
+	// earlier yes (asked at t0) is still in flight.
+	clock.Add(int64(time.Second))
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/r/acme/app/today", nil)
+	req.Header.Set("HX-Request", "true")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("htmx GET after revoke = %d, want 404", resp.StatusCode)
+	}
+
+	// Now let the earlier yes (asked at t0) finish.
+	close(releaseSlow)
+	settleBackground(t, app)
+
+	// With the git host hanging, Today must NOT draw from the stale earlier yes.
+	host.mode.Store(appHangs)
+	code, body = fetch(t, c, srv.URL+"/r/acme/app/today")
+	if code != http.StatusOK || !strings.Contains(body, checkingLine) || strings.Contains(body, savedToday) {
+		t.Fatalf("Today after earlier yes finished past later no = %d, want only checking frame\n%.1500s", code, body)
+	}
+}
+
+// Eviction past accessSeenKept drops yes-only entries before dropping a stored no.
+func TestAccessSeenEvictionKeepsStoredNo(t *testing.T) {
+	t.Parallel()
+	var a accessSeen
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t0 := time.Unix(1_000_000, 0)
+	// Oldest entry has a stored no; the remaining entries are yes-only.
+	a.entryLocked("u1 acme/revoked", true).no = t0
+	for i := 1; i < accessSeenKept; i++ {
+		a.entryLocked("u1 acme/r"+itoa(i), true).yes = t0
+	}
+	// Insert one more entry past the cap.
+	a.entryLocked("u2 acme/new", true).yes = t0
+	if len(a.by) != accessSeenKept || a.order.Len() != accessSeenKept {
+		t.Fatalf("kept %d (%d in order), want %d", len(a.by), a.order.Len(), accessSeenKept)
+	}
+	got := a.entryLocked("u1 acme/revoked", false)
+	if got == nil || !got.no.Equal(t0) {
+		t.Fatal("eviction dropped a stored no while yes-only entries were available")
+	}
+	if a.entryLocked("u1 acme/r1", false) != nil {
+		t.Error("the least recently used yes-only entry was not evicted")
 	}
 }
