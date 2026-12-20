@@ -770,6 +770,10 @@ type liveData struct {
 	// check (needsperson_recovery.go, #140), for every viewer, with Undo for
 	// admins; nil when none.
 	Recovery *recoveryNeed
+	// TokenReport is the Needs you item of the token report's waiting
+	// suggestions (needsperson_tokenreport.go, #159), for every viewer,
+	// with Apply and Skip for admins; nil when none waits.
+	TokenReport *tokenNeed
 	// Joined are the Needs you items about tasks joined into a new one
 	// that Mergepace couldn't close (needsperson_joined.go, #34), for
 	// every viewer, newest first; nil when none waits.
@@ -791,6 +795,9 @@ type liveData struct {
 	// (proposalsui.go, #3409), for every viewer, with Apply and Skip for
 	// admins; nil when there are none.
 	Proposals *proposalsNeed
+	// Merged is the newest merged pull request's number (from Mergepace's own
+	// events, junction.go), 0 for none: Right now draws it on main.
+	Merged int
 	// Since is Today's "Since you were last here" (sincelast.go), drawn
 	// under Needs you on the page load only: a refresh of the live part
 	// keeps the one shown (hx-preserve), so the list never changes or
@@ -1068,6 +1075,7 @@ func (s *Server) repoLive(w http.ResponseWriter, r *http.Request) {
 // can't read at all (unreadable). The cache's refresh runs it, not a page request.
 func (s *Server) computeLive(ctx context.Context, repo string) (d liveData, unreadable bool) {
 	d = liveData{Repo: repo}
+	d.Merged = s.lastMerged(repo) // Mergepace's own events, for Right now (junction.go)
 	if s.Router == nil {
 	} else if cfg, err := s.Router.ConfigOf(repo); err == nil {
 		d.Label = cfg.Tasks.Label
@@ -1272,6 +1280,10 @@ func (s *Server) liveForViewer(ctx context.Context, r *http.Request, d *liveData
 	}
 	if n := s.recoveryNeedForViewer(ctx, r, d.Repo); n != nil {
 		d.Recovery = n
+		d.Waiting++
+	}
+	if n := s.tokenNeedFor(ctx, r, d.Repo); n != nil {
+		d.TokenReport = n
 		d.Waiting++
 	}
 	if n := s.joinedNeedsFor(ctx, r, d.Repo); len(n) > 0 {
