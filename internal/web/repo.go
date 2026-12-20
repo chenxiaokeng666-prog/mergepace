@@ -90,7 +90,19 @@ func (s *Server) pathRepo(w http.ResponseWriter, r *http.Request) (string, bool)
 			return "", false
 		}
 	}
-	if !s.canSee(r, repo) {
+	var allowed bool
+	if tab, first := firstPaint(r); first {
+		// A page's first paint: a recent answer, or the frame while the
+		// live check runs (#281).
+		var checking bool
+		if allowed, checking = s.firstPaintAccess(r, repo); checking {
+			s.renderChecking(w, r, repo, tab)
+			return "", false
+		}
+	} else {
+		allowed = s.canSee(r, repo)
+	}
+	if !allowed {
 		if s.removedPage(w, r, repo) {
 			return "", false
 		}
@@ -387,6 +399,10 @@ func (s *Server) repoPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Opening Today restarts the repository's stopped dispatcher backstop
+	// and sets the merge check sweep's pace (#3497, #3533).
+	s.Launch.kickIfLaunchers(repo)
+	s.noteRepoActive(repo)
 	s.rememberRepo(w, r, repo)
 	if r.URL.Query().Has(runsAsSeenParam) {
 		// An old link to the item's button (#3786): a GET only goes to
