@@ -132,11 +132,11 @@ func TestPauseComesBeforeTheBrake(t *testing.T) {
 		app.forgetMerge("acme/app")
 		out := ask()
 		why, needs := str(out["why"]), str(out["needs"])
-		pause, red := strings.Index(why, "paused in acme/app by octo"), strings.Index(why, "Tests are failing on main")
+		pause, red := strings.Index(why, "paused in acme/app by octo"), strings.Index(why, `"ci" failed on main`)
 		if out["allowed"] != false || out["review"] != nil || pause < 0 || red < pause {
 			t.Errorf("%s: why %q: want the pause first, then the brake", name, why)
 		}
-		if !strings.HasPrefix(needs, "An admin resumes it") || !strings.Contains(needs, "Then: Tests pass on main again.") {
+		if !strings.HasPrefix(needs, "An admin resumes it") || !strings.Contains(needs, `Then: "ci" passes on main again.`) {
 			t.Errorf("%s: needs %q: want the resume first, then main green", name, needs)
 		}
 	}
