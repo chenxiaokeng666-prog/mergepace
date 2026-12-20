@@ -122,7 +122,7 @@ server's default): on some servers it is **Watch only** (no agent starts
 until you allow it on the last Setup step), on others **Agents take tasks
 and merge**. See which one under **Rules › Customize › What Mergepace does**.
 
-Then open **Today**. **Right now** shows your task in one of three places:
+Then open **Today**. **Right now** draws each agent at work and each open pull request as a lane heading for main, with a chip that says what it is doing. Open **Working now, up next and pull requests** under it for the lists, where your task is in one of three places:
 
 1. **Up next**: waiting for an agent.
 2. **Working now**: an agent has it.
