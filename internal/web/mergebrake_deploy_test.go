@@ -23,6 +23,10 @@ func TestMainRedNamesTheFailingWorkflow(t *testing.T) {
 	t.Parallel()
 
 	at := time.Now()
+	// run is one of main's runs: its workflow, conclusion, commit and age.
+	run := func(name, conclusion, sha string, ago time.Duration) github.Run {
+		return github.Run{Name: name, Conclusion: conclusion, HeadSHA: sha, CreatedAt: at.Add(-ago)}
+	}
 	for _, c := range []struct {
 		name               string
 		runs               []github.Run
@@ -31,9 +35,9 @@ func TestMainRedNamesTheFailingWorkflow(t *testing.T) {
 	}{{
 		name: "deploy fails, ci passes",
 		runs: []github.Run{
-			{Name: "ci", Conclusion: "success", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-2 * time.Minute)},
-			{Name: "deploy", Conclusion: "failure", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-time.Minute)},
-			{Name: "deploy", Conclusion: "success", HeadSHA: "good00good00", CreatedAt: at.Add(-time.Hour)},
+			run("ci", "success", "bad0bad0bad0", 2*time.Minute),
+			run("deploy", "failure", "bad0bad0bad0", time.Minute),
+			run("deploy", "success", "good00good00", time.Hour),
 		},
 		title:    `in_progress  Waiting: "deploy" failed on main (since `,
 		why:      `"deploy" failed on main (since `,
@@ -42,9 +46,9 @@ func TestMainRedNamesTheFailingWorkflow(t *testing.T) {
 	}, {
 		name: "ci fails",
 		runs: []github.Run{
-			{Name: "ci", Conclusion: "failure", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-time.Minute)},
-			{Name: "deploy", Conclusion: "success", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-2 * time.Minute)},
-			{Name: "ci", Conclusion: "success", HeadSHA: "good00good00", CreatedAt: at.Add(-time.Hour)},
+			run("ci", "failure", "bad0bad0bad0", time.Minute),
+			run("deploy", "success", "bad0bad0bad0", 2*time.Minute),
+			run("ci", "success", "good00good00", time.Hour),
 		},
 		title:    `in_progress  Waiting: "ci" failed on main (since `,
 		why:      `"ci" failed on main (since `,
@@ -53,8 +57,8 @@ func TestMainRedNamesTheFailingWorkflow(t *testing.T) {
 	}, {
 		name: "both fail",
 		runs: []github.Run{
-			{Name: "ci", Conclusion: "failure", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-time.Minute)},
-			{Name: "deploy", Conclusion: "failure", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-2 * time.Minute)},
+			run("ci", "failure", "bad0bad0bad0", time.Minute),
+			run("deploy", "failure", "bad0bad0bad0", 2*time.Minute),
 		},
 		title: `in_progress  Waiting: "ci" and "deploy" failed on main (since `,
 		why:   `"ci" and "deploy" failed on main (since `,
@@ -62,7 +66,7 @@ func TestMainRedNamesTheFailingWorkflow(t *testing.T) {
 	}, {
 		name: "no names",
 		runs: []github.Run{
-			{Conclusion: "failure", HeadSHA: "bad0bad0bad0", CreatedAt: at.Add(-time.Minute)},
+			run("", "failure", "bad0bad0bad0", time.Minute),
 		},
 		title:    "in_progress  Waiting: tests are failing on main (since ",
 		why:      "Tests are failing on main (since ",
