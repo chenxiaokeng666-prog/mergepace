@@ -23,9 +23,13 @@ button to press. This page is where you choose how.
    done. When one of those is all that is newly stuck, it goes straight to
    **Needs you** with Mergepace's own words, every time. No helper is asked
    and no check is counted. When it comes with something else newly stuck,
-   the helper looks at the rest as usual. To save calls to your git host, a
-   question waiting for an answer counts once Mergepace has read it for
-   something else, for example when someone opens the repository.
+   the helper looks at the rest as usual. A question waiting for an answer
+   counts once Mergepace reads it: at once when the question label is
+   added or taken off, or when an issue carrying it gets a comment, is
+   closed, reopened, deleted or moved; at most once a minute on any other
+   issue or comment activity in the repository; and when someone opens the
+   repository. Mergepace never reads questions on a timer for this, and
+   what it read last counts until the next read.
 3. **You.** When recovery may not act, can't tell, or its step didn't help,
    you get the cause and one button.
 
@@ -61,6 +65,9 @@ When Mergepace tells you, the repository's **Today** shows one item under
 - **What Mergepace did**, when it took a safe step;
 - one button: the fix (for example **Hand it out again**, or the stuck pull
   request), or **Undo** when Mergepace paused a connection (admins only);
+- when something only a person can clear is stuck, the line saying so.
+  A cause the helper gave earlier stays, as long as what it was about is
+  still stuck;
 - **Why**: what was stuck, and the answer it got.
 
 The item stays while the things it is about are still stuck, even if something

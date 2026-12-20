@@ -266,9 +266,7 @@ func (s *Server) recoveryHeldLine(ctx context.Context, repo, key string, now tim
 		}
 		if found && !last.Open() && last.Told != "" && recovery.KeyCovers(key, last.StuckKey) {
 			t.key, t.line, t.at = last.StuckKey, last.Told, last.Closed
-			if last.Decision == "act" {
-				t.did = last.Result
-			}
+			t.did = recoveryDidOf(last).did
 		}
 	}
 	s.recoveryRemember(repo, t)
@@ -414,6 +412,7 @@ func (s *Server) recoveryCheck(ctx context.Context, repo string, cfg config.Conf
 	o := recoveryOutcome{id: id, helper: used.helper, name: recoveryPickName(used), key: key, raw: raw, ans: ans, c: c, tried: tried, person: person}
 	if person && found && !last.Open() && last.Told != "" && now.Sub(last.Closed) < recoveryCauseFor && recovery.KeyCovers(key, last.StuckKey) {
 		o.earlier = last.Told // still true: kept, the person line added
+		o.kept = s.recoveryKeptCause(ctx, repo, last)
 	}
 	return s.recoveryDecide(ctx, repo, cfg, o,
 		facts, refs, findings, acts)
@@ -457,6 +456,9 @@ type recoveryOutcome struct {
 	// stuck.
 	person  bool
 	earlier string
+	// kept is the earlier check's cause, saved again on this one so the
+	// Needs-you item keeps it too (#284); zero when it had none.
+	kept recoveryEarlier
 }
 
 // recoveryPersonLine is the told line when only a person can clear all
@@ -504,16 +506,30 @@ func (s *Server) recoveryDecide(ctx context.Context, repo string, cfg config.Con
 	case d.Tell:
 		decision = "tell"
 	}
-	line := ""
+	line, keep := "", false
 	if decision != "none" && o.person && ans.Cause == "" && done == "" && len(tried) == 0 {
 		line = recoveryPersonTold(o.earlier)
-		s.recoveryRemember(repo, recoveryTold{key: o.key, line: line, at: facts.Now})
+		// Only here, and only while the earlier line still holds, is its
+		// cause kept (#284).
+		keep = o.earlier != "" && o.kept.answer != ""
+		did := ""
+		if keep {
+			did = o.kept.did
+		}
+		s.recoveryRemember(repo, recoveryTold{key: o.key, line: line, did: did, at: facts.Now})
 	} else if decision != "none" && (ans.Cause != "" || done != "" || len(tried) > 0) {
 		line = recoveryToldLine(o.name, ans.Cause, done, tried)
 		s.recoveryRemember(repo, recoveryTold{key: o.key, line: line, did: done, at: facts.Now})
 	}
-	err := s.Recovery.Store.CloseRecoveryCheck(ctx, o.id, store.RecoveryEnd{Answer: o.raw, Action: string(ans.Action), Target: ans.Target,
-		Sure: string(ans.Sure), Decision: decision, Result: result, Told: line}, s.Now())
+	end := store.RecoveryEnd{Answer: o.raw, Action: string(ans.Action), Target: ans.Target,
+		Sure: string(ans.Sure), Decision: decision, Result: result, Told: line}
+	if keep {
+		// The earlier cause is told still: saved here too, so the
+		// Needs-you item shows it (recoveryNeedFor). Nothing is counted:
+		// no helper was asked.
+		o.kept.save(&end)
+	}
+	err := s.Recovery.Store.CloseRecoveryCheck(ctx, o.id, end, s.Now())
 	if errors.Is(err, store.ErrRecoveryNotOpen) {
 		return nil
 	}
