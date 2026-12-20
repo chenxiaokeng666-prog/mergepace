@@ -196,7 +196,17 @@ func (s *Server) bellFor(r *http.Request) *bell {
 		s.Log.Warn("notifications: reading the count", "err", err)
 	}
 	b := &bell{Unread: n}
-	repos := s.myReposNow(r)
+	// The pill is on every page, so it never waits on the git host (#260):
+	// it counts from the person's last list, waiting no longer than the
+	// page frame does. A saved list this copy hasn't confirmed yet, or none,
+	// counts nothing (fail closed, as Home shows only names then); the next
+	// page counts. What a person may see (Needs you, /notifications, access
+	// checks) keeps the live list (myReposNow).
+	l := s.repoListOf(r, true)
+	if l.saved {
+		return b
+	}
+	repos := l.repos
 	b.Open, _ = s.needsNow(ctx, repos)
 	b.Open += s.viewerNeeds(ctx, r, repos)
 	return b
@@ -848,6 +858,9 @@ func (s *Server) followPage(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("from") == "notifications" {
 		back = "/notifications"
 	}
+	if p, ok := taskBackPath(r, repo); ok { // pressed on the task page (#192)
+		back = p
+	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
@@ -1032,6 +1045,8 @@ func noteRows(items []notify.Item, needy map[string]bool, now time.Time) []noteR
 			r.Home, r.Label = repo+"#away-back", "See what gets looser"
 		case notify.KindBudgetNear, notify.KindBudgetUsedUp, notify.KindLimitHeld:
 			r.Home, r.Label = repo+"/team#how-much", "Team › How much"
+		case notify.KindModelChecksUsedUp:
+			r.Home, r.Label = repo+"/rules", "Rules"
 		case notify.KindLauncherBroken, notify.KindLauncherFixed:
 			r.Home, r.Label = repo+"/team#how-agents-start", "Team"
 			if _, row, ok := strings.Cut(it.Link, "#launcher-"); ok {

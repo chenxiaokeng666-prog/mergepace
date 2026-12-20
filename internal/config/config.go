@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -187,6 +188,11 @@ type Config struct {
 	// Leases tunes file claims.
 	Leases struct {
 		TTLMinutes int `yaml:"ttl_minutes"`
+		// QuietMinutes is how long a claim's run may go without calling
+		// Mergepace before its claim is given back (#62; QuietAfter). 0,
+		// the default, is the claim's full length: nothing is given back
+		// before the claim ends on its own.
+		QuietMinutes int `yaml:"quiet_minutes"`
 	} `yaml:"leases"`
 	// Merge decides who may merge a pull request (see internal/mergerule).
 	// Without it, low-risk changes are merged by agents.
@@ -344,6 +350,9 @@ type Config struct {
 	// Recovery is when and how Mergepace unsticks stuck work
 	// (docs/design/recovery/README.md; config_recovery.go).
 	Recovery Recovery `yaml:"recovery"`
+	// HelperUses are the switches of what else the helper may do (the
+	// recovery design, "Other uses of the helper"; config_helperuses.go).
+	HelperUses HelperUses `yaml:"helper_uses"`
 	// Triage says whether Mergepace may start the triage role when
 	// someone without write access opens an issue (launch design,
 	// "Triage"): TriageOff (the default) or TriageOn. A value Mergepace
@@ -491,10 +500,10 @@ func Default() Config {
 	c.ImproverDaily = DefaultImproverDaily
 	c.QA = QAOff
 	c.Security = SecurityOff
-	// The helper defaults to rules everywhere for now: the design's
-	// hosted default (hosted server only) waits for the hosted helper hook
-	// (recovery design, build order 8).
-	c.Recovery.Mode, c.Recovery.Helper = string(recovery.ModeTell), string(recovery.HelperRules)
+	// recovery.helper is left unset: rules only (RecoveryHelper), except
+	// on a server with the hosted model, which defaults to it (the
+	// recovery design, "Who works it out"; the web server fills it in).
+	c.Recovery.Mode = string(recovery.ModeTell)
 	c.Triage = TriageOff
 	c.TriageDaily = DefaultTriageDaily
 	c.Ideas = IdeasAsk
@@ -674,6 +683,9 @@ func (c Config) Validate() error {
 	if err := RecoveryError(c.Recovery); err != nil {
 		return err
 	}
+	if err := HelperUsesError(c.HelperUses); err != nil {
+		return err
+	}
 	if !KnownTriage(c.Triage) {
 		return fmt.Errorf("triage must be one of %s, not %q", strings.Join(TriageLevels, ", "), c.Triage)
 	}
@@ -697,6 +709,9 @@ func (c Config) Validate() error {
 	}
 	if c.Leases.TTLMinutes < 1 {
 		return errors.New("leases.ttl_minutes must be at least 1")
+	}
+	if q := c.Leases.QuietMinutes; q != 0 && q < MinQuietMinutes {
+		return fmt.Errorf("leases.quiet_minutes must be at least %d, or 0 for the claim's full length", MinQuietMinutes)
 	}
 	if c.CI.Runners < 0 {
 		return errors.New("ci.runners can't be negative")
@@ -782,4 +797,22 @@ func (c Config) OpenPerFolder() int {
 		return n
 	}
 	return MinMaxOpenPerFolder
+}
+
+// MinQuietMinutes is the shortest leases.quiet_minutes: a run that works
+// for a few minutes between calls keeps its claim.
+const MinQuietMinutes = 10
+
+// QuietAfter is how long a claim's run may go without calling Mergepace
+// before its claim is given back (leases.quiet_minutes, #62), or 0 when no
+// claim is given back before it ends on its own: the default (0), and any
+// value Mergepace can't read (below MinQuietMinutes, or longer than the
+// claim, leases.ttl_minutes) count as the claim's full length, never as a
+// shorter time (fail closed: a working run keeps its claim).
+func (c Config) QuietAfter() time.Duration {
+	q := c.Leases.QuietMinutes
+	if q < MinQuietMinutes || q >= c.Leases.TTLMinutes {
+		return 0
+	}
+	return time.Duration(q) * time.Minute
 }

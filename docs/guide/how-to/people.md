@@ -34,7 +34,7 @@ Under each person's row, one line says what they own at this level and in
 its repositories, for example "Added 2 launchers, made 3 access keys, 1
 connection". Open it for the list: the launchers they added, the access keys
 they made (a repository-owned key says so) and the connections they added,
-each with a link to where it is managed (**Team › How agents start**,
+each with a link to where it is managed (**Team › Each agent**,
 **Working access keys**, or **Rules**). It lists only what sits at this level
 and in its repositories: another level's or another person's isn't there. A
 list is cut at 200; it then says "and N more". Secrets and keys never show.
@@ -46,7 +46,7 @@ leaving](someone-leaves.md).
 
 ## See who has a role on a repository
 
-A repository's **Team** page has a **People** section: who has which role
+A repository's **Team** tab has a **People** section: who has which role
 there and where it comes from (the owners of the organization on GitHub, a
 role given at the organization, a role given at the project the repository is
 in). It is read only. To change a role, press the link under the list: it

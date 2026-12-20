@@ -205,7 +205,9 @@ func TestRecoveryAsksOnlyWhenDueAndOffered(t *testing.T) {
 	untried := []watchdog.Finding{{Invariant: watchdog.IdleTeam, Since: now.Add(-time.Minute)}}
 
 	s, db := recoveryServer(t, &now, asker)
-	for _, cfg := range []config.Config{{}, {Recovery: config.Recovery{Helper: string(recovery.HelperModel), Connection: "c-1"}}, {Recovery: config.Recovery{Helper: string(recovery.HelperAgent), Connection: "l-1"}}} {
+	// Rules set (unset is the hosted model on a server with one:
+	// TestRecoveryHostedDefault).
+	for _, cfg := range []config.Config{{Recovery: config.Recovery{Helper: string(recovery.HelperRules)}}, {Recovery: config.Recovery{Helper: string(recovery.HelperModel), Connection: "c-1"}}, {Recovery: config.Recovery{Helper: string(recovery.HelperAgent), Connection: "l-1"}}} {
 		if err := s.recoveryCheckFor(context.Background(), "acme/"+cfg.Recovery.Helper+"x", cfg, recoveryFacts(dispatch.RepoFacts{}, tried, now)); err != nil {
 			t.Fatal(err)
 		}
@@ -345,13 +347,13 @@ func TestRecoveryNoteKeepsTheFixerAskWhenSettingsFail(t *testing.T) {
 	}}
 	s.askRecoveryFix("acme/app", 5, "abc")
 	f := &dispatch.RepoFacts{}
-	s.recoveryNote(context.Background(), "acme/app", f, nil, nil, nil)
+	s.recoveryNote(context.Background(), "acme/app", f, nil, nil, nil, nil)
 	if len(f.RecoveryFix) != 0 {
 		t.Fatalf("handed over on a settings error: %v", f.RecoveryFix)
 	}
 	fail = false
 	f = &dispatch.RepoFacts{}
-	s.recoveryNote(context.Background(), "acme/app", f, nil, nil, nil)
+	s.recoveryNote(context.Background(), "acme/app", f, nil, nil, nil, nil)
 	if f.RecoveryFix[5] != "abc" {
 		t.Fatalf("the ask was lost: %v", f.RecoveryFix)
 	}

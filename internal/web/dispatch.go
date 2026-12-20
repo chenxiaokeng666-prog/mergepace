@@ -16,6 +16,7 @@ import (
 	"github.com/mergepace/mergepace/internal/listcache"
 	"github.com/mergepace/mergepace/internal/match"
 	"github.com/mergepace/mergepace/internal/mergerule"
+	"github.com/mergepace/mergepace/internal/recovery"
 	"github.com/mergepace/mergepace/internal/replay"
 	"github.com/mergepace/mergepace/internal/route"
 	"github.com/mergepace/mergepace/internal/settings"
@@ -812,6 +813,7 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 	var movedPulls []movedPull     // agents' pull requests behind their base branch, for the "next to merge" slot
 	var ciFor map[int]headCIFor    // per failing pull request, how freshCIFailing reads its CI
 	var sendBackOpened []time.Time // when each of f.SendBack was opened
+	var afterText map[int]string   // the After lines of each agent pull request that has any (#132)
 	var askedOn []string           // the head each of f.ChangesRequested was asked on
 	var watched []watchdogPull     // the agent pull requests, for the watchdog (watchdog.go)
 	peopleLooked := 0              // people's pull requests looked at: their own cap (#4044)
@@ -849,6 +851,9 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 		// (#2403).
 		if s.listedAgentPull(ctx, repo, p, cfg) {
 			s.collectFollowUps(ctx, repo, p.Number, followUpsFromBody, p.FollowUps)
+			// Its "After: #N" lines hold its fixers and reviewers (#132),
+			// from the same list: no read.
+			afterText = collectAfterText(afterText, p)
 		}
 		// A builder that asked a question on a pull request with no task
 		// labels the pull request (#1395): its labels came with the list,
@@ -863,6 +868,9 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 		// as its own pull request, as the router's claims decide.
 		fixable := s.builderMayOwnPull(ctx, repo, p, st.DefaultBranch, cfg)
 		ans, ok := s.prDecision(ctx, repo, p, &decides)
+		if !fixable && ok && s.notOwnedAppPull(ctx, repo, p, ans) {
+			f.NotOwned = append(f.NotOwned, p.Number) // said, not skipped (#228)
+		}
 		if ok && !ans.Draft && ans.Head == p.Head.SHA {
 			// Green and approved for an agent or Mergepace to merge: the
 			// same reading as ReadyToMerge below.
@@ -1146,6 +1154,8 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 		f.Asked, f.AskedUnread, f.QuestionLabel = s.Router.Asked(ctx, repo)
 	}
 	fillQuestionLabel(&f, cfg.Tasks.QuestionLabel)
+	// Pull requests that wait for another task (#132).
+	f.AfterPRs = s.Router.PullAfterWaits(ctx, repo, afterText)
 	// The planner (rule 3b): its setting, its daily limit and, only while it
 	// is on and main isn't broken, the questions waiting for it. Questions
 	// that can't be read start nothing (fail closed).
@@ -1199,12 +1209,19 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 			}
 		}
 	}
+	// Stuck now's items, worked out at most once for the run and only when
+	// asked: the improver, the CI hold and recovery (#256) share them.
+	// Recovery reads them only on the dispatcher's own run with recovery
+	// on: only then is the list with the task queue built for the CI hold.
+	stuckList := &stuckLists{s: s, ctx: ctx, repo: repo, st: st, q: &queue,
+		full:      act && rereadCI && s.Recovery.Store != nil && cfg.RecoveryMode() != string(recovery.ModeOff),
+		readAsked: cfg.ImproverLevel() != config.ImproverOff && !f.MainRed}
 	// The improver (rule 7a): its setting and, only while it is on and
 	// main isn't broken, when it last started and when something last
 	// merged or got stuck. Anything that can't be read starts none.
 	f.ImproverLevel, f.ImproverDaily = cfg.ImproverLevel(), cfg.ImproverDailyStarts()
 	if f.ImproverLevel != config.ImproverOff && !f.MainRed {
-		s.improverFacts(ctx, repo, &f, st, &queue, evs)
+		s.improverFacts(ctx, repo, &f, stuckList.Full, evs)
 	}
 	// The QA tester (rule 7b): its setting, the app's address and, only
 	// while it is on and main isn't broken, the saved deploy fact and when
@@ -1262,7 +1279,7 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 		f.CIFailing = s.markNotMine(repo, f, s.notMineOtherPRs(ctx, repo)) // from saved facts only (#6201)
 	}
 	f.NoChanges = s.noChangesPRs(ctx, repo, owner, name, f, open, rereadCI)
-	f.CIHold = s.ciHold(ctx, repo, st, evs)
+	f.CIHold = s.ciHold(stuckList.Any, repo, evs)
 	if rereadCI {
 		if err := s.readOtherAppsPending(ctx, repo, owner, name, pending); err != nil {
 			return dispatch.RepoFacts{}, err
@@ -1273,7 +1290,7 @@ func (s *Server) repoFactsActing(ctx context.Context, repo string, rereadCI, act
 	if act && rereadCI {
 		// Only the dispatcher's own run: the no-stall rules, on what this
 		// run read (#3950).
-		s.watchdogRun(ctx, repo, &f, watched, queue)
+		s.watchdogRun(ctx, repo, &f, watched, queue, stuckList.Full)
 	}
 	return f, nil
 }

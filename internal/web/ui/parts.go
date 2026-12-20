@@ -68,10 +68,12 @@ type Timeline struct {
 }
 
 // TaskCard is one task on the Work board: title, one plain note, and its
-// state on the card's edge.
+// state on the card's edge. Menu is what a person may do to it (Edit, Move
+// up, Hand out again, Remove), behind the card's ⋯ button; none when empty.
 type TaskCard struct {
 	Title, Note, Href string
 	State             string
+	Menu              []*Action
 }
 
 // Column is one column of the Work board.
@@ -90,10 +92,14 @@ type Bar struct {
 	Muted bool // today, or a partial period
 }
 
-// Bars is a small bar chart; Label says what it shows.
+// Bars is a small bar chart; Label says what it shows. Ref, when above
+// zero, draws a dashed line across at that value (last week's daily
+// average), named in the text by RefLabel.
 type Bars struct {
-	Label string
-	Items []Bar
+	Label    string
+	Items    []Bar
+	Ref      float64
+	RefLabel string
 }
 
 // BarsHeight is the drawing height of a bar chart, in SVG units.
@@ -115,10 +121,7 @@ const barSlot = 40
 // Rects places the bars: each as tall as its value is of the tallest,
 // standing on the base line. All zero draws nothing.
 func (b Bars) Rects() []BarRect {
-	top := 0.0
-	for _, it := range b.Items {
-		top = math.Max(top, it.Value)
-	}
+	top := b.top()
 	out := make([]BarRect, 0, len(b.Items))
 	for i, it := range b.Items {
 		h := 0.0
@@ -130,6 +133,24 @@ func (b Bars) Rects() []BarRect {
 	return out
 }
 
+// top is the tallest of the bars and the reference line.
+func (b Bars) top() float64 {
+	top := math.Max(b.Ref, 0)
+	for _, it := range b.Items {
+		top = math.Max(top, it.Value)
+	}
+	return top
+}
+
+// RefY is where the reference line is drawn: the base line without one.
+func (b Bars) RefY() float64 {
+	top := b.top()
+	if b.Ref <= 0 || top <= 0 {
+		return BarsHeight
+	}
+	return BarsHeight - BarsHeight*b.Ref/top
+}
+
 // Width is the chart's drawing width.
 func (b Bars) Width() int { return max(len(b.Items)*barSlot, barSlot) }
 
@@ -137,8 +158,12 @@ func (b Bars) Width() int { return max(len(b.Items)*barSlot, barSlot) }
 // short chart stays small rather than stretching across the page.
 func (b Bars) PixelWidth() int { return b.Width() * 160 / 124 }
 
-// Zero says there is nothing to draw: no bars, or all zero.
+// Zero says there is nothing to draw: no bars, or all zero and no
+// reference line.
 func (b Bars) Zero() bool {
+	if b.Ref > 0 && len(b.Items) > 0 {
+		return false
+	}
 	for _, it := range b.Items {
 		if it.Value > 0 {
 			return false
@@ -149,16 +174,23 @@ func (b Bars) Zero() bool {
 
 // Text is the chart in words: "Merged per day: Mon 5, Tue 10".
 func (b Bars) Text() string {
-	return valuesText(b.Label, b.Items, func(it Bar) (string, float64) { return it.Label, it.Value })
+	t := valuesText(b.Label, b.Items, func(it Bar) (string, float64) { return it.Label, it.Value }, "")
+	if b.Ref > 0 && b.RefLabel != "" {
+		t += ". " + strings.ToUpper(b.RefLabel[:1]) + b.RefLabel[1:] + " " + num(b.Ref)
+	}
+	return t
 }
 
 // valuesText is a chart in words: "<label>: A 5, B 10", one label and value
-// per item.
-func valuesText[T any](label string, items []T, each func(T) (string, float64)) string {
+// per item, each value followed by unit when there is one.
+func valuesText[T any](label string, items []T, each func(T) (string, float64), unit string) string {
+	if unit != "" {
+		unit = " " + unit
+	}
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
 		l, v := each(it)
-		parts = append(parts, l+" "+num(v))
+		parts = append(parts, l+" "+num(v)+unit)
 	}
 	return label + ": " + strings.Join(parts, ", ")
 }
@@ -269,9 +301,11 @@ type Segment struct {
 	State string // its colour, by state; "" is the neutral one
 }
 
-// Stack is one bar split into parts: where a change spends its time.
+// Stack is one bar split into parts: where a change spends its time. Unit
+// ("min") follows each value in the legend and the text.
 type Stack struct {
 	Label string
+	Unit  string
 	Items []Segment
 }
 
@@ -301,7 +335,7 @@ func (s Stack) Segments() []SegmentRect {
 
 // Text is the stacked bar in words.
 func (s Stack) Text() string {
-	return valuesText(s.Label, s.Items, func(it Segment) (string, float64) { return it.Label, it.Value })
+	return valuesText(s.Label, s.Items, func(it Segment) (string, float64) { return it.Label, it.Value }, s.Unit)
 }
 
 // StripRow is one row of a strip: one day, a cell per hour.
@@ -374,9 +408,11 @@ type Section struct {
 }
 
 // Dialog asks one thing before an action: what happens, then Confirm or
-// Cancel.
+// Cancel. Body, when set, holds the dialog's own fields under Text (a form
+// that Confirm submits by its id, Action.Form).
 type Dialog struct {
 	ID, Title, Text string
+	Body            template.HTML
 	Confirm, Cancel *Action
 }
 
@@ -394,3 +430,68 @@ func (c Column) ID() string {
 	}
 	return b.String()
 }
+
+// Gate is one check a change passes on its way to main: Title, one short
+// Line saying how, and Off when this choice skips it (drawn hollow, and
+// said in words, so colour is never the only sign).
+type Gate struct {
+	Title, Line string
+	Off         bool
+}
+
+// Gates is the picture of the gates each change passes, in order, ending
+// at End ("main"). Label names the list for screen readers.
+type Gates struct {
+	Label string
+	Items []Gate
+	End   string
+}
+
+// Lanes is the lane picture beside "How many agents at once?": one lane per
+// agent at once, up to LanesShown. Lanes past Calm show as waiting (amber):
+// more agents start waiting on each other's folders. The number beside it
+// says the same, so the picture is hidden from screen readers.
+type Lanes struct {
+	N    int // agents at once
+	Calm int // lanes past this many are drawn as waiting
+}
+
+// Lane picture sizes, in SVG units.
+const (
+	LanesShown  = 6
+	LanesHeight = 60
+	LanesWidth  = LanesShown*laneSlot - laneGap
+	laneWidth   = 22
+	laneGap     = 6
+	laneSlot    = laneWidth + laneGap
+)
+
+// Lane is one lane of the picture.
+type Lane struct {
+	X, Y, Width, Height int
+	State               string
+}
+
+// Items places the lanes left to right, each taller than the one before,
+// standing on the base line: in use (now, or hold past Calm) or not (next).
+func (l Lanes) Items() []Lane {
+	out := make([]Lane, 0, LanesShown)
+	for i := 1; i <= LanesShown; i++ {
+		h := 16 + 7*i
+		s := StateNext
+		switch {
+		case i <= l.N && i > l.Calm:
+			s = StateHold
+		case i <= l.N:
+			s = StateNow
+		}
+		out = append(out, Lane{X: (i - 1) * laneSlot, Y: LanesHeight - h, Width: laneWidth, Height: h, State: s})
+	}
+	return out
+}
+
+// Width and Height are the picture's drawing size.
+func (Lanes) Width() int { return LanesWidth }
+
+// Height is the picture's drawing height.
+func (Lanes) Height() int { return LanesHeight }

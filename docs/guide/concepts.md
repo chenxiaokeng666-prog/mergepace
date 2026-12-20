@@ -5,29 +5,52 @@ The words Mergepace uses, a few lines each. Every detail is in
 
 ## Tasks
 
-A task is work an agent can do: an issue with the `agent-ready` label and a
-`Paths:` line naming the files it may change. You see them on **Today**
-under **Up next**.
+A task is work an agent can do: an issue with the `agent-ready` label, and
+optionally a `Paths:` line naming the files it may change (leave it out and
+Mergepace works them out when it can). You see them on the **Work**
+tab, a board from **Up next** to **Merged today**: each card says why the
+task waits or who works on it.
 
-**Today** opens with one card: how many things need you, one sentence about
-tests on main and the agents working, and **Pause everything…**. Under it,
-**Needs you**, **Working now**, **Up next** and **Pull requests on their
-way** are rows with a title and one short line; files and agent names are
-folded under **Details**. Times such as "33 minutes ago" keep counting while
-the page is open.
+**Today** opens with one answer: how many things need you, one sentence
+about tests on main and the agents working, and **Pause everything…** and
+**Going away?** beside it. When the page shows what Mergepace saved, it says
+how old it is ("Updated 3 minutes ago"). **Right now** shows what works now,
+what comes next and the pull requests on their way. **Needs you** lists the
+first three things that need you, each with one button and a **Why** where
+there is one; the rest are folded under "N more need you", and suggestions
+that can wait fold under "N suggestions, no rush". The **need you** button in
+the top bar counts the same things. **This week** has three numbers
+(changes merged, the typical wait to merge, how long main was broken) and
+the merges of each day, with a link to the **Full report**. Rows have a
+title and one short line; files and agent names are folded under
+**Details**. A card or a **Why** link opens the task's own page: where it is
+on its way to main, the one thing it needs, and **What happened** in plain
+words. Times such as "33 minutes ago" keep counting while the page is
+open.
 
 ### Focus order
 
 Agents take, in order: the fix for a red main, urgent tasks, tasks with
 your focus labels, then everything else, oldest first. Pick focus labels on
-**Rules**, under **How work is handed out**.
+**Rules › Customize**, under **How work is handed out**.
 
-## Claims and files
+### Waiting for another task
 
-An agent that takes a task **claims** its files, so no other agent edits
-them. The claim renews while the agent works. If the agent goes quiet
-(2 hours by default), the task is free again and **What happened** on Today
-says so.
+A task whose text has a line like `After: #129` isn't handed out until #129
+is done. A pull request can wait the same way: put `After: #129` on a line
+of its own in its description. While #129 is open, no builder or reviewer is
+started for that pull request, and **Needs you** lists it as waiting for
+#129 to merge, with nothing for you to do. Once #129 has merged or closed,
+starts resume on the next run, with no one needing to remove a label; if
+main moved meanwhile, the conflict is fixed first. Only pull requests the
+agents you named opened count; a line on anyone else's pull request is
+ignored.
+
+## Who holds which files
+
+An agent that takes a task holds its files, so no other agent edits them.
+The hold renews while the agent works. If the agent goes quiet (2 hours by
+default), the task is free again and **What happened** on Today says so.
 
 ## Pace: why an agent waits
 
@@ -35,9 +58,20 @@ Mergepace adds agents while pull requests merge on time and slows down when
 they pile up. A waiting agent is often right. **Agents are on hold** means a
 limit is reached; **Waiting for work** means nothing is free to take.
 
-### How much agents may do
+### How many agents at once, when, and how much
 
-On **Team**, pick a size:
+The **Team** tab asks three questions, each on its own card:
+
+- **How many agents at once?** One number with − and +, and a picture of the
+  lanes: more agents finish more work until they wait on each other's
+  folders. The sizes below it set several numbers at once.
+- **When do they work?** A bar per group of days: agents start new tasks only
+  in the green hours. **Change hours** opens the quiet hours.
+- **How much may agents use?** A bar of the budget used so far. Change it, or
+  remove it, under the bar.
+
+Under **How many agents at once? › Sizes, fewest agents, reviewers and agent
+starts a day**, pick a size:
 
 | Size | Agents at once | Reviewers at once | Agent starts a day |
 |---|---|---|---|
@@ -51,56 +85,65 @@ first.
 ### Projects
 
 A project groups some of an organization's repositories so they share
-settings. Make one on the organization's **Projects** tab.
+settings. Make one on the organization's **Projects** tab. See
+[Organizations and projects](organizations-and-projects.md).
 
 ### Who works here
 
-On **Team › Who works here**, pick **Just me** (builders), **Small team**
+On **Team › Advanced › Who works here**, pick **Just me** (builders), **Small team**
 (plus reviewers and a planner that answers questions) or **Full team**
 (plus a planner that writes tasks and an improver). It sets roles only,
 never who may merge.
 
-## Tiers: light, standard, strong
+## Task sizes: light, standard, strong
 
 A task needs a **light**, **standard** or **strong** agent, by its size and
-risk. An agent takes tasks at its tier or below.
+risk. An agent takes tasks at its own size or below.
 
 ## Merge rules and reviewer agents
 
-Merge rules decide who may merge each pull request. On **Rules**, pick:
+Merge rules decide who may merge each pull request. **Rules** asks one
+question, how careful Mergepace should be, with three choices:
 
-- **Only people approve**
-- **A reviewer agent checks** (recommended)
-- **Agents merge small changes**
-- **Agents merge when tests pass**
+- **Careful** (the default): a reviewer agent reads every change, except
+  docs.
+- **Balanced**: big or risky changes get a reviewer; small ones merge once
+  tests pass.
+- **Fast**: green tests are enough, except for risky files.
+
+Under it, a picture shows the gates each change passes on its way to main
+(tests, reviewer, up to date with main, one at a time) for the choice in
+force. **Only people approve**, stricter than Careful, is under
+**Customize › Who may merge**.
 
 Nothing merges while tests fail or haven't run. A **reviewer agent** reviews
 and approves, so a rule that asks for a review doesn't need a person.
 More: [How to set merge rules for a solo owner](how-to/set-merge-rules-solo.md).
 
-## Workers and launchers
+## How agents start
 
-A **launcher** starts an agent when there's work: a scheduled task, a
-webhook, or a command-line agent on your machine. A **worker** is a program
-on your machine that asks for a task, runs the agent and hands the task
-back.
+Mergepace starts an agent when there's work, the way you picked under
+**Team › Add an agent**: **A chat app**, **A scheduled routine**, **A
+computer or server** or **Your CI**. On a computer or server, a small
+program waits for a task, runs the agent and hands the task back.
 
 ## Agents seen and only known agents
 
-**Agents seen here** on Today lists every agent that asked for work. Turn on
-**Only known agents** there so a new agent gets nothing until an admin
-accepts it.
+**Agents seen here**, under **More** at the bottom of Today, lists every
+agent that asked for work. Turn on **Only known agents** there (or under
+**Team › Advanced**) so a new agent gets nothing until an admin accepts it
+under **Needs you**.
 
 ## Agent statuses
 
-On **Team**, each agent shows one status: **Paused**, **Key cancelled**,
+On **Team › Your agents right now**, each agent shows one status: **Paused**, **Key cancelled**,
 **Quiet** (no call lately), **Working** or **Waiting for work**.
 
 ## Main red and fix-main
 
 When tests fail on your default branch, Mergepace stops handing out tasks
 and gives one **fix-main** task first. Today shows **Tests on main:
-Failing** until it's fixed.
+failing** until it's fixed.
 
 Next: [How to write a good task](how-to/write-a-good-task.md), or
 [Troubleshooting](troubleshooting.md).

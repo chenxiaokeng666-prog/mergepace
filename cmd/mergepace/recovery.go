@@ -69,6 +69,18 @@ func recoveryFrom(getenv func(string) string, keeper *persister, log *slog.Logge
 	return r
 }
 
+// useRecovery gives app what recovery needs (recoveryFrom) and, with the
+// database and the sealing key (MERGEPACE_TOKEN_KEY), organizations' own
+// model keys (#264): each check opens the chosen connection's sealed key
+// for that one call only. Without either, no key could be opened, so none
+// is offered on Rules.
+func useRecovery(app *web.Server, getenv func(string) string, keeper *persister, log *slog.Logger) {
+	app.Recovery = recoveryFrom(getenv, keeper, log)
+	if keeper != nil && app.Launch.Sealer != nil {
+		app.Recovery.Models = app.OwnModelKeys()
+	}
+}
+
 // recoveryDB is web.RecoveryStore on the database, read when it connects.
 type recoveryDB struct{ conn func() *store.DB }
 
@@ -129,4 +141,17 @@ func (r recoveryDB) AnswerRecoveryCheck(ctx context.Context, repo, startID, raw 
 		return struct{}{}, db.AnswerRecoveryCheck(ctx, repo, startID, raw, now)
 	})
 	return err
+}
+
+func (r recoveryDB) SaveRecoveryCase(ctx context.Context, id int64, caseText string) error {
+	_, err := recoveryCall(r, func(db *store.DB) (struct{}, error) {
+		return struct{}{}, db.SaveRecoveryCase(ctx, id, caseText)
+	})
+	return err
+}
+
+func (r recoveryDB) LinkRecoveryStart(ctx context.Context, repo string, id int64, startID string) (store.RecoveryCheck, error) {
+	return recoveryCall(r, func(db *store.DB) (store.RecoveryCheck, error) {
+		return db.LinkRecoveryStart(ctx, repo, id, startID)
+	})
 }

@@ -125,7 +125,7 @@ pace:
   daily_starts: 50
 ```
 
-The Team and Setup tabs have one choice, "How much agents may do", that
+The Team and Setup tabs have one choice, the size (on Team, under "How many agents at once?"), that
 sets `pace.max_agents`, `pace.daily_starts` and `review.parallel` together:
 Low is 2, 10 and 1; Normal is 8, 24 and 2; High is 20, 200 and 3. A new
 repository starts on Low. It
@@ -257,7 +257,7 @@ Two more agents Mergepace can start. Both are off by default.
   finds to Mergepace only, never to GitHub, so a finding is never public.
   See [Security findings](../../security-reviewer.md).
 
-You can also turn the QA tester on and give its address on Rules › More roles, without editing this file. Settings saved there are the repository's own and win over this file.
+You can also turn the QA tester on and give its address on Rules › Customize › More, without editing this file. Settings saved there are the repository's own and win over this file.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
@@ -281,18 +281,19 @@ refuses the same with what to do next.
 
 ### recovery
 
-What Mergepace does when work gets stuck. Mergepace first
+What Mergepace does when work gets stuck: see
+[How to choose what happens when work gets stuck](../how-to/when-work-gets-stuck.md). Mergepace first
 tries its own rules; after **Recover after**, it works out the cause and
 tells you, or does one safe action and then tells you.
 
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `recovery.mode` | text | `tell` | `off` (rules only), `tell` (a Needs-you item and a message with the cause and one button; nothing is done for you) or `fix` (one safe action, then a message). Choosing `fix` asks "Looser:" first. Any value Mergepace can't read counts as `tell`, never `fix`. |
-| `recovery.helper` | text | `rules` | Who works out the cause: `rules` (the rules' own words), `hosted` (the hosted service's model, where it offers one), `model` (your own model key) or `agent` (your own agent). Any value Mergepace can't read counts as `rules`. |
-| `recovery.connection` | text | empty | For `model` and `agent`: the ID of the connection to use. Without one, `rules` is used. |
+| `recovery.helper` | text | `hosted` on a server with the hosted model, `rules` on any other | Who works out the cause: `rules` (the rules' own words), `hosted` (the hosted service's model, where it offers one), `model` (your own model key) or `agent` (your own agent: one of your agent connections). Any value Mergepace can't read counts as `rules`. With `hosted` and no hosted checks left this month, your organization's own model key is used, then rules. |
+| `recovery.connection` | text | empty | For `model` and `agent`: the ID of the connection to use (for `model`, a model key the repository's own organization added; for `agent`, the ID of an agent connection on the Team page). Without one, or with a model key or agent connection of another organization or one that was removed, `rules` is used. An agent connection saved before Mergepace kept repository IDs isn't used either: set it up again on the Team page. |
 | `recovery.after_minutes` | whole number | `30` | How long work is stuck before recovery looks at it: from 10 to 1440. |
 | `recovery.actions_a_day` | whole number | `10` | The most actions recovery takes a day in one repository: from 1 to 50. |
-| `recovery.checks_a_month` | whole number | `300` | The most times a month recovery asks one model connection: from 1 to 100000. Past it, the rules' own words are used. |
+| `recovery.checks_a_month` | whole number | `300` | The most times a month recovery asks one model or agent connection: from 1 to 100000. Past it, the rules' own words are used. |
 
 ```yaml
 recovery:
@@ -301,10 +302,62 @@ recovery:
   connection: c-1a2b3c
 ```
 
+With `helper: agent`, Mergepace starts that connection once for each check,
+in a recovery run. The run reads what is stuck and answers once. The run's
+Mergepace key only reads the case and answers; it can't take tasks, review
+or merge through Mergepace. That key isn't all the run has:
+
+- A run through a person's connector session keeps that person's other
+  rights; only its answer needs the recovery key, which only the account
+  the connection runs as (`runs_as`) gets. A connector connection without
+  `runs_as` can't answer, so the check tells a person at once.
+- A run on a worker uses the computer's own git sign-in, as the worker's
+  other runs do; Mergepace gives it no git access and `--open-pr` opens no
+  pull request for it.
+- A CI job started by a start event gets the start's role in its workflow's
+  `role` input: if that input lists the roles it allows, add `recovery`.
+
+Mergepace checks the answer against what is stuck by then and decides, as it
+does for a model. Each check counts toward `recovery.checks_a_month` for the
+connection; past it, the rules' own words are used and nothing is started.
+The start counts toward the day's starts and the connection's hourly limit
+like any other; a recovery start that fails doesn't hold back the
+connection's other starts. When the connection is paused or gone, its start
+is held, or no answer comes within 30 minutes, the check tells a person with
+the rules' own words.
+
+```yaml
+recovery:
+  helper: agent
+  connection: l-1a2b3c
+```
+
 Each can be set per organization, project or repository through the levels
 API; `lock:` can lock any of them, and `recovery.mode`,
 `recovery.actions_a_day` and `recovery.checks_a_month` can also be locked to
 stricter values only (closer to `off`, or fewer).
+
+### helper_uses
+
+What else the helper may do besides working out stuck work: see
+[What else the helper may do](../how-to/when-work-gets-stuck.md#what-else-the-helper-may-do).
+Each switch is `on` or `off`. Left out, it follows `recovery.helper`: on with
+`hosted`, `model` or `agent`, off with `rules`. With `rules` every use is off,
+even one set to `on`. Any value Mergepace can't read counts as `off`. A
+suggestion always waits for a person to apply it, whatever
+`suggestions.apply` says.
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `helper_uses.token_report` | text | follows the helper | Once a week, up to 3 suggested changes to a setting or a role's text, with the numbers behind them. |
+| `helper_uses.task_files` | text | follows the helper | A suggested file list for a task. |
+| `helper_uses.approver_summary` | text | follows the helper | Five short lines for the person who must approve a pull request. |
+| `helper_uses.prompt_suggestions` | text | follows the helper | Once a week, a suggested change to one role's text or one rule for agents. |
+
+```yaml
+helper_uses:
+  task_files: off
+```
 
 ### triage and triage_daily
 
@@ -374,6 +427,7 @@ A claim is an agent's hold on the files for its task.
 | Key | Type | Default | What it does |
 |---|---|---|---|
 | `leases.ttl_minutes` | whole number | `120` | How long a claim lasts before it must be renewed. At least 1. |
+| `leases.quiet_minutes` | whole number | `0` | How long a claim's run may go without calling Mergepace before its claim is given back ("the run stopped calling in"), and agents are told to renew at least every half of it. `0` is the claim's full length: nothing is given back early. At least 10; a value as long as the claim or longer counts as the claim's full length. |
 
 ## What may merge
 
@@ -695,14 +749,24 @@ read and pinned by Mergepace and kept in its database. None by default. See
 | `agent_references.source` | the name of a doc source, like [`web`](../../doc-sources/web.md) or [`git`](../../doc-sources/git.md) | none | Where the document is. A name this server doesn't read from stops the server at start, listing the ones it does. |
 | `agent_references.address` | text, one line, up to 1,000 characters | none | The document's address in its source, as the doc source's page shows. One the source can't use stops the server at start, saying what a good one looks like. |
 | `agent_references.title` | text, one line, up to 120 characters | none | The name agents see. Mergepace never reads it from the document. |
+| `agent_references.kind` | `skill`, or left out for a document | none (a document) | `skill` makes the reference a skill: a `git` folder with `SKILL.md` at its top that teaches agents one kind of work. Text files only, at most 50 files and 2 MB. A skill may also come from any public repository: then each new version is held until a person accepts it, even after a push to a protected branch, and it stops being read once the repository turns private. In the server's file, this holds for every skill from a public repository, your organization's own included. Skills aren't sent to agents yet, so `name`, `when` and `roles` take effect later. |
+| `agent_references.name` | lowercase letters, digits and hyphens, up to 64 characters | none | Skills only: the skill's name, usually its folder's name. It is its title when it has none. Two skills with the same name at one level stop the server at start. |
+| `agent_references.when` | text, one line, up to 200 characters | none | Skills only: when agents should use it, like "Before fixing any bug or failing test". |
+| `agent_references.roles` | list of `builder`, `reviewer`, `planner`, `improver` | none (every role) | Skills only: the roles that will get the skill once skills are sent to agents. |
 
-At most 10 references, each document once; more stops the server at start.
+At most 10 references, skills included, each document once; more stops the server at start.
 
 ```yaml
 agent_references:
   - source: web
     address: https://docs.example.com/handbook
     title: Engineering handbook
+  - source: git
+    address: acme/skills:systematic-debugging
+    kind: skill
+    name: systematic-debugging
+    when: Before fixing any bug or failing test
+    roles: [builder]
 ```
 
 ## Private networks

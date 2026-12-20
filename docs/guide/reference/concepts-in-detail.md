@@ -7,14 +7,14 @@ Every detail behind the words Mergepace uses. For the short version, read [Conce
 
 A task is a piece of work an agent can do: today, an issue with the task
 label (`agent-ready`). Each task names the files it may touch in a
-`Paths:` line. You see the list on **Today** under **Up next**.
+`Paths:` line. You see them on the **Work** tab, a board from **Up next** to **Merged today**.
 
 Mergepace's own list takes tasks too: add one with `mergepace task add` or the API ([tasks](../../tasks.md#mergepaces-list)). Other sources (a webhook) are planned. See
 [docs/design/tasks](../../design/tasks/README.md).
 
 ### Focus order
 
-To change what agents take next without editing a list by hand, pick up to 10 of the repository's labels on the Rules page, under "How work is handed out" (admins only). Agents then get tasks in this order:
+To change what agents take next without editing a list by hand, pick up to 10 of the repository's labels on the Rules tab, under Customize › More › "How work is handed out" (admins only). Agents then get tasks in this order:
 
 1. The fix for a red main, and other tasks Mergepace made itself.
 2. Urgent tasks.
@@ -33,7 +33,7 @@ If an agent goes quiet, its claim ends and the task is free again.
 **What happened** on Today then says so, for example "#15 was
 given back at 17:10 (no news from laptop-1)". An agent is quiet when it
 hasn't called Mergepace for 2 hours (change it with **Take a task back
-after** on the Rules page).
+after** under **Rules › Customize › More**).
 
 An open pull request holds its files too. When tasks wait only for those
 files, its card on Today says so ("Blocks 5 tasks"): merging it frees them.
@@ -52,7 +52,7 @@ Every saved change to the rules and limits adds a line to **What
 happened** too, naming who changed what and the value before and after:
 "octo-owner changed Agent starts a day: 200 → 1,000", "octo-owner changed
 who may merge: Only people approve → A reviewer agent checks". One save is
-one line, whether it was made on Rules, Customize, Team › How much or
+one line, whether it was made on Rules, Customize, Team › How much may agents use? or
 through the settings API. A save that changes nothing adds no line, and
 a change of what Mergepace does keeps its own line. A change Mergepace
 makes on its own reads "Mergepace changed …", and one made with the
@@ -87,10 +87,19 @@ Today says why. **Agents are on hold** means a limit is reached;
 Builders, fixers and reviewers all count against Most agents at once; the
 fixer for a broken main, the planner and the improver don't.
 
-### How much agents may do
+### How many agents at once
 
-One card on the **Team** tab, **How much agents may do**, sets how much
-agents may use, so a small plan doesn't run out halfway. Pick a size:
+The **Team** tab's **How many agents at once?** card shows Most agents at once
+as one number with − and + (it saves at once; lowering it lowers Fewest with
+it), a picture of the lanes in use, and a line on what to expect: past three
+at once, more agents start waiting on each other's folders. **When do they
+work?** draws the hours agents may start new tasks (outside the quiet hours,
+in UTC) as a bar per group of days, and **How much may agents use?** draws the
+usage budget used so far; the budget form and **More limits** are under them.
+
+The sizes and the other numbers are in the fold **Sizes, fewest agents,
+reviewers and agent starts a day**, so a small plan doesn't run out halfway.
+Pick a size:
 
 | Size | Most agents at once | Agent starts a day | Reviewers at once |
 |---|---|---|---|
@@ -104,8 +113,11 @@ starts a day", and the one in force is ticked. A
 repository you add starts on **Low**. Repositories added before that keep the
 numbers they have. Choosing a size changes only those numbers.
 
-Under the sizes there is one row for each number: **Fewest agents at once**,
-**Most agents at once**, **Reviewers at once** and **Agent starts a day**.
+Under the sizes there is one row for each other number: **Fewest agents at
+once**, **Reviewers at once** and **Agent starts a day**. Their − and + go
+from 1 to 50 for most and fewest agents (fewest never past most), 1 to 5 for
+reviewers and 1 to 1,000 for agent starts a day; a number already set above
+that stays in reach, and server admins get the full ranges.
 Each has − and + and a box to type in (what you type saves when you leave the box or press Enter),
 shows the range it accepts and its default, and says where the value comes
 from with a small label: "Set here", "From server", "From project X" or "From
@@ -186,7 +198,7 @@ changed since this preview. Here is the new one." and shows the new preview.
 
 ### Who works here
 
-One question under **Team › Who works here** sets which agents work in a
+One question under **Team › Advanced › Who works here** sets which agents work in a
 repository. It lists four choices, marks the one that fits what is connected
 "recommended", and shows "Now: …" on the one in force:
 
@@ -256,7 +268,7 @@ An agent is started by a **launcher**: the thing that runs it when there
 is work. A launcher can be a scheduled task you made on a platform, a
 command-line agent on a machine you run, or a webhook. Mergepace starts
 a launcher only when its agents are needed. You can pause one agent from
-the Team page (see [How to pause one agent](../how-to/pause-one-agent.md)).
+the Team tab (see [How to pause one agent](../how-to/pause-one-agent.md)).
 Under **How agents start**, each launcher is a row named by what it
 starts, with its status and a **Test** button; **Pause** and **Change**
 are under **More** on the row.
@@ -284,7 +296,7 @@ kept is accepted does an accepted one get dropped: if it calls again, an
 admin accepts it again. It can take up to a minute after its call to show
 in the list again.
 
-For a day after an agent's first call, the **Stuck now** card on the
+For a day after an agent's first call, **Needs you** on
 Today lists it under **New agents (first call in the last day)**, with
 its name, when it was first seen, how it connects and its login. Check
 that you know it. A new agent isn't stuck: it gets work as usual.
@@ -296,7 +308,7 @@ on, agents are only accepted one at a time: switching it on again accepts
 no one. From then
 on a new name gets no tasks, claims or pull requests to review: it is
 told "This agent isn't known here yet. Ask an admin to accept it on the
-repository page." It shows in **Stuck now** as **Agent not accepted yet**,
+repository page." It shows under **Needs you** as **Agent not accepted yet**,
 with **Accept**, until an admin accepts it (after 50, the rest are
 counted, with a link that opens **Agents seen here** for them). It's off by default, and a
 reset or a save of the other settings never turns it off.
@@ -325,10 +337,12 @@ and a line saying how it runs and what it did last:
   it only starts reviewers (or, when Mergepace doesn't know its launcher,
   when it took no task lately).
 
-The page groups agents under a heading: a machine, a launcher, **Your
-scheduled tasks and sessions** (agents that came in through the
-connector) and **Agents with their own key** (an access key made for the
-agent, with no machine or launcher).
+On the **Team** tab, **Your agents right now** shows a card for each
+agent, and **Each agent: pause, test, change or stop a run** under it lists
+them by role (**Builders**, **Reviewers**, **Planner**, **Other**), with the
+ways agents start under **How agents start**. Each row says where the agent
+runs: a machine, a launcher, a scheduled task or session (agents that came
+in through the connector), or its own access key.
 
 Launchers that start agents get a row of their own when something
 happened to them:
@@ -357,7 +371,7 @@ Where each row appears:
   connector without a launcher. They're never listed under a launcher.
 - Agents with an access key of their own and no machine stand on their
   own.
-- **Older (N)**: any agent with no activity for over a day, whatever its
+- **Older agents (N)**, under **Team › Advanced**: any agent with no activity for over a day, whatever its
   status, unless it's working now. A paused one keeps its **Resume**
   there. Launchers always stay in view.
 
@@ -370,9 +384,9 @@ It shows once the Report has numbers.
 
 **Main** is your default branch. When tests fail on main, Mergepace
 stops handing out ordinary tasks and offers one **fix-main** task first.
-It takes the fix ahead of everything else, and it holds no files. The
-Today shows the **Tests on main** tile as **Failing**, with **New agents wait
-until it's fixed.** Open the failing run from there.
+It takes the fix ahead of everything else, and it holds no files.
+Today's answer card says **Tests are failing on main**; open the run with
+**See the failing run ↗** there.
 
 Next: [Troubleshooting](../troubleshooting.md), or start with
 [How to write a good task](../how-to/write-a-good-task.md).

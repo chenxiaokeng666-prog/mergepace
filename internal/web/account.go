@@ -68,6 +68,10 @@ type AccountStore interface {
 // accountView is what the account page shows.
 type accountView struct {
 	uiMsg
+	// PlanRows is Settings › Plan: each organization's plan and how much
+	// of its cap it used (settings_plan.go); nil when the server sells no
+	// plans.
+	PlanRows []uiRow
 	// Login is the signed-in person ("" once deleted).
 	Login string
 	// CanDelete: this server keeps a database, so the account can be
@@ -126,6 +130,9 @@ type accountView struct {
 	// EverywhereOpen keeps the "Sign out everywhere" fold open: it was
 	// just pressed (#3324).
 	EverywhereOpen bool
+	// DeleteOpen opens the "Delete my account" fold: Settings › Account
+	// leads here with ?open=delete (?open=everywhere opens the other).
+	DeleteOpen bool
 	// Sign-in methods (#5331, accountlink.go). MethodsOn: the database
 	// keeps them, so the card shows; Methods the account's, oldest first;
 	// MethodsUnread when they couldn't be read just now.
@@ -196,6 +203,12 @@ func (s *Server) accountPage(w http.ResponseWriter, r *http.Request) {
 	if n, ok := signedOutNotes[r.URL.Query().Get("signed-out")]; ok {
 		v.SignedOut, v.SignOutFailed = n.line, n.failed
 	}
+	switch r.URL.Query().Get("open") {
+	case "delete":
+		v.DeleteOpen = true
+	case "everywhere":
+		v.EverywhereOpen = true
+	}
 	s.methodsOn(r, who, v, true)
 	s.renderAccount(w, r, v, "")
 }
@@ -212,6 +225,7 @@ func (s *Server) newAccountView(r *http.Request, who accountWho) *accountView {
 		s.unsureLaunchers(r, db, store.Account{ID: who.UserID, Login: who.Login}, v)
 	}
 	s.signInsOn(r, v)
+	s.planRowsOn(r, v)
 	return v
 }
 
